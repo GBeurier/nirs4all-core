@@ -165,3 +165,9 @@ Reproducible, OOF/leakage-safe ML coordinator (re-exported).
 Typed sample-aligned multi-source data contracts (re-exported).
 :::
 ::::
+
+```{toctree}
+:hidden:
+
+contracts/pipeline-import-adaptation
+```
