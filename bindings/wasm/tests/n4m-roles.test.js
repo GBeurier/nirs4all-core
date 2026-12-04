@@ -410,3 +410,27 @@ test('the exported recipe is the one the states attest (R14)', async (t) => {
   fitted.dispose();
   replayed.dispose();
 });
+
+test('named fit inputs reach the Methods role through fit and retrain', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const recipe = { pipeline: [{ class: 'n4m:models.regularized.weighted_pls', params: { n_components: 2 } }] };
+  const dataset = { ...matrix(shared.x_train), y: shared.y_train };
+  const heldOut = matrix(shared.x_test);
+  const sampleWeight = dataset.X.map((_, sample) => sample === 0 ? 50 : 1);
+  const weighted = { ...dataset, fitInputs: { sampleWeight } };
+  const baseline = await N4mRolePipeline.fit(recipe, dataset, { methods });
+  const fitted = await N4mRolePipeline.fit(recipe, weighted, { methods });
+  const refitted = await baseline.retrain(weighted, { methods });
+  try {
+    assert.notDeepEqual(fitted.predict(heldOut), baseline.predict(heldOut));
+    assert.deepEqual(refitted.predict(heldOut), fitted.predict(heldOut));
+    await assert.rejects(N4mRolePipeline.fit(recipe, {
+      ...dataset, fitInputs: { sampleWeight: sampleWeight.slice(1) },
+    }, { methods }), /sampleWeight must have length/);
+  } finally {
+    baseline.dispose();
+    fitted.dispose();
+    refitted.dispose();
+  }
+});

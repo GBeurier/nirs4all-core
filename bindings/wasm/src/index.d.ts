@@ -437,6 +437,16 @@ export interface N4mRoleTrainingDataset extends N4mRoleDataset {
    * final classifier (integer ids, or names mapped in sorted order).
    */
   y: Float64Array | readonly number[] | readonly (readonly number[])[] | readonly (string | number)[];
+  /** Named Methods fit inputs. Methods refuses inputs the recipe does not consume. */
+  fitInputs?: {
+    sampleWeight?: Float64Array | number[];
+    groups?: number[];
+    featureGroups?: number[];
+    blocks?: number[];
+    axis?: Float64Array | number[];
+    XTarget?: { data: Float64Array; rows: number; cols: number };
+    foldIds?: number[];
+  };
 }
 
 export type N4mRolePrediction =
