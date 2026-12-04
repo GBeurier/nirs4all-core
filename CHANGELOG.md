@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Add typed spectra to the JavaScript role recipes: `N4mRolePipeline.fitSpectra`
+  and `transformSpectra` take `{sampleIds, X, axis, axisUnit}`. They return the
+  input sample IDs in order, with the output axis and unit stated by Methods. That
+  statement is either the `columnAligned` step trait or the fitted state's `axis`,
+  `axis_unit`, `fit_axis`, `fit_axis_columns` and `fit_axis_unit` fit results.
+- Inputs must be exact binary64 values. Holes in sparse arrays are refused rather
+  than filled. Spectra on another axis or unit than the fit are refused, and so
+  are steps without a Methods axis fact.
+- `axisSteps[].fitAxisCoverage` reports partial `fit_axis_columns` coverage, such
+  as a resampler crop. A column-aligned step proves the axis it passes through
+  only with full coverage.
+- A restored pipeline is refused unless Methods state proves every output axis
+  value and the output unit. It never relabels output with the caller's axis or
+  unit.
+- Core reads one state per step through `RolePipeline.exportState`. It detects
+  that API and `fit_axis` at run time. The existing envelope transport already
+  exports every state at fit and import.
+- The published Methods peer floor is unchanged (`~1.5.0`). Steps that take or
+  change the axis need an unreleased Methods package with the coordinate
+  contract and `exportState`.
+- This change is additive: the envelope, wire and ABI are unchanged.
+
 ## 0.7.0
 
 - Admit Formats 0.3, IO 0.4 and the optional Datasets 0.4 integration. The reader treats zero-coded WinISI and ISIscan constituents as missing and correctly rounds numbers in supported JSON readers (Siware API and Allotrope ASM). The container schema and the Methods ABI retain their current versions.

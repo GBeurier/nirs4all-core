@@ -21,6 +21,14 @@
 // and import, so the exported recipe is the one the states attest.
 
 import { loadMethodsWasm } from './index.js';
+import {
+  checkSpectra,
+  declaresAxisInput,
+  manifestOf,
+  ownerCoordinates,
+  sameAxis,
+  spectralAxis,
+} from './n4m-role-spectra.js';
 
 export const N4M_ROLE_PREFIX = 'n4m:';
 export const N4M_TRAINED_PIPELINE_SCHEMA = 'nirs4all.n4m.trained_pipeline.v8';
@@ -62,12 +70,18 @@ export async function n4mRoleCapabilities(options = {}) {
 export class N4mRolePipeline {
   #recipe;
   #digests;
+  #methods;
+  // {axis, axisUnit} recorded by fitSpectra, in memory only (the envelope does not store it).
+  #spectralFit;
+  // Spectral coordinates published by each fitted state, by state index (states are immutable).
+  #owners = new Map();
 
-  constructor(recipe, pipeline, digests) {
+  constructor(recipe, pipeline, digests, methods) {
     this.#recipe = clone(recipe);
     /** The fitted Methods RolePipeline (transform, decisionFunction, predictProba, stepsInfo). */
     this.pipeline = pipeline;
     this.#digests = digests;
+    this.#methods = methods;
   }
 
   /** The recipe of the fitted states (a copy: editing it changes neither the model nor its export). */
@@ -92,14 +106,44 @@ export class N4mRolePipeline {
    */
   static async fit(recipe, dataset, options = {}) {
     const methods = await readyMethods(options);
+    return N4mRolePipeline.#fit(methods, recipe, coerceFeatures(dataset), dataset, dataset.fitInputs);
+  }
+
+  /**
+   * Fits `recipe` on typed spectra `{sampleIds, X, axis, axisUnit, y, featureNames?, fitInputs?}`.
+   * X and axis are binary64 (Float64Array or JS numbers). The axis reaches, as the `axis` fit
+   * input, the steps whose Methods manifest declares it. The fit axis and unit are kept in memory
+   * (not in the envelope) and every step's Methods axis fact is checked against them now.
+   */
+  static async fitSpectra(recipe, spectra, options = {}) {
+    const methods = await readyMethods(options);
+    const typed = checkSpectra(spectra);
+    if (spectra.fitInputs?.axis !== undefined) {
+      throw new TypeError('fitSpectra passes spectra.axis to the steps that take it; fitInputs.axis is refused.');
+    }
+    const manifest = manifestOf(methods);
+    const usesAxis = recipeSteps(recipe).some((token) => declaresAxisInput(manifest, stepMethodId(token)));
+    const fitInputs = usesAxis ? { ...spectra.fitInputs, axis: typed.axis } : spectra.fitInputs;
+    const X = { data: typed.X, rows: typed.rows, cols: typed.cols };
+    const fitted = await N4mRolePipeline.#fit(methods, recipe, X, spectra, fitInputs);
+    try {
+      fitted.#spectralFit = { axis: typed.axis, axisUnit: typed.axisUnit };
+      fitted.#spectralAxis(typed.axis, typed.axisUnit);
+      return fitted;
+    } catch (error) {
+      fitted.dispose();
+      throw error;
+    }
+  }
+
+  static async #fit(methods, recipe, X, dataset, fitInputs) {
     const attested = clone(recipe);
-    const X = coerceFeatures(dataset);
     checkColumnNames(dataset.featureNames);
     const y = fitTarget(dataset.y, X.rows);
     const pipeline = methods.RolePipeline.fromSteps(recipeSteps(attested));
     try {
-      pipeline.fit(X, y, { ...dataset.fitInputs, featureNames: dataset.featureNames });
-      return await N4mRolePipeline.#wrap(attested, pipeline);
+      pipeline.fit(X, y, { ...fitInputs, featureNames: dataset.featureNames });
+      return await N4mRolePipeline.#wrap(attested, pipeline, methods);
     } catch (error) {
       pipeline.dispose();
       throw error;
@@ -164,7 +208,7 @@ export class N4mRolePipeline {
         pipeline.dispose();
         pipeline = labelled;
       }
-      return await N4mRolePipeline.#wrap(recipe, pipeline);
+      return await N4mRolePipeline.#wrap(recipe, pipeline, methods);
     } catch (error) {
       pipeline.dispose();
       throw error;
@@ -210,6 +254,78 @@ export class N4mRolePipeline {
     return { data: Array.from(predicted.data), rows: predicted.rows, cols: predicted.cols };
   }
 
+  /**
+   * Transformed held-out spectra `{sampleIds, X, axis, axisUnit}` (the transformers and selectors)
+   * as `{sampleIds, X, rows, cols, axis, axisUnit, axisSteps}`: the input sample IDs in order and
+   * the output axis and unit that Methods states. After fitSpectra the input axis and unit must
+   * equal the fit ones. A pipeline restored from an envelope (or fitted untyped) has no recorded
+   * fit axis: its output is labelled only when Methods state proves every output axis value and
+   * the output unit, and is refused otherwise (use the untyped transform).
+   */
+  transformSpectra(spectra) {
+    const typed = checkSpectra(spectra);
+    checkColumnNames(spectra.featureNames);
+    const fit = this.#spectralFit;
+    if (fit !== undefined && !(sameAxis(fit.axis, typed.axis) && fit.axisUnit === typed.axisUnit)) {
+      throw new RangeError(`held-out spectra must be on the fitted axis and unit (${fit.axis.length} values in ${fit.axisUnit}).`);
+    }
+    const plan = this.#spectralAxis(typed.axis, typed.axisUnit);
+    if (fit === undefined && !(plan.axisProven && plan.unitProven)) {
+      const missing = [plan.axisProven ? null : 'every output axis value', plan.unitProven ? null : 'the output axis unit']
+        .filter(Boolean).join(' or ');
+      throw new Error(`no recorded fit axis, and the fitted Methods states do not prove ${missing}; a restored pipeline `
+        + 'does not relabel its output with the caller\'s axis or unit. Use transform() for untyped output, or fitSpectra.');
+    }
+    const out = this.pipeline.transform({ data: typed.X, rows: typed.rows, cols: typed.cols }, spectra.featureNames);
+    if (out.rows !== typed.rows || out.cols !== plan.axis.length) {
+      throw new RangeError(`transform returned ${out.rows} x ${out.cols} values for ${typed.rows} rows on ${plan.axis.length} axis values.`);
+    }
+    return {
+      sampleIds: typed.sampleIds,
+      X: Float64Array.from(out.data),
+      rows: out.rows,
+      cols: out.cols,
+      axis: Float64Array.from(plan.axis),
+      axisUnit: plan.unit,
+      axisSteps: plan.axisSteps,
+    };
+  }
+
+  #spectralAxis(axis, unit) {
+    const methods = this.#methods;
+    return spectralAxis(this.pipeline.stepsInfo(), manifestOf(methods), (step, label) => this.#ownerCoordinates(step, label), axis, unit);
+  }
+
+  // The coordinates of one step's fitted state, read from that state alone (an in-memory N4ME
+  // export imported as a Methods estimator). This metadata read is separate from the envelope
+  // transport of #wrap, which already exports every state at fit and import.
+  #ownerCoordinates(step, label) {
+    if (!(step.stateIndex >= 0)) throw new Error(`${label}: has no fitted state.`);
+    let coordinates = this.#owners.get(step.stateIndex);
+    if (coordinates === undefined) {
+      const estimator = this.#methods.NativeEstimator.fromN4me(this.#exportState(step, label));
+      try {
+        coordinates = ownerCoordinates(estimator.fitResult(), label, step.nFeaturesIn);
+      } finally {
+        estimator.dispose();
+      }
+      this.#owners.set(step.stateIndex, coordinates);
+    }
+    return coordinates;
+  }
+
+  // Runtime capability probe: the Methods version cannot tell (builds with and without the
+  // coordinate contract are both 1.6.0), so Core checks the API it calls. exportState serializes
+  // this one state; the training-row opt-in follows that state only.
+  #exportState(step, label) {
+    const pipeline = this.pipeline;
+    if (typeof pipeline.exportState !== 'function') {
+      throw new Error(`${label}: typed spectra read the coordinates of one fitted state, and this Methods `
+        + 'build has no RolePipeline.exportState. Use transform() for untyped output.');
+    }
+    return pipeline.exportState(step.stateIndex, { allowTrainingRows: step.containsTrainingRows }).n4me;
+  }
+
   /** Fits the same recipe afresh on new training rows. */
   retrain(dataset, options = {}) {
     return N4mRolePipeline.fit(this.#recipe, dataset, options);
@@ -221,13 +337,15 @@ export class N4mRolePipeline {
   }
 
   // The SHA-256 of every state is computed once here (WebCrypto is asynchronous), so
-  // that toJSON stays synchronous; the exported bytes are deterministic.
-  static async #wrap(recipe, pipeline) {
+  // that toJSON stays synchronous; the exported bytes are deterministic. This envelope
+  // transport predates typed spectra: it exports every state, training rows included, at
+  // each fit and import, and keeps their base64 text for the life of the pipeline.
+  static async #wrap(recipe, pipeline, methods) {
     const digests = new Map();
     for (const state of pipeline.exportStates({ allowTrainingRows: true })) {
       digests.set(bytesToBase64(state.n4me), await sha256Hex(state.n4me));
     }
-    return new N4mRolePipeline(recipe, pipeline, digests);
+    return new N4mRolePipeline(recipe, pipeline, digests, methods);
   }
 }
 
@@ -237,6 +355,10 @@ async function readyMethods(options) {
     await methods.loadModule();
   }
   return methods;
+}
+
+function stepMethodId(token) {
+  return n4mRoleMethodId(token && typeof token === 'object' ? token.class : token);
 }
 
 function recipeSteps(recipe) {
