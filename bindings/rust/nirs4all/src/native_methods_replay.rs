@@ -430,7 +430,7 @@ fn linked_methods_library_identity(
             ))
         })?;
     Ok(AttestedMethodsLibrary {
-        source_canonical_path,
+        source_canonical_path: identity.library_path,
         sha256: identity.library_sha256,
     })
 }
@@ -2433,6 +2433,12 @@ mod runtime_mode_tests {
         let copy = std::fs::canonicalize(directory.path())
             .unwrap()
             .join(image.file_name().unwrap());
+        let alias = copy.with_file_name("linked-image-alias.so");
+        std::fs::hard_link(&image, &alias).expect("hard link to the mapped image");
+        preflight_methods_archive_v2_library(&alias, &sha256).expect("alias of the mapped image");
+        let aliased =
+            configure_methods_runtime_for_source(&alias).expect("alias of the mapped image");
+        assert_eq!(aliased.library_path(), image);
         std::fs::copy(&image, &copy).expect("byte-identical copy");
         for refusal in [
             preflight_methods_archive_v2_library(&copy, &sha256)

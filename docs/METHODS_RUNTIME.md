@@ -44,6 +44,7 @@ targets, so a downstream executable that links `nirs4all` with
 | --- | --- | --- |
 | Library file | Any compatible libn4m named by the caller; Core hashes it and loads a private snapshot. | Only the mapped image. The path a caller passes must name it. |
 | Byte-identical copy of the mapped file | Accepted as another attested file. | Refused: it is a second image, not the mapped one. |
+| Hard link to the mapped file | The first canonical source path is retained. | Accepted and reported under the mapped image's canonical path. |
 | Another libn4m file or build | Accepted if it passes ABI, identity and digest checks. | Refused. |
 | New snapshot or `dlopen` | One snapshot, one load. | None; the linked graph has no `libloading`. |
 | Digest of the library | Of the bytes read for the snapshot. | The owner's one-time SHA-256 of the mapped image (`/proc/self/maps`, device and inode). |
