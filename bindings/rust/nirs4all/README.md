@@ -84,6 +84,11 @@ let replayed = nirs4all::N4mRolePipeline::from_json(&envelope)?;
 let predictions = replayed.predict(&x_new, new_rows, Some(&names))?;
 ```
 
+For a recipe with named calibration inputs, build an `n4m::roles::FitInputs`
+and pass it to `N4mRolePipeline::fit_recipe_with_inputs`. Methods validates
+weights, axes, blocks and target-domain spectra against the recipe. A
+classifier takes integer IDs on this path.
+
 ## Archive V1
 
 `load_archive_v1()` and `write_archive_v1()` implement only the stored-ZIP,

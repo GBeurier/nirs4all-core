@@ -330,18 +330,12 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
     ) -> Result<Self, String> {
-        let ctx = Context::new().map_err(native)?;
-        let mut pipeline = role_pipeline(&ctx, recipe)?;
-        if let Some(names) = feature_names {
-            pipeline.set_feature_names(&ctx, names).map_err(native)?;
-        }
         let x_view = matrix(x, rows, cols)?;
         let (ids, class_names) = match y {
             RoleTarget::Values { data, cols } => {
                 let y_rows = data.len().checked_div(*cols).unwrap_or(0);
                 let inputs = FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?);
-                pipeline.fit(&ctx, &inputs).map_err(native)?;
-                return Self::fitted(recipe, pipeline, None);
+                return Self::fit_recipe_with_inputs(recipe, &inputs, feature_names);
             }
             RoleTarget::ClassIds(ids) => (ids.clone(), None),
             RoleTarget::Labels(labels) => {
@@ -356,9 +350,37 @@ impl N4mRolePipeline {
                 (ids, Some(names.into_iter().map(ClassLabel::Name).collect()))
             }
         };
-        pipeline
-            .fit(&ctx, &FitInputs::new(x_view).labels(&ids))
-            .map_err(native)?;
+        Self::fit_prepared(
+            recipe,
+            &FitInputs::new(x_view).labels(&ids),
+            feature_names,
+            class_names,
+        )
+    }
+
+    /// Fit with the Methods input contract, including weights, feature
+    /// groups, blocks, axes and target-domain spectra when the recipe uses
+    /// them. Supply integer IDs for classifiers. Methods validates all inputs.
+    pub fn fit_recipe_with_inputs(
+        recipe: &Value,
+        inputs: &FitInputs<'_>,
+        feature_names: Option<&[&str]>,
+    ) -> Result<Self, String> {
+        Self::fit_prepared(recipe, inputs, feature_names, None)
+    }
+
+    fn fit_prepared(
+        recipe: &Value,
+        inputs: &FitInputs<'_>,
+        feature_names: Option<&[&str]>,
+        class_names: Option<Vec<ClassLabel>>,
+    ) -> Result<Self, String> {
+        let ctx = Context::new().map_err(native)?;
+        let mut pipeline = role_pipeline(&ctx, recipe)?;
+        if let Some(names) = feature_names {
+            pipeline.set_feature_names(&ctx, names).map_err(native)?;
+        }
+        pipeline.fit(&ctx, inputs).map_err(native)?;
         Self::fitted(recipe, pipeline, class_names)
     }
 
@@ -594,6 +616,31 @@ mod tests {
 
     fn fixture(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn named_fit_inputs_reach_the_methods_role() {
+        if !configured() {
+            return;
+        }
+        let recipe = serde_json::json!({"pipeline": [{"class": "n4m:models.regularized.weighted_pls",
+                                                    "params": {"n_components": 1}}]});
+        let x = matrix(&[0., 1., 1., 2., 2., 4., 3., 3.], 4, 2).unwrap();
+        let y = matrix(&[0., 1., 2., 8.], 4, 1).unwrap();
+        let unit = [1., 1., 1., 1.];
+        let weights = [50., 1., 1., 1.];
+        let fit = |weights| {
+            N4mRolePipeline::fit_recipe_with_inputs(
+                &recipe,
+                &FitInputs::new(x).y(y).sample_weight(weights),
+                None,
+            )
+        };
+        let test = [2., 2.];
+        let baseline = fit(&unit).unwrap().predict(&test, 1, None).unwrap();
+        let weighted = fit(&weights).unwrap().predict(&test, 1, None).unwrap();
+        assert_ne!(values(baseline), values(weighted));
+        assert!(fit(&weights[..3]).err().unwrap().contains("weight"));
     }
 
     fn methods_fixture() -> Value {
