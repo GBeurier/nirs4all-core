@@ -438,6 +438,8 @@ mod tests {
         ))
     }
 
+    // The session drives libn4m through the raw path-opened C-ABI table: dynamic only.
+    #[cfg(feature = "methods-dynamic")]
     #[test]
     fn native_v2_run_save_load_and_predict_round_trip() {
         let Ok(lib) = std::env::var("NIRS4ALL_METHODS_LIB") else {
@@ -465,11 +467,14 @@ mod tests {
         session.save(&p).unwrap();
         session.close();
         let loaded = PortableSession::load_with_library(&p, &lib).unwrap();
-        crate::reset_portable_replay_call_counts();
+        crate::methods_raw::reset_portable_replay_call_counts();
         let actual = loaded
             .predict(&x_test, expected.len(), dataset.cols)
             .unwrap();
-        assert_eq!(crate::portable_replay_call_counts(), (0, 0, 1, 1));
+        assert_eq!(
+            crate::methods_raw::portable_replay_call_counts(),
+            (0, 0, 1, 1)
+        );
         assert_eq!(actual.len(), expected.len());
         let max_abs_diff = actual
             .iter()
@@ -483,6 +488,8 @@ mod tests {
         fs::remove_file(p).unwrap();
     }
 
+    // The session drives libn4m through the raw path-opened C-ABI table: dynamic only.
+    #[cfg(feature = "methods-dynamic")]
     #[test]
     fn native_external_session_replays_declared_preprocessing() {
         let Ok(lib) = std::env::var("NIRS4ALL_METHODS_LIB") else {
@@ -507,17 +514,22 @@ mod tests {
             export["preprocessing_owner"],
             CORE_EXTERNAL_PREPROCESSING_OWNER
         );
-        crate::reset_portable_replay_call_counts();
+        crate::methods_raw::reset_portable_replay_call_counts();
         let actual = session
             .predict(&x_test, expected.len(), dataset.cols)
             .unwrap();
-        assert_eq!(crate::portable_replay_call_counts(), (1, 0, 1, 1));
+        assert_eq!(
+            crate::methods_raw::portable_replay_call_counts(),
+            (1, 0, 1, 1)
+        );
         assert!(actual
             .iter()
             .zip(expected)
             .all(|(actual, expected)| (actual - expected).abs() <= 1e-12));
     }
 
+    // The session drives libn4m through the raw path-opened C-ABI table: dynamic only.
+    #[cfg(feature = "methods-dynamic")]
     #[test]
     fn native_v2_session_refuses_contract_contradiction_and_tamper() {
         let Ok(lib) = std::env::var("NIRS4ALL_METHODS_LIB") else {
@@ -574,6 +586,8 @@ mod tests {
         fs::remove_file(tampered_path).unwrap();
     }
 
+    // The session drives libn4m through the raw path-opened C-ABI table: dynamic only.
+    #[cfg(feature = "methods-dynamic")]
     #[test]
     fn native_nondefault_snv_session_round_trip_preserves_parameters() {
         let Ok(lib) = std::env::var("NIRS4ALL_METHODS_LIB") else {

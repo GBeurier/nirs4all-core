@@ -22,11 +22,15 @@
 //! labels a sample filter removed). Column names holding NUL are refused by
 //! the n4m crate before any C string is built.
 //!
-//! The runtime is selected with `n4m::configure_library` or
-//! `N4M_LIBRARY_PATH`. A process fixes a single libn4m file, so a process that
-//! also replays Archive V2 selects it once through
+//! This is the only role surface of the crate in both Methods runtime modes
+//! (see `docs/METHODS_RUNTIME.md`). With the default `methods-dynamic` feature
+//! the runtime is selected with `n4m::configure_library` or `N4M_LIBRARY_PATH`;
+//! a process fixes a single libn4m file, so a process that also replays
+//! Archive V2 selects it once through
 //! [`crate::preflight_methods_archive_v2_library`], whose attested snapshot
-//! then serves both the role recipes and the replay.
+//! then serves both the role recipes and the replay. With `methods-linked` the
+//! system loader maps libn4m before `main`: nothing is selected, opened or
+//! copied, and [`crate::methods_runtime_attestation`] reports the mapped image.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;

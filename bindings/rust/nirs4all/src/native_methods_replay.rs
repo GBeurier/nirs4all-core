@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+#[cfg(feature = "methods-dynamic")]
 use std::fs::{File, OpenOptions};
+#[cfg(feature = "methods-dynamic")]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,13 +21,14 @@ use dag_ml_core::{
     methods_pls_predict_feature_content_fingerprint, ConformalPresentationV1,
     ConformalPresentationV2, ExternalDataPlanEnvelope, MethodsPlsDataset, MethodsPlsMatrix,
     MethodsPortablePredictorReplayInput, MethodsPortableRefitReplayInputV3, MethodsRuntime,
-    NativePredictorDescriptorV1, ObservationId, Phase, PortablePredictorPackage,
-    PortableRefitReplayOutcomeV3, PredictionKind, PredictionPartition, RunId,
-    RuntimeControllerRegistry, SampleId, SampleRelation, SampleRelationSet, TrainingReplayOutcome,
-    TrainingReplayRequest, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V1,
-    TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
+    MethodsRuntimeIdentity, MethodsRuntimeLinkage, NativePredictorDescriptorV1, ObservationId,
+    Phase, PortablePredictorPackage, PortableRefitReplayOutcomeV3, PredictionKind,
+    PredictionPartition, RunId, RuntimeControllerRegistry, SampleId, SampleRelation,
+    SampleRelationSet, TrainingReplayOutcome, TrainingReplayRequest,
+    EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V1, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+#[cfg(feature = "methods-dynamic")]
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -95,6 +98,7 @@ pub(crate) struct MethodsArchiveMatrixPredictComposition {
     output_binding_id: String,
 }
 
+#[cfg(feature = "methods-dynamic")]
 const MAX_ATTESTED_METHODS_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 #[cfg(test)]
 const CORE_METHODS_ABI_MAJOR: u64 = 2;
@@ -106,6 +110,9 @@ const CORE_METHODS_ABI_MINOR: u64 = dag_ml_core::METHODS_RUNTIME_ABI_MINOR as u6
 struct AttestedMethodsLibrary {
     source_canonical_path: PathBuf,
     sha256: String,
+    /// Attested bytes of a dynamic library, copied into its private snapshot.
+    /// A linked build never reads or copies its image.
+    #[cfg(feature = "methods-dynamic")]
     bytes: Vec<u8>,
 }
 
@@ -130,12 +137,19 @@ impl From<&str> for SharedMethodsAbiError {
     }
 }
 
+/// The one process-wide Methods runtime container, shared by both runtime
+/// features. A `methods-dynamic` build fills it with a private byte-attested
+/// snapshot of the selected file; a `methods-linked` build fills it with the
+/// image the system loader mapped, which is never copied or reopened.
 struct ConfiguredMethodsLibrary {
     source_canonical_path: PathBuf,
     sha256: String,
+    /// File whose symbols execute: the private snapshot (dynamic) or the
+    /// mapped image itself (linked).
     snapshot_path: PathBuf,
     abi_error: Option<SharedMethodsAbiError>,
-    _snapshot_directory: TempDir,
+    /// Owns the private snapshot; always `None` in a linked build.
+    _snapshot_directory: Option<TempDir>,
 }
 
 static CONFIGURED_METHODS_LIBRARY: OnceLock<Mutex<Option<ConfiguredMethodsLibrary>>> =
@@ -258,6 +272,7 @@ fn methods_dataset_from_json(
     Ok(dataset)
 }
 
+#[cfg(feature = "methods-dynamic")]
 fn hash_reader(
     mut reader: impl Read,
     label: &str,
@@ -359,6 +374,7 @@ fn read_methods_library_identity(
             "libn4m identity must name a regular non-symlink file",
         ));
     }
+    #[cfg(feature = "methods-dynamic")]
     if link_metadata.len() > MAX_ATTESTED_METHODS_LIBRARY_BYTES {
         return Err(replay_error(format!(
             "attested libn4m exceeds the {MAX_ATTESTED_METHODS_LIBRARY_BYTES} byte limit"
@@ -371,21 +387,51 @@ fn read_methods_library_identity(
             "libn4m path must be canonical and contain no symlink components",
         ));
     }
-    let file = File::open(path)
-        .map_err(|error| replay_error(format!("cannot open attested libn4m: {error}")))?;
-    let opened_metadata = file
-        .metadata()
-        .map_err(|error| replay_error(format!("cannot inspect opened libn4m: {error}")))?;
-    if !opened_metadata.is_file() || opened_metadata.len() != link_metadata.len() {
-        return Err(replay_error(
-            "libn4m identity changed while opening the attested file",
-        ));
+    // Linked: the owner compares the file with the mapped image and refuses any
+    // other file, including a byte-identical copy; nothing is opened or hashed here.
+    #[cfg(feature = "methods-linked")]
+    {
+        linked_methods_library_identity(source_canonical_path)
     }
-    let (actual, bytes) = hash_reader(file, "attested libn4m")?;
+    #[cfg(feature = "methods-dynamic")]
+    {
+        let file = File::open(path)
+            .map_err(|error| replay_error(format!("cannot open attested libn4m: {error}")))?;
+        let opened_metadata = file
+            .metadata()
+            .map_err(|error| replay_error(format!("cannot inspect opened libn4m: {error}")))?;
+        if !opened_metadata.is_file() || opened_metadata.len() != link_metadata.len() {
+            return Err(replay_error(
+                "libn4m identity changed while opening the attested file",
+            ));
+        }
+        let (actual, bytes) = hash_reader(file, "attested libn4m")?;
+        Ok(AttestedMethodsLibrary {
+            source_canonical_path,
+            sha256: actual,
+            bytes,
+        })
+    }
+}
+
+/// Attest a caller path against the libn4m image the loader mapped before
+/// `main`. DAG-ML's linked runtime owns the comparison (device and inode of the
+/// mapped file) and the one-time SHA-256 of that image.
+#[cfg(feature = "methods-linked")]
+fn linked_methods_library_identity(
+    source_canonical_path: PathBuf,
+) -> Result<AttestedMethodsLibrary, NativeMethodsReplayError> {
+    let identity = MethodsRuntime::configure(&source_canonical_path)
+        .and_then(|runtime| runtime.identity())
+        .map_err(|error| {
+            replay_error(format!(
+                "libn4m `{}` is not usable by this methods-linked build: {error}",
+                source_canonical_path.display()
+            ))
+        })?;
     Ok(AttestedMethodsLibrary {
         source_canonical_path,
-        sha256: actual,
-        bytes,
+        sha256: identity.library_sha256,
     })
 }
 
@@ -418,6 +464,7 @@ fn ensure_same_configured_methods_library(
     Ok(snapshot_path)
 }
 
+#[cfg(feature = "methods-dynamic")]
 fn write_attested_methods_snapshot(
     attested: &AttestedMethodsLibrary,
 ) -> Result<(TempDir, PathBuf), NativeMethodsReplayError> {
@@ -526,11 +573,19 @@ fn configure_methods_library_identity_typed(
         }
         return ensure_same_configured_methods_library(existing, &attested).map_err(unavailable);
     }
-    let (snapshot_directory, snapshot_path) =
-        write_attested_methods_snapshot(&attested).map_err(unavailable)?;
+    // Linked: the mapped image is the runtime. There is no snapshot, no copy and
+    // no `dlopen`, so a second image never enters the process.
+    #[cfg(feature = "methods-linked")]
+    let (snapshot_directory, snapshot_path) = (None, attested.source_canonical_path.clone());
+    #[cfg(feature = "methods-dynamic")]
+    let (snapshot_directory, snapshot_path) = {
+        let (directory, path) = write_attested_methods_snapshot(&attested).map_err(unavailable)?;
+        (Some(directory), path)
+    };
     let abi_error = MethodsRuntime::configure(&snapshot_path)
         .err()
         .map(|source| SharedMethodsAbiError(Arc::new(source)));
+    #[cfg(feature = "methods-dynamic")]
     if abi_error.is_none() {
         let _ = n4m::configure_library(&snapshot_path);
     }
@@ -603,12 +658,74 @@ pub(crate) fn configure_attested_methods_runtime(
 /// native context to verify the upstream n4m ABI contract. The first successful
 /// call fixes both source path and SHA-256 for the process. No runtime path,
 /// native handle, archive input, callback or numerical result is returned.
+///
+/// A `methods-linked` build never loads or copies a file: the path must name
+/// the single libn4m image the system loader mapped (a byte-identical copy is
+/// refused) and the digest is the owner's one-time digest of that image.
 pub fn preflight_methods_archive_v2_library(
     methods_library_path: impl AsRef<Path>,
     methods_library_sha256: &str,
 ) -> Result<(), NativeMethodsReplayError> {
     configure_attested_methods_library(methods_library_path.as_ref(), methods_library_sha256)
         .map(|_| ())
+}
+
+/// How the Methods runtime of this build reaches libn4m: one of the exclusive
+/// `methods-dynamic` (default) and `methods-linked` Core features.
+pub const METHODS_RUNTIME_LINKAGE: MethodsRuntimeLinkage = MethodsRuntime::LINKAGE;
+
+/// Attested identity of the libn4m image executing this process's Methods calls.
+///
+/// `runtime` is the DAG-ML owner identity read through the public C ABI of the
+/// executing image: linkage, file, SHA-256, ABI, version, git revision and build
+/// information. Its `library_path` is the private snapshot in a dynamic build
+/// and the mapped image in a linked build; `source_library_path` is the file the
+/// caller attested.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct MethodsRuntimeAttestation {
+    pub source_library_path: PathBuf,
+    #[serde(flatten)]
+    pub runtime: MethodsRuntimeIdentity,
+}
+
+/// Report the libn4m image this process executes, in either runtime mode.
+///
+/// A linked build reads the attested mapped image and needs no prior call. A
+/// dynamic build reports the library fixed by the first successful
+/// [`preflight_methods_archive_v2_library`] (or any Core entry that took a
+/// library path) and refuses before that, because no file has been selected.
+pub fn methods_runtime_attestation() -> Result<MethodsRuntimeAttestation, NativeMethodsReplayError>
+{
+    #[cfg(feature = "methods-linked")]
+    let (source_library_path, runtime) = {
+        let runtime = MethodsRuntime::linked().map_err(replay_error)?;
+        (runtime.library_path().to_path_buf(), runtime)
+    };
+    #[cfg(feature = "methods-dynamic")]
+    let (source_library_path, runtime) = {
+        let lock = CONFIGURED_METHODS_LIBRARY.get_or_init(|| Mutex::new(None));
+        let configured = lock
+            .lock()
+            .map_err(|_| replay_error("libn4m process identity lock is poisoned"))?;
+        let configured = configured.as_ref().ok_or_else(|| {
+            replay_error(
+                "no libn4m is configured in this process; attest one first with \
+                 preflight_methods_archive_v2_library",
+            )
+        })?;
+        if let Some(error) = &configured.abi_error {
+            return Err(replay_error(format!(
+                "the configured libn4m process identity failed Methods ABI verification: {error}"
+            )));
+        }
+        let runtime = MethodsRuntime::configure(&configured.snapshot_path).map_err(replay_error)?;
+        (configured.source_canonical_path.clone(), runtime)
+    };
+    Ok(MethodsRuntimeAttestation {
+        source_library_path,
+        runtime: runtime.identity().map_err(replay_error)?,
+    })
 }
 
 /// Derive and attest every native predictor carried by an Archive V2.
@@ -1658,6 +1775,7 @@ pub fn replay_methods_archive_v3_loaded_json(
 #[cfg(test)]
 mod json_tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn selected_owner_abi_requirements_refuse_before_native_import() {
@@ -1924,6 +2042,15 @@ mod json_tests {
         require_archive_methods_abi_for_runtime(&manifest, "Archive V2", 2, 17).unwrap();
     }
 
+    fn attested_fixture(source_canonical_path: PathBuf, sha256: String) -> AttestedMethodsLibrary {
+        AttestedMethodsLibrary {
+            source_canonical_path,
+            sha256,
+            #[cfg(feature = "methods-dynamic")]
+            bytes: Vec::new(),
+        }
+    }
+
     #[test]
     fn configured_methods_identity_binds_path_and_sha() {
         let directory = tempfile::tempdir().expect("private test directory");
@@ -1935,24 +2062,16 @@ mod json_tests {
             sha256: "a".repeat(64),
             snapshot_path: snapshot.clone(),
             abi_error: None,
-            _snapshot_directory: tempfile::tempdir().expect("retained snapshot directory"),
+            _snapshot_directory: Some(tempfile::tempdir().expect("retained snapshot directory")),
         };
-        let matching = AttestedMethodsLibrary {
-            source_canonical_path: source.clone(),
-            sha256: "a".repeat(64),
-            bytes: Vec::new(),
-        };
+        let matching = attested_fixture(source.clone(), "a".repeat(64));
         assert_eq!(
             ensure_same_configured_methods_library(&configured, &matching)
                 .expect("same process identity remains usable"),
             snapshot.canonicalize().expect("canonical snapshot fixture")
         );
 
-        let changed_sha = AttestedMethodsLibrary {
-            source_canonical_path: source.clone(),
-            sha256: "b".repeat(64),
-            bytes: Vec::new(),
-        };
+        let changed_sha = attested_fixture(source.clone(), "b".repeat(64));
         assert!(
             ensure_same_configured_methods_library(&configured, &changed_sha)
                 .unwrap_err()
@@ -1960,11 +2079,8 @@ mod json_tests {
                 .contains("process identity is already fixed")
         );
 
-        let changed_path = AttestedMethodsLibrary {
-            source_canonical_path: directory.path().join("other-libn4m.so"),
-            sha256: "a".repeat(64),
-            bytes: Vec::new(),
-        };
+        let changed_path =
+            attested_fixture(directory.path().join("other-libn4m.so"), "a".repeat(64));
         assert!(
             ensure_same_configured_methods_library(&configured, &changed_path)
                 .unwrap_err()
@@ -1977,7 +2093,7 @@ mod json_tests {
             sha256: "a".repeat(64),
             snapshot_path: snapshot,
             abi_error: Some("incompatible ABI".into()),
-            _snapshot_directory: tempfile::tempdir().expect("failed ABI snapshot directory"),
+            _snapshot_directory: Some(tempfile::tempdir().expect("failed ABI snapshot directory")),
         };
         assert!(
             ensure_same_configured_methods_library(&failed_abi, &matching)
@@ -2007,13 +2123,9 @@ mod json_tests {
             sha256: "a".repeat(64),
             snapshot_path: aliased_snapshot,
             abi_error: None,
-            _snapshot_directory: tempfile::tempdir().expect("retained snapshot directory"),
+            _snapshot_directory: Some(tempfile::tempdir().expect("retained snapshot directory")),
         };
-        let matching = AttestedMethodsLibrary {
-            source_canonical_path: canonical_snapshot.clone(),
-            sha256: "a".repeat(64),
-            bytes: Vec::new(),
-        };
+        let matching = attested_fixture(canonical_snapshot.clone(), "a".repeat(64));
 
         assert_eq!(
             ensure_same_configured_methods_library(&configured, &matching)
@@ -2261,5 +2373,130 @@ mod json_tests {
         assert!(error
             .to_string()
             .contains("process identity is already fixed"));
+    }
+}
+
+/// Runtime-mode contract: one libn4m image per process, selected exclusively at
+/// build time by `methods-dynamic` or `methods-linked`.
+#[cfg(test)]
+mod runtime_mode_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn compiled_linkage_follows_the_selected_feature() {
+        #[cfg(feature = "methods-linked")]
+        assert_eq!(METHODS_RUNTIME_LINKAGE, MethodsRuntimeLinkage::Linked);
+        #[cfg(feature = "methods-dynamic")]
+        assert_eq!(METHODS_RUNTIME_LINKAGE, MethodsRuntimeLinkage::Dynamic);
+    }
+
+    /// Distinct libn4m files mapped into this process, read from the kernel.
+    #[cfg(all(feature = "methods-linked", target_os = "linux"))]
+    fn mapped_libn4m_files() -> Vec<String> {
+        let maps = std::fs::read_to_string("/proc/self/maps").expect("process map");
+        let mut files: Vec<String> = maps
+            .lines()
+            .filter_map(|line| line.split_once('/').map(|(_, path)| format!("/{path}")))
+            .filter(|path| {
+                Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("libn4m.so"))
+            })
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    #[cfg(all(feature = "methods-linked", target_os = "linux"))]
+    #[test]
+    fn linked_runtime_attests_the_mapped_image_and_refuses_every_other_file() {
+        let attestation = methods_runtime_attestation().expect("the loader mapped libn4m");
+        let image = attestation.source_library_path.clone();
+        assert_eq!(attestation.runtime.linkage, MethodsRuntimeLinkage::Linked);
+        assert_eq!(attestation.runtime.library_path, image);
+        assert_eq!(mapped_libn4m_files(), [image.to_string_lossy()]);
+        let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&image).unwrap()));
+        assert_eq!(attestation.runtime.library_sha256, sha256);
+
+        // The mapped file, its digest and the shared process container agree.
+        preflight_methods_archive_v2_library(&image, &sha256).expect("the mapped image");
+        let runtime = configure_methods_runtime_for_source(&image).expect("the mapped image");
+        assert_eq!(runtime.library_path(), image);
+        let error = preflight_methods_archive_v2_library(&image, &"0".repeat(64)).unwrap_err();
+        assert!(error.to_string().contains("SHA-256 identity mismatch"));
+
+        // A byte-identical copy is a second image: refused, and never opened.
+        let directory = tempfile::tempdir().expect("private directory");
+        let copy = std::fs::canonicalize(directory.path())
+            .unwrap()
+            .join(image.file_name().unwrap());
+        std::fs::copy(&image, &copy).expect("byte-identical copy");
+        for refusal in [
+            preflight_methods_archive_v2_library(&copy, &sha256)
+                .unwrap_err()
+                .to_string(),
+            configure_methods_runtime_for_source(&copy)
+                .expect_err("copy refused")
+                .to_string(),
+            configure_attested_methods_runtime(&copy, &sha256)
+                .expect_err("copy refused")
+                .to_string(),
+        ] {
+            assert!(
+                refusal.contains("is not usable by this methods-linked build")
+                    && refusal.contains("never loads a second library"),
+                "{refusal}"
+            );
+        }
+        assert_eq!(mapped_libn4m_files(), [image.to_string_lossy()]);
+        assert_eq!(methods_runtime_attestation().unwrap(), attestation);
+    }
+
+    #[cfg(feature = "methods-linked")]
+    #[test]
+    fn linked_build_refuses_the_raw_path_opening_portable_routes_by_name() {
+        let dataset = crate::PortableDataset {
+            x: vec![0.0],
+            y: vec![0.0],
+            rows: 1,
+            cols: 1,
+        };
+        let library = std::path::Path::new("/never/opened/libn4m.so");
+        for error in [
+            crate::run_portable_pipeline_with_exported_model("[]", &dataset, library)
+                .map(|_| ())
+                .unwrap_err(),
+            crate::predict_exported_portable_model_with_library("[]", &[], &[0.0], 1, 1, library)
+                .map(|_| ())
+                .unwrap_err(),
+            crate::validate_exported_portable_model_with_library("[]", &[], 1, library)
+                .unwrap_err(),
+        ] {
+            assert!(
+                error.contains("is unavailable in a methods-linked build")
+                    && error.contains("never opens, copies or configures a library file"),
+                "{error}"
+            );
+        }
+    }
+
+    #[cfg(feature = "methods-dynamic")]
+    #[test]
+    fn dynamic_runtime_reports_its_attested_source_and_private_snapshot() {
+        let Ok(path) = std::env::var("NIRS4ALL_METHODS_LIB") else {
+            return;
+        };
+        let source = std::fs::canonicalize(path).expect("libn4m");
+        let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&source).unwrap()));
+        preflight_methods_archive_v2_library(&source, &sha256).expect("preflight");
+        let attestation = methods_runtime_attestation().expect("configured runtime");
+        assert_eq!(attestation.runtime.linkage, MethodsRuntimeLinkage::Dynamic);
+        assert_eq!(attestation.source_library_path, source);
+        assert_ne!(attestation.runtime.library_path, source, "private snapshot");
+        assert_eq!(attestation.runtime.library_sha256, sha256);
+        assert!(!attestation.runtime.version.is_empty());
     }
 }
