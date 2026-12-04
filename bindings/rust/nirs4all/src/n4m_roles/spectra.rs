@@ -1,0 +1,651 @@
+//! Typed spectra through an n4m role recipe.
+//!
+//! [`N4mRolePipeline::fit_spectra`] fits a recipe on [`Spectra`] (ordered
+//! sample IDs, row-major values, one axis value per column and the axis
+//! unit) and gives the axis to the steps whose manifest declares the `axis`
+//! fit input. [`N4mRolePipeline::transform_spectra`] transforms held-out
+//! spectra on the fitted axis and labels the output with an axis that Core
+//! reads from Methods, never computes: for every transformer or selector,
+//! in order,
+//!
+//! - the manifest declares `column_aligned` (ABI 2.24) and the fitted widths
+//!   are equal: output column j keeps input axis position j, the rule of the
+//!   Core WASM same-axis route; or
+//! - the step's own fitted state publishes the fit-result entry `axis`, the
+//!   coordinate of each output column, in the unit `axis_unit` when the
+//!   method converts units and else in the unit of its fit axis; it must
+//!   also publish the `fit_axis` that the held-out axis is verified against.
+//!
+//! A step that declares the `axis` fit input is checked against the
+//! coordinates its fitted state keeps: the fit-result entries `fit_axis`
+//! and `fit_axis_columns` must equal the held-out axis at those columns, and
+//! `fit_axis_unit`, when published, the held-out unit. A state that does not
+//! publish `fit_axis` (a Methods library older than this contract) is
+//! refused, in memory and after restore alike. Core reads one step's state,
+//! only for the steps that need it.
+//!
+//! Units: Methods records an axis unit only where the method defines one
+//! (`fit_axis_unit` and `axis_unit` of the unit conversion). Other steps are
+//! unit-agnostic: their output axis is in the input unit, and that input
+//! unit is the caller's declaration. [`N4mRolePipeline::fit_spectra`] keeps
+//! the fit axis and unit in memory and requires them again; an envelope
+//! does not persist them, so after a restore the held-out axis is checked
+//! only by the `fit_axis` of steps that take the axis fit input, and the
+//! unit only by a published `fit_axis_unit`. A recipe of column-aligned
+//! steps only keeps the caller's axis and unit unchecked after a restore.
+//!
+//! Any other step is refused by name: its output columns have no axis that
+//! Methods states (for example a discretizer, whose outputs are bin codes).
+//! Sample filters are identity at transform time.
+
+use super::{matrix, native, recipe_step, roles, Context, N4mRolePipeline, RoleTarget, Value};
+use n4m::roles::{Estimator, FitInput, InputRequirement, MethodResult, RoleStepInfo};
+
+/// `N4M_CAP_COLUMN_ALIGNED` (Methods ABI 2.24): output column j of the
+/// fitted transformer or selector is input axis position j.
+const CAP_COLUMN_ALIGNED: u64 = 1 << 11;
+/// Fit-result entries of the Methods spectral coordinate contract.
+const AXIS: &str = "axis";
+const AXIS_UNIT: &str = "axis_unit";
+const FIT_AXIS: &str = "fit_axis";
+const FIT_AXIS_COLUMNS: &str = "fit_axis_columns";
+const FIT_AXIS_UNIT: &str = "fit_axis_unit";
+
+/// Spectra on a declared axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spectra {
+    /// One unique ID per row, in row order.
+    pub sample_ids: Vec<String>,
+    /// Row-major values, `sample_ids.len()` x `axis.len()`.
+    pub values: Vec<f64>,
+    /// One finite value per column.
+    pub axis: Vec<f64>,
+    pub axis_unit: String,
+}
+
+impl Spectra {
+    pub fn rows(&self) -> usize {
+        self.sample_ids.len()
+    }
+
+    pub fn cols(&self) -> usize {
+        self.axis.len()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let mut ids: Vec<&str> = self.sample_ids.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        if ids.is_empty() || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("spectra need unique sample IDs, one per row".into());
+        }
+        if self.axis.is_empty() || !self.axis.iter().all(|value| value.is_finite()) {
+            return Err("spectra need one finite axis value per column".into());
+        }
+        if self.axis_unit.is_empty() {
+            return Err("spectra need an axis unit".into());
+        }
+        if Some(self.values.len()) != self.rows().checked_mul(self.cols()) {
+            return Err(format!(
+                "spectra values must be {} rows x {} columns",
+                self.rows(),
+                self.cols()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The Methods fact that gives a step its output axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpectralAxisBasis {
+    /// The manifest declares `column_aligned`; the step keeps its input axis.
+    ColumnAligned,
+    /// The fitted state publishes the fit-result entry `axis`.
+    OwnerFitResult,
+}
+
+/// Axis provenance of one transformer or selector of the recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpectralAxisStep {
+    /// Recipe step index.
+    pub step: usize,
+    pub method_id: String,
+    pub basis: SpectralAxisBasis,
+    /// The fitted state's `fit_axis` and `fit_axis_columns` (and
+    /// `fit_axis_unit`, when published) matched the held-out axis. False
+    /// for a column-aligned step that does not take the axis fit input: it
+    /// keeps the input axis, whatever its provenance.
+    pub fit_axis_verified: bool,
+}
+
+/// Transformed held-out spectra and the provenance of their axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransformedSpectra {
+    /// The input sample IDs, in order, on the output axis and unit. A unit
+    /// that no step publishes is the input unit as declared by the caller
+    /// (see the module documentation).
+    pub spectra: Spectra,
+    pub axis_steps: Vec<SpectralAxisStep>,
+}
+
+/// The coordinate entries that one fitted state publishes.
+struct OwnerCoordinates {
+    axis: Option<Vec<f64>>,
+    axis_unit: Option<String>,
+    fit_axis: Option<(Vec<f64>, Vec<i64>)>,
+    fit_axis_unit: Option<String>,
+}
+
+impl OwnerCoordinates {
+    fn read(result: Option<&MethodResult>, label: &str) -> Result<Self, String> {
+        let mut coordinates = Self {
+            axis: None,
+            axis_unit: None,
+            fit_axis: None,
+            fit_axis_unit: None,
+        };
+        let Some(result) = result else {
+            return Ok(coordinates);
+        };
+        let names: Vec<String> = result
+            .entries()
+            .map_err(native)?
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        let has = |name: &str| names.iter().any(|entry| entry == name);
+        let row = |name: &str| -> Result<Option<Vec<f64>>, String> {
+            if !has(name) {
+                return Ok(None);
+            }
+            let matrix = result.double_matrix(name).map_err(native)?;
+            if matrix.rows != 1 || matrix.data.is_empty() {
+                return Err(format!(
+                    "{label}: the fit-result entry {name} is not one row"
+                ));
+            }
+            Ok(Some(matrix.data))
+        };
+        let label_of = |name: &str| -> Result<Option<String>, String> {
+            if !has(name) {
+                return Ok(None);
+            }
+            match result.string_vector(name).map_err(native)?.as_slice() {
+                [unit] if !unit.is_empty() => Ok(Some(unit.clone())),
+                _ => Err(format!(
+                    "{label}: the fit-result entry {name} is not one unit"
+                )),
+            }
+        };
+        coordinates.axis = row(AXIS)?;
+        coordinates.axis_unit = label_of(AXIS_UNIT)?;
+        coordinates.fit_axis_unit = label_of(FIT_AXIS_UNIT)?;
+        if let Some(values) = row(FIT_AXIS)? {
+            let columns = result.int64_vector(FIT_AXIS_COLUMNS).map_err(native)?;
+            if columns.len() != values.len() {
+                return Err(format!(
+                    "{label}: {FIT_AXIS} has {} values for {} columns",
+                    values.len(),
+                    columns.len()
+                ));
+            }
+            coordinates.fit_axis = Some((values, columns));
+        }
+        Ok(coordinates)
+    }
+}
+
+impl N4mRolePipeline {
+    /// Fit `recipe` on `spectra`. Their axis reaches the steps whose
+    /// manifest declares the `axis` fit input; Methods routes and validates
+    /// it. [`Self::transform_spectra`] then requires the same axis and unit.
+    pub fn fit_spectra(
+        recipe: &Value,
+        spectra: &Spectra,
+        y: &RoleTarget,
+        feature_names: Option<&[&str]>,
+    ) -> Result<Self, String> {
+        spectra.check()?;
+        let ctx = Context::new().map_err(native)?;
+        let mut uses_axis = false;
+        for token in recipe
+            .get("pipeline")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (method_id, _) = recipe_step(&ctx, token)?;
+            let info = roles::method_info(&method_id).map_err(native)?;
+            uses_axis |= info.input(FitInput::Axis) != InputRequirement::None;
+        }
+        let mut fitted = Self::fit_target(
+            recipe,
+            &spectra.values,
+            spectra.rows(),
+            spectra.cols(),
+            feature_names,
+            y,
+            uses_axis.then_some(spectra.axis.as_slice()),
+        )?;
+        fitted.fit_axis = Some((spectra.axis.clone(), spectra.axis_unit.clone()));
+        Ok(fitted)
+    }
+
+    /// The coordinate entries of one step's own fitted state, read back in
+    /// memory from that state only.
+    fn owner_coordinates(
+        &self,
+        ctx: &Context,
+        step: &RoleStepInfo,
+        label: &str,
+    ) -> Result<OwnerCoordinates, String> {
+        let state = step
+            .state_index
+            .ok_or_else(|| format!("{label}: no fitted state"))?;
+        let bytes = self
+            .pipeline
+            .export_state(ctx, state, step.contains_training_rows)
+            .map_err(native)?;
+        let estimator = Estimator::from_n4me(ctx, &bytes).map_err(native)?;
+        let result = estimator.fit_result().map_err(native)?;
+        OwnerCoordinates::read(result.as_deref(), label)
+    }
+
+    /// Transform held-out `spectra` (the transformers and selectors, as
+    /// [`n4m::roles::RolePipeline::transform`]) and label the rows with
+    /// their sample IDs and the columns with the axis that Methods states.
+    /// Refuses spectra on another axis or unit than the fit (as recorded in
+    /// memory by [`Self::fit_spectra`] or as published by the fitted
+    /// states), and any step without a Methods axis fact. After a restore,
+    /// the input unit is checked only where Methods publishes
+    /// `fit_axis_unit`; elsewhere it is the caller's.
+    pub fn transform_spectra(
+        &self,
+        spectra: &Spectra,
+        feature_names: Option<&[&str]>,
+    ) -> Result<TransformedSpectra, String> {
+        spectra.check()?;
+        if let Some((axis, unit)) = &self.fit_axis {
+            if *axis != spectra.axis || *unit != spectra.axis_unit {
+                return Err("held-out spectra must be on the fitted axis and unit".into());
+            }
+        }
+        let ctx = Context::new().map_err(native)?;
+        let steps = self.pipeline.steps().map_err(native)?;
+        let (mut axis, mut unit) = (spectra.axis.clone(), spectra.axis_unit.clone());
+        let mut axis_steps = Vec::new();
+        // The terminal step's input is the transform output.
+        for (index, step) in steps.iter().enumerate().take(steps.len().saturating_sub(1)) {
+            if step.role == roles::ROLE_SAMPLE_FILTER {
+                continue;
+            }
+            let label = format!("step {index} ({})", step.method_id);
+            if step.n_features_in != axis.len() {
+                return Err(format!(
+                    "{label}: fitted on {} columns, the axis has {} values",
+                    step.n_features_in,
+                    axis.len()
+                ));
+            }
+            let info = roles::method_info(&step.method_id).map_err(native)?;
+            let declares_axis = info.input(FitInput::Axis) != InputRequirement::None;
+            let aligned =
+                info.capabilities & CAP_COLUMN_ALIGNED != 0 && step.n_features_out == axis.len();
+            let owner = if declares_axis || !aligned {
+                Some(self.owner_coordinates(&ctx, step, &label)?)
+            } else {
+                None
+            };
+            let mut fit_axis_verified = false;
+            if declares_axis {
+                let owner = owner.as_ref().expect("read for every axis-input step");
+                match &owner.fit_axis {
+                    Some((values, columns)) => {
+                        let matches = values.iter().zip(columns).all(|(value, column)| {
+                            usize::try_from(*column)
+                                .ok()
+                                .and_then(|column| axis.get(column))
+                                == Some(value)
+                        });
+                        if !matches {
+                            return Err(format!(
+                                "{label}: the held-out axis differs from the {FIT_AXIS} that \
+                                 the fitted state keeps"
+                            ));
+                        }
+                        if let Some(fit_unit) = &owner.fit_axis_unit {
+                            if *fit_unit != unit {
+                                return Err(format!(
+                                    "{label}: the fitted state requires axis unit {fit_unit}, \
+                                     the held-out axis is in {unit}"
+                                ));
+                            }
+                        }
+                        fit_axis_verified = true;
+                    }
+                    // Also after fit_spectra: Methods states the coordinates
+                    // and the unit that its own output axis is relative to.
+                    None => {
+                        return Err(format!(
+                            "{label}: takes the axis fit input but its fitted state publishes \
+                             no {FIT_AXIS}, so the held-out axis cannot be verified"
+                        ));
+                    }
+                }
+            }
+            let basis = if aligned {
+                SpectralAxisBasis::ColumnAligned
+            } else {
+                let owner = owner.expect("read for every step that is not column-aligned");
+                let Some(published) = owner.axis else {
+                    return Err(format!(
+                        "{label}: Methods neither declares column_aligned nor publishes the \
+                         output axis, so the output columns have no axis"
+                    ));
+                };
+                // An absent axis_unit means the unit of the fit axis, so the
+                // fit axis must be the verified held-out axis.
+                if !fit_axis_verified {
+                    return Err(format!(
+                        "{label}: publishes an output {AXIS} without a {FIT_AXIS} that the \
+                         held-out axis was verified against"
+                    ));
+                }
+                if published.len() != step.n_features_out {
+                    return Err(format!(
+                        "{label}: the published axis has {} values for {} output columns",
+                        published.len(),
+                        step.n_features_out
+                    ));
+                }
+                axis = published;
+                if let Some(target) = owner.axis_unit {
+                    unit = target;
+                }
+                SpectralAxisBasis::OwnerFitResult
+            };
+            axis_steps.push(SpectralAxisStep {
+                step: index,
+                method_id: step.method_id.clone(),
+                basis,
+                fit_axis_verified,
+            });
+        }
+        let x = matrix(&spectra.values, spectra.rows(), spectra.cols())?;
+        let out = self
+            .pipeline
+            .transform(&ctx, x, feature_names)
+            .map_err(native)?;
+        if out.rows != spectra.rows() || out.cols != axis.len() {
+            return Err(format!(
+                "transform returned {} x {} values for {} rows on {} axis values",
+                out.rows,
+                out.cols,
+                spectra.rows(),
+                axis.len()
+            ));
+        }
+        Ok(TransformedSpectra {
+            spectra: Spectra {
+                sample_ids: spectra.sample_ids.clone(),
+                values: out.data,
+                axis,
+                axis_unit: unit,
+            },
+            axis_steps,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::configured;
+    use super::*;
+    use serde_json::json;
+
+    const RIDGE: &str = "n4m:models.regularized.ridge";
+
+    fn recipe(transform: Value) -> Value {
+        json!({"pipeline": [transform, {"class": RIDGE, "params": {"alpha": 0.125}}]})
+    }
+
+    fn spectra(prefix: &str, values: &[&[f64]], axis: &[f64], unit: &str) -> Spectra {
+        Spectra {
+            sample_ids: (1..=values.len())
+                .map(|i| format!("{prefix}-{i}"))
+                .collect(),
+            values: values.iter().flat_map(|row| row.iter().copied()).collect(),
+            axis: axis.to_vec(),
+            axis_unit: unit.into(),
+        }
+    }
+
+    fn ordinal(rows: usize) -> RoleTarget {
+        RoleTarget::Values {
+            data: (0..rows).map(|row| row as f64).collect(),
+            cols: 1,
+        }
+    }
+
+    const NM: [f64; 3] = [1000.0, 1250.0, 2000.0];
+
+    fn calibration(unit: &str) -> Spectra {
+        spectra(
+            "fit",
+            &[&[1.0, 2.0, 3.0], &[2.0, 1.0, 5.0], &[0.5, 4.0, 1.0]],
+            &NM,
+            unit,
+        )
+    }
+
+    fn held_out(axis: &[f64], unit: &str) -> Spectra {
+        spectra(
+            "evaluate",
+            &[&[7.0, 8.0, 9.0], &[-1.0, 0.0, 4.5]],
+            axis,
+            unit,
+        )
+    }
+
+    fn nm_to_wavenumber() -> Value {
+        recipe(
+            json!({"class": "n4m:preprocessing.resampling.axis_unit_conversion",
+                      "params": {"source_unit": "nm", "target_unit": "cm-1",
+                                 "spectral_density": false}}),
+        )
+    }
+
+    fn restored(fitted: &N4mRolePipeline) -> N4mRolePipeline {
+        N4mRolePipeline::from_json(&fitted.to_json(false).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn axis_unit_conversion_labels_held_out_spectra_with_the_owner_axis() {
+        if !configured() {
+            return;
+        }
+        let fitted = N4mRolePipeline::fit_spectra(
+            &nm_to_wavenumber(),
+            &calibration("nm"),
+            &ordinal(3),
+            None,
+        )
+        .unwrap();
+        let out = fitted
+            .transform_spectra(&held_out(&NM, "nm"), None)
+            .unwrap();
+        // 1e7 / nm, ascending: the columns come in reverse order, values unchanged.
+        assert_eq!(out.spectra.axis, vec![5000.0, 8000.0, 10000.0]);
+        assert_eq!(out.spectra.axis_unit, "cm-1");
+        assert_eq!(out.spectra.sample_ids, vec!["evaluate-1", "evaluate-2"]);
+        assert_eq!((out.spectra.rows(), out.spectra.cols()), (2, 3));
+        assert_eq!(out.spectra.values, vec![9.0, 8.0, 7.0, 4.5, 0.0, -1.0]);
+        assert_eq!(
+            out.axis_steps,
+            vec![SpectralAxisStep {
+                step: 0,
+                method_id: "preprocessing.resampling.axis_unit_conversion".into(),
+                basis: SpectralAxisBasis::OwnerFitResult,
+                fit_axis_verified: true,
+            }]
+        );
+        // A restored envelope records no Core axis; the fitted state does.
+        let cold = restored(&fitted)
+            .transform_spectra(&held_out(&NM, "nm"), None)
+            .unwrap();
+        assert_eq!(cold, out);
+    }
+
+    #[test]
+    fn column_aligned_transformer_keeps_the_input_axis() {
+        if !configured() {
+            return;
+        }
+        let snv = recipe(json!("n4m:preprocessing.scatter.snv"));
+        let fitted =
+            N4mRolePipeline::fit_spectra(&snv, &calibration("nm"), &ordinal(3), None).unwrap();
+        let input = held_out(&NM, "nm");
+        let out = fitted.transform_spectra(&input, None).unwrap();
+        assert_eq!(out.spectra.axis, NM.to_vec());
+        assert_eq!(out.spectra.axis_unit, "nm");
+        assert_eq!(out.spectra.sample_ids, input.sample_ids);
+        let x = matrix(&input.values, 2, 3).unwrap();
+        let ctx = Context::new().unwrap();
+        assert_eq!(
+            out.spectra.values,
+            fitted.pipeline().transform(&ctx, x, None).unwrap().data
+        );
+        assert_eq!(out.axis_steps[0].basis, SpectralAxisBasis::ColumnAligned);
+        assert!(!out.axis_steps[0].fit_axis_verified);
+    }
+
+    #[test]
+    fn resampler_output_is_the_owner_grid_in_the_fit_unit() {
+        if !configured() {
+            return;
+        }
+        let resampler = recipe(json!({"class": "n4m:preprocessing.resampling.resampler",
+                                      "params": {"target_wavelengths": [1100.0, 1900.0]}}));
+        let fitted =
+            N4mRolePipeline::fit_spectra(&resampler, &calibration("nm"), &ordinal(3), None)
+                .unwrap();
+        let input = held_out(&NM, "nm");
+        let out = fitted.transform_spectra(&input, None).unwrap();
+        assert_eq!(out.spectra.axis, vec![1100.0, 1900.0]);
+        assert_eq!(out.spectra.axis_unit, "nm");
+        assert_eq!(out.spectra.sample_ids, input.sample_ids);
+        let x = matrix(&input.values, 2, 3).unwrap();
+        let ctx = Context::new().unwrap();
+        assert_eq!(
+            out.spectra.values,
+            fitted.pipeline().transform(&ctx, x, None).unwrap().data
+        );
+        assert_eq!(out.axis_steps[0].basis, SpectralAxisBasis::OwnerFitResult);
+        assert!(out.axis_steps[0].fit_axis_verified);
+        assert_eq!(
+            restored(&fitted).transform_spectra(&input, None).unwrap(),
+            out
+        );
+    }
+
+    #[test]
+    fn splice_correction_keeps_its_verified_fit_axis() {
+        if !configured() {
+            return;
+        }
+        let splice = recipe(
+            json!({"class": "n4m:preprocessing.signal_conversion.splice_correction",
+                                   "params": {"splices": [1100.0]}}),
+        );
+        let fitted =
+            N4mRolePipeline::fit_spectra(&splice, &calibration("nm"), &ordinal(3), None).unwrap();
+        let input = held_out(&NM, "nm");
+        let out = fitted.transform_spectra(&input, None).unwrap();
+        assert_eq!(out.spectra.axis, NM.to_vec());
+        assert_eq!(out.spectra.axis_unit, "nm");
+        assert_eq!(
+            out.axis_steps[0],
+            SpectralAxisStep {
+                step: 0,
+                method_id: "preprocessing.signal_conversion.splice_correction".into(),
+                basis: SpectralAxisBasis::ColumnAligned,
+                fit_axis_verified: true,
+            }
+        );
+        let cold = restored(&fitted);
+        assert_eq!(cold.transform_spectra(&input, None).unwrap(), out);
+        let shifted = [1000.0, 1250.0, 2100.0];
+        let error = cold
+            .transform_spectra(&held_out(&shifted, "nm"), None)
+            .unwrap_err();
+        assert!(error.contains("differs from the fit_axis"), "{error}");
+    }
+
+    #[test]
+    fn spectra_without_a_methods_axis_fact_are_refused() {
+        if !configured() {
+            return;
+        }
+        let fitted = N4mRolePipeline::fit_spectra(
+            &nm_to_wavenumber(),
+            &calibration("nm"),
+            &ordinal(3),
+            None,
+        )
+        .unwrap();
+        // Another axis, or the same axis in another unit, than the fit.
+        let shifted = [1000.0, 1250.0, 2100.0];
+        for input in [held_out(&shifted, "nm"), held_out(&NM, "um")] {
+            let error = fitted.transform_spectra(&input, None).unwrap_err();
+            assert!(error.contains("fitted axis"), "{error}");
+        }
+        // After a restore, the fitted state's coordinates refuse them.
+        let cold = restored(&fitted);
+        let error = cold
+            .transform_spectra(&held_out(&shifted, "nm"), None)
+            .unwrap_err();
+        assert!(error.contains("differs from the fit_axis"), "{error}");
+        let error = cold
+            .transform_spectra(&held_out(&NM, "um"), None)
+            .unwrap_err();
+        assert!(error.contains("requires axis unit nm"), "{error}");
+        let error = cold
+            .transform_spectra(
+                &spectra("narrow", &[&[7.0, 8.0]], &[1000.0, 1250.0], "nm"),
+                None,
+            )
+            .unwrap_err();
+        assert!(error.contains("fitted on 3 columns"), "{error}");
+        // The declared source unit must name the unit of the spectra.
+        let fitted = N4mRolePipeline::fit_spectra(
+            &nm_to_wavenumber(),
+            &calibration("um"),
+            &ordinal(3),
+            None,
+        )
+        .unwrap();
+        let error = fitted
+            .transform_spectra(&held_out(&NM, "um"), None)
+            .unwrap_err();
+        assert!(error.contains("requires axis unit nm"), "{error}");
+        // Bin codes are not spectra: no axis.
+        let bins = recipe(
+            json!({"class": "n4m:preprocessing.resampling.kbins_discretizer",
+                                 "params": {"n_bins": 2}}),
+        );
+        let fitted =
+            N4mRolePipeline::fit_spectra(&bins, &calibration("nm"), &ordinal(3), None).unwrap();
+        let error = fitted
+            .transform_spectra(&held_out(&NM, "nm"), None)
+            .unwrap_err();
+        assert!(
+            error.contains("step 0 (preprocessing.resampling.kbins_discretizer)")
+                && error.contains("neither declares column_aligned"),
+            "{error}"
+        );
+        // Malformed spectra.
+        let mut duplicate = held_out(&NM, "nm");
+        duplicate.sample_ids[1] = duplicate.sample_ids[0].clone();
+        assert!(fitted.transform_spectra(&duplicate, None).is_err());
+    }
+}

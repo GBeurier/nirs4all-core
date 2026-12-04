@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Add typed spectra to the Rust role recipes. `N4mRolePipeline::fit_spectra`
+  and `transform_spectra` take and return `Spectra` (sample IDs, values, axis,
+  unit). The output axis comes only from Methods: a manifest that declares
+  `column_aligned`, or the `axis` fit result of the step's fitted state (with
+  its `axis_unit` when the unit changes). A step that takes the axis fit input
+  is checked against the `fit_axis`, `fit_axis_columns` and `fit_axis_unit`
+  that its fitted state publishes, after `fit_spectra` and after restoring an
+  envelope alike. A generic input unit is the caller's declaration; envelopes
+  do not persist it. Core
+  reads only the states it needs, one at a time. Core refuses other steps, such
+  as the discretizers, and spectra on another axis or unit than the fit. This
+  change is additive: the envelope, wire and ABI are unchanged. It needs a
+  Methods library that publishes these fit-result entries (unreleased); older
+  libraries are refused for steps that change or take the axis.
 - Select the Methods runtime of a Rust build with two exclusive features of the
   `nirs4all` crate: `methods-dynamic` (default, today's behaviour) and
   `methods-linked` (libn4m mapped by the loader; Core opens, copies and
