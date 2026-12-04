@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- Select the Methods runtime of a Rust build with two exclusive features of the
+  `nirs4all` crate: `methods-dynamic` (default, today's behaviour) and
+  `methods-linked` (libn4m mapped by the loader; Core opens, copies and
+  configures no library file and accepts only the mapped image, refusing even a
+  byte-identical copy). One root `N4mRolePipeline` and one process-wide runtime
+  container serve both. `methods_runtime_attestation()` and
+  `METHODS_RUNTIME_LINKAGE` report the linkage, file, SHA-256, ABI, version and
+  revision. See `docs/METHODS_RUNTIME.md`.
+- A `methods-linked` build refuses by name the three exported-model portable PLS
+  routes and the `PortableSession` methods that call them, because they open
+  libn4m by path through Core's raw C-ABI table. They remain available, unchanged,
+  with `methods-dynamic`.
+- Require n4m 0.6 (Methods ABI >= 2.25) and DAG-ML 0.8 in the Rust crates.
+  Neither is published at this commit: `Cargo.lock` keeps its published entries,
+  so `--locked` builds fail until both owners are released. Core 0.8.0 will move
+  the remaining constraints to the same cohort.
+- Role-pipeline outputs, fitted-envelope hashes and effective inputs are
+  identical in both modes over the Python SDK's regression, predictive-registry
+  and classification operands with the frozen Methods (216 operands).
+
 ## 0.7.0
 
 - Admit Formats 0.3, IO 0.4 and the optional Datasets 0.4 integration. The reader treats zero-coded WinISI and ISIscan constituents as missing and correctly rounds numbers in supported JSON readers (Siware API and Allotrope ASM). The container schema and the Methods ABI retain their current versions.

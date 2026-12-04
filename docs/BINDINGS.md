@@ -147,6 +147,12 @@ never deserializes a stored host payload; a refusal is a `ValueError`.
   concrete callback type `T`; DAG-ML owns the loss/metric descriptors,
   validation, exact resolution and attestation semantics.
 - Keep FFI handles explicit; never hide ownership transfers.
+- One exclusive Cargo feature selects how the build reaches libn4m:
+  `methods-dynamic` (default; Core attests a file and loads a private snapshot) or
+  `methods-linked` (the loader maps libn4m; Core opens and copies no file and
+  accepts only the mapped image). Both expose the same root `N4mRolePipeline`.
+  See [Methods runtime](METHODS_RUNTIME.md) for commands, refused contexts and
+  limits.
 - Historical portable KS/SNV/Savitzky-Golay/PLS references use a caller-supplied
   `libn4m` path and the retained shared full-Python `nirs4all` oracle.
 - `train_dataset_package_methods_archive_v2(...)` composes one selected dense

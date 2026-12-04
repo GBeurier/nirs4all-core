@@ -23,7 +23,13 @@ while DAG-ML owns loss/metric descriptors and validation.
 For the shared portable parity subset, call
 `run_portable_pipeline_with_library()` with a `libn4m` path. The Rust binding
 loads the C ABI dynamically and compares against the same full Python
-`nirs4all` oracle as the Python, R, and JavaScript/WASM bindings.
+`nirs4all` oracle as the Python, R, and JavaScript/WASM bindings. The three
+exported-model routes (`run_portable_pipeline_with_exported_model`,
+`predict_exported_portable_model_with_library`,
+`validate_exported_portable_model_with_library`) and the `PortableSession`
+methods that call them open libn4m by path through Core's C-ABI table. They
+exist only in a `methods-dynamic` build; a `methods-linked` build refuses them
+by name.
 
 `PortableSession::run_with_library()` saves a session with schema
 `nirs4all-core.portable-session.v1` (public constant `PORTABLE_SESSION_SCHEMA`).
@@ -63,8 +69,13 @@ is refused; a state embedding training rows is written only with
 `to_json(true)`. The import refuses an `n_features` that is not a positive
 JSON integer equal to the native width and a `class_names` table that is not a
 non-empty list of unique strings or finite numbers (`ClassLabel`) labelling
-every fitted class id (index = id). Select the runtime with `n4m::configure_library()` or
-`N4M_LIBRARY_PATH` (ABI 2.14 or later).
+every fitted class id (index = id). The build selects the Methods runtime with
+one exclusive feature: `methods-dynamic` (default; Core attests a library file
+by its bytes and loads a private snapshot, through `n4m::configure_library()` or
+`N4M_LIBRARY_PATH`) or `methods-linked` (the loader maps libn4m, and Core opens
+and copies no file and accepts only the mapped image). Both expose this one
+`N4mRolePipeline`; see `docs/METHODS_RUNTIME.md` in the repository.
+This requires Methods ABI 2.25 or later (`n4m` 0.6).
 
 ```rust
 let fitted = nirs4all::N4mRolePipeline::fit_recipe(&recipe, &x, rows, cols, Some(&names), &y)?;
