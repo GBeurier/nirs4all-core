@@ -95,7 +95,46 @@ dynamic results are byte-identical. The `sample` scope is covered by unit
 tests against the owner call, not by these scopes. The claim covers this
 pipeline, these scopes, Linux x86-64 and one library build. It is not DAG-ML
 or dag-ml-data execution: the lineage stays in the host object. Mixup and
-LocalMixup are refused.
+LocalMixup follow the supervised mixture profile below.
+
+## Supervised two-parent mixture (Rust and JS/WASM role recipes)
+
+Both hosts share one recipe and lineage contract. The recipe is a single
+`sample_augmentation` step `{"class": "n4m:<augmenter>", "params": {...,
+"seed": s}, "count": 1, "selection": "all", "variation_scope": "batch"}`.
+Admission comes from the Methods manifest: fit inputs `X` and a required `y`
+only, with `seed` and `return_lineage` parameters (Mixup, LocalMixup). One
+Methods call (`return_lineage` set by Core) returns the mixed rows, mixed
+targets, partner rows and primary weights. Generated row `i` keeps row `i` as
+origin, and records its partner (possibly itself), the primary weight and the
+mixed target. In JavaScript these are the lineage fields `profile`,
+`parentIds`, `parentIndices` and `primaryWeights`. In Rust they are
+`SampleAugmentation::profile` and `GeneratedSample::mixture`.
+
+The six sealed Python SDK Mixup/LocalMixup scopes (Methods `e1168a37`,
+ABI 2.26.0; global Mixup with alpha 0.65 and seeds 1 and 107, LocalMixup with
+k 2 and 5 and seeds 1 and 107) were run through `fitSpectra` (Node/WebAssembly)
+and `fit_spectra` (Rust, linked and dynamic). Each run used a Ridge terminal
+step and was sealed as a results-only `.n4a` with dataset, recipe, run and
+result members and no fitted state. Each archive was replayed cold in a fresh
+process.
+
+Checked per archive (18 of 18):
+
+- The augmenter input digests (raw float64 X and y) equal those of the C++ call
+  inside the Python SDK pipeline.
+- The generated rows rounded to binary32 equal the Python SDK and C++ rows.
+- Parent IDs, primary weights and mixed targets are bit-equal to both.
+- The same-parent rows 7, 8 and 15 of global Mixup seed 107 are kept.
+- No parent is a held-out row.
+- The terminal prediction equals a plain fit on the SDK training view.
+
+Across hosts, the WASM and native float64 rows, targets, weights and
+predictions are bit-identical, and the linked and dynamic results are
+byte-identical. The claim covers this profile, these scopes, Linux x86-64 and
+one native library build. Fold, cross-validation and DAG-ML/dag-ml-data
+multi-origin execution are not covered: they are refused or absent on this
+route.
 
 ## Fixture policy
 
