@@ -310,6 +310,81 @@
    "expected_input_data_identity_fingerprints": [
     "3133d63d4c5c96a8bd32a9afa9aa3e36a51a2fc43b2a17b0157de0f2f2a13c07"
    ]
+  },
+  {
+   "id": "diagnostics.local_density/local_density-identical-unavailable",
+   "method": "diagnostics.local_density",
+   "params": {},
+   "sample_ids": [
+    "local_density-identical-unavailable-fit-1",
+    "local_density-identical-unavailable-fit-2",
+    "local_density-identical-unavailable-fit-3",
+    "local_density-identical-unavailable-fit-4",
+    "local_density-identical-unavailable-fit-5"
+   ],
+   "x_shape": [
+    5,
+    3
+   ],
+   "x_f64le_hex": "000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f",
+   "dsl_text": "{\"id\": \"dsl:qualification.raw-procedure\", \"input\": {\"name\": \"x\", \"representation\": \"tabular_numeric\"}, \"campaign_id\": \"campaign:qualification.raw-procedure\", \"root_seed\": 7, \"leakage_policy\": {\"split_unit\": \"sample\", \"forbid_origin_cross_fold\": true, \"allow_observation_split_with_shared_target\": false, \"require_group_ids\": false, \"unsafe_flags\": []}, \"aggregation_policy\": {\"aggregation_level\": \"sample\", \"method\": \"mean\", \"weights\": \"none\", \"emit_parallel_metrics\": true, \"selection_metric_level\": \"sample\", \"store_raw_predictions\": true, \"store_aggregated_predictions\": true}, \"data_bindings\": [{\"node_id\": \"chart:diagnostic\", \"input_name\": \"x\", \"request_id\": \"n4a.dataset.fit.x\", \"schema_fingerprint\": \"c03547e8201fec8018cf5e6e99f5381e7b6adcfedce5412112cb4233ecf20783\", \"plan_fingerprint\": \"3a4369c55d1d0b9402a96137547f7effc051ffc0a2b884a69ddafd55865b8204\", \"relation_fingerprint\": \"1c281349e0e0783c12488896300def5f51ff41b6dfce91a20a155ffafaae0603\", \"output_representation\": \"tabular_numeric\", \"feature_set_id\": \"x\", \"source_ids\": [\"x\"], \"require_relations\": true}], \"steps\": [{\"kind\": \"chart\", \"id\": \"chart:diagnostic\", \"operator\": {\"type\": \"MethodsDiagnosticChart\"}, \"metadata\": {\"controller_id\": \"controller:methods.python.diagnostic-chart\"}, \"terminal_procedures\": [{\"name\": \"diagnostic\", \"operator\": \"n4m:diagnostics.local_density\", \"input_port\": \"x\", \"params\": {}}]}]}",
+   "envelope_text": "{\"schema_version\": 1, \"schema_fingerprint\": \"c03547e8201fec8018cf5e6e99f5381e7b6adcfedce5412112cb4233ecf20783\", \"plan_fingerprint\": \"3a4369c55d1d0b9402a96137547f7effc051ffc0a2b884a69ddafd55865b8204\", \"relation_fingerprint\": \"1c281349e0e0783c12488896300def5f51ff41b6dfce91a20a155ffafaae0603\", \"coordinator_relations\": {\"records\": [{\"observation_id\": \"obs:local_density-identical-unavailable-fit-1\", \"sample_id\": \"local_density-identical-unavailable-fit-1\"}, {\"observation_id\": \"obs:local_density-identical-unavailable-fit-2\", \"sample_id\": \"local_density-identical-unavailable-fit-2\"}, {\"observation_id\": \"obs:local_density-identical-unavailable-fit-3\", \"sample_id\": \"local_density-identical-unavailable-fit-3\"}, {\"observation_id\": \"obs:local_density-identical-unavailable-fit-4\", \"sample_id\": \"local_density-identical-unavailable-fit-4\"}, {\"observation_id\": \"obs:local_density-identical-unavailable-fit-5\", \"sample_id\": \"local_density-identical-unavailable-fit-5\"}]}, \"data_content_fingerprint\": \"be1e569ab6104d13ef93b245bde6ddc167407c7e93772a1953637fcbeba8f9d3\", \"target_content_fingerprint\": null}",
+   "dataset_identity": {
+    "owner": "nirs4all-methods",
+    "schema": "nirs4all-methods.pipeline-qualification.dataset",
+    "schema_version": 1,
+    "fingerprint_profile": "sha256.raw.v1",
+    "fingerprint": "be1e569ab6104d13ef93b245bde6ddc167407c7e93772a1953637fcbeba8f9d3"
+   },
+   "expected_outputs": [
+    {
+     "kind": "scalar",
+     "name": "effective_neighbors",
+     "value": 4.0
+    },
+    {
+     "kind": "int_vector",
+     "name": "lof_aggregate_status",
+     "values": [
+      1
+     ]
+    },
+    {
+     "kind": "scalar",
+     "name": "lof_n",
+     "value": 0.0
+    },
+    {
+     "kind": "int_vector",
+     "name": "lof_status",
+     "values": [
+      4,
+      4,
+      4,
+      4,
+      4
+     ]
+    },
+    {
+     "kind": "scalar",
+     "name": "n_rows",
+     "value": 5.0
+    },
+    {
+     "kind": "scalar",
+     "name": "protocol_version",
+     "value": 1.0
+    },
+    {
+     "kind": "scalar",
+     "name": "reference_rows",
+     "value": 5.0
+    }
+   ],
+   "expected_result_fingerprint": "142fc8d7969d3d7145eedbb8dab39548ad0a8726ac707bd082d8e727eacee9e7",
+   "expected_input_data_identity_fingerprints": [
+    "190ac47f2a4ed26895659eb552e3ce9ccf3a86900c3f767d9147aa1c348544ec"
+   ]
   }
  ]
 }

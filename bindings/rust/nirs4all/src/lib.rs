@@ -54,7 +54,7 @@ pub use procedure_charts::{
     open_procedure_chart_results, replay_procedure_charts, reproduce_procedure_chart_results,
     run_procedure_charts, seal_procedure_chart_results, validate_procedure_chart_record,
     ProcedureChartArchive, ProcedureChartError, ProcedureChartInput, ProcedureChartRecipe,
-    ProcedureChartRun, ProcedureChartSource,
+    ProcedureChartRun, ProcedureChartSource, EFFECTIVE_INPUT_PROFILE,
 };
 mod portable_session;
 mod publication;

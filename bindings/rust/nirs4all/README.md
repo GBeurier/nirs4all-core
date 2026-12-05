@@ -197,9 +197,19 @@ typed procedure call. `run_procedure_charts`, `replay_procedure_charts`,
 `preflight_methods_archive_v2_library`; a `methods-linked` process uses the
 mapped image. Named `y`/`target_domain` roles are not routed by this host.
 
-The `nirs4all-procedure-charts` executable runs a batch request of cases
-(`--request REQ.json --out RES.json`); see its module documentation for the
-request and result schemas and exit codes.
+A results-only archive binds the run's effective input
+(`EFFECTIVE_INPUT_PROFILE`, `n4a.procedure-chart.effective-input.v1`): the
+digest of the dimensions, the training sample IDs in declared order and the
+binary64 bytes of their rows as every chart sent them to Methods.
+`reproduce_procedure_chart_results` refuses rows with another digest before it
+runs, so identical outputs on other data are never reported as a
+reproduction; the same rows in another source order reproduce.
+
+The `nirs4all-procedure-charts` example is the scientific qualification driver
+(`cargo build -p nirs4all --example nirs4all-procedure-charts`, then
+`--request REQ.json --out RES.json`); it is not part of the installed command
+line. See its module documentation for the request and result schemas and exit
+codes.
 
 ## Archive V1
 

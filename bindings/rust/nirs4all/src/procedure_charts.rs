@@ -17,6 +17,12 @@
 //! ([`dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES`]). It parses no result
 //! number, computes no scientific digest and has no other procedure route.
 //!
+//! The archive also binds the effective input: the digest
+//! ([`EFFECTIVE_INPUT_PROFILE`]) of the dimensions, the training sample IDs in
+//! declared order and the IEEE-754 bytes of their rows, as every chart sent
+//! them to Methods. A cold reproduction refuses other rows before it runs, so
+//! an exact output reproduction is never taken for an exact input reproduction.
+//!
 //! The controller signs the Methods runtime this process executes (see
 //! [`crate::methods_runtime_attestation`]):
 //! `n4m-abi-<abi>+methods-<version>+rev.<git revision>+lib-sha256.<file digest>`,
@@ -47,6 +53,16 @@ pub const METHODS_PROCEDURE_CHART_CONTROLLER_ID: &str = "controller:methods.rust
 const PROCEDURE_REPRESENTATION: &str = dag::TERMINAL_PROCEDURE_REPRESENTATION;
 const RAW_PROFILE: &str = "sha256.raw.v1";
 const INPUT_PORT: &str = "x";
+
+/// Digest profile of a chart's effective input. The preimage is the ASCII
+/// profile and a NUL byte, the little-endian `u64` row and column counts, each
+/// sample ID in row order as a little-endian `u64` byte length and its UTF-8
+/// bytes, then every binary64 bit pattern (NaN payloads and signed zeros kept)
+/// row-major in little-endian order; the SHA-256 is written in lowercase hex.
+pub const EFFECTIVE_INPUT_PROFILE: &str = "n4a.procedure-chart.effective-input.v1";
+const EFFECTIVE_INPUT_SCHEMA: &str = "nirs4all.procedure-chart.effective-input";
+const EFFECTIVE_INPUT_OWNER: &str = "nirs4all-core";
+const EFFECTIVE_INPUT_ARTIFACT: &str = "effective_input";
 
 /// Refusal of a procedure-chart operation. `Input` is a caller contract
 /// violation detected before any owner ran; `Owner` carries the refusal of
@@ -107,6 +123,43 @@ impl ProcedureChartSource {
         }
         Ok(())
     }
+
+    /// The [`EFFECTIVE_INPUT_PROFILE`] digest of the rows of `sample_ids`, in
+    /// that order, joined to this source by sample ID.
+    pub fn effective_input_fingerprint(&self, sample_ids: &[String]) -> Result<String> {
+        self.validate()?;
+        let rows = self
+            .sample_ids
+            .iter()
+            .enumerate()
+            .map(|(row, id)| (id.as_str(), row))
+            .collect::<HashMap<_, _>>();
+        let mut x = Vec::with_capacity(sample_ids.len().saturating_mul(self.cols));
+        for id in sample_ids {
+            let row = *rows.get(id.as_str()).ok_or_else(|| {
+                ProcedureChartError::Input(format!("The source has no row for sample ID `{id}`."))
+            })?;
+            x.extend_from_slice(&self.x[row * self.cols..(row + 1) * self.cols]);
+        }
+        Ok(effective_input_digest(sample_ids, &x, self.cols))
+    }
+}
+
+fn effective_input_digest<S: AsRef<str>>(sample_ids: &[S], x: &[f64], cols: usize) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(EFFECTIVE_INPUT_PROFILE.as_bytes());
+    hasher.update([0]);
+    hasher.update((sample_ids.len() as u64).to_le_bytes());
+    hasher.update((cols as u64).to_le_bytes());
+    for id in sample_ids {
+        let id = id.as_ref().as_bytes();
+        hasher.update((id.len() as u64).to_le_bytes());
+        hasher.update(id);
+    }
+    for value in x {
+        hasher.update(value.to_bits().to_le_bytes());
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// The executing Methods runtime, as the chart controller signs it.
@@ -232,12 +285,15 @@ pub fn run_n4m_procedure(
         .collect()
 }
 
-/// One controller invocation: phase, node, ordered rows and procedures.
+/// One controller invocation: phase, node, ordered rows, the
+/// [`EFFECTIVE_INPUT_PROFILE`] digest of the rows sent to Methods, and the
+/// procedures.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProcedureChartCall {
     pub phase: String,
     pub node_id: String,
     pub sample_ids: Vec<String>,
+    pub input_fingerprint: String,
     pub procedures: Vec<String>,
 }
 
@@ -438,6 +494,11 @@ impl dag::RuntimeController for ChartController {
                     .to_owned(),
                 node_id: node.node_id.to_string(),
                 sample_ids: ids.iter().map(|id| id.as_str().to_owned()).collect(),
+                input_fingerprint: effective_input_digest(
+                    &ids.iter().map(dag::SampleId::as_str).collect::<Vec<_>>(),
+                    &x,
+                    width,
+                ),
                 procedures: task
                     .terminal_procedures
                     .iter()
@@ -583,8 +644,9 @@ pub struct ProcedureChartRecipe<'a> {
 }
 
 /// One REFIT run: the exact DAG-ML record and package texts (both validated),
-/// the recipe texts, the signed controller manifests, the executing Methods
-/// runtime and the controller invocations.
+/// the recipe texts, the signed controller manifests, the
+/// [`EFFECTIVE_INPUT_PROFILE`] digest of the training rows every chart sent to
+/// Methods, the executing Methods runtime and the controller invocations.
 #[derive(Clone, Debug)]
 pub struct ProcedureChartRun {
     pub record_json: String,
@@ -594,6 +656,7 @@ pub struct ProcedureChartRun {
     pub controller_manifests_json: String,
     pub training_envelope_json: String,
     pub training_sample_ids_json: String,
+    pub effective_input: String,
     pub runtime: ProcedureChartRuntime,
     pub calls: Vec<ProcedureChartCall>,
 }
@@ -612,6 +675,7 @@ pub fn run_procedure_charts(
     if recipe.package_id.is_empty() {
         return input("recipe.package_id is required.");
     }
+    let effective_input = source.effective_input_fingerprint(ids)?;
     let controller = ChartController::new(&controller_id, &source_id, source, None)?;
     let manifests = vec![controller.manifest()?];
     let manifests_json = serde_json::to_string(&manifests).map_err(owner)?;
@@ -667,6 +731,15 @@ pub fn run_procedure_charts(
     dag::validate_initial_refit_procedure_record_json(&record_json, Some(&package_json), None)
         .map_err(owner)?;
     let calls = logged(&calls)?;
+    if calls.is_empty()
+        || calls
+            .iter()
+            .any(|call| call.phase != "REFIT" || call.input_fingerprint != effective_input)
+    {
+        return Err(ProcedureChartError::Owner(
+            "A REFIT chart read other rows than the declared training sample IDs in order.".into(),
+        ));
+    }
     Ok(ProcedureChartRun {
         record_json,
         package_json,
@@ -675,6 +748,7 @@ pub fn run_procedure_charts(
         controller_manifests_json: manifests_json,
         training_envelope_json: recipe.training_envelope_json.to_owned(),
         training_sample_ids_json: serde_json::to_string(ids).map_err(owner)?,
+        effective_input,
         runtime,
         calls,
     })
@@ -881,7 +955,8 @@ impl ProcedureChartRun {
 
 /// Seal a results-only `.n4a`: the exact record and the recipe that reproduces
 /// it (DSL, signed controller manifests, training envelope, training sample
-/// IDs), plus a reference to every raw input by its owner identity. No package,
+/// IDs), a reference to every raw input by its owner identity and the
+/// effective-input digest of the run ([`EFFECTIVE_INPUT_PROFILE`]). No package,
 /// state, artifact or input value is stored. The inputs must cover every
 /// `data_content_fingerprint` the record binds. Returns the archive bytes.
 pub fn seal_procedure_chart_results(
@@ -932,6 +1007,9 @@ pub fn seal_procedure_chart_results(
             .all(|fp| fp.is_some_and(|fp| declared.contains(fp)))
     {
         return input("The inputs must reference every raw input content the record binds.");
+    }
+    if !is_sha256(&run.effective_input) {
+        return input("run.effective_input must be its effective-input digest.");
     }
     let mut members = Vec::new();
     let mut artifacts = Vec::new();
@@ -1006,6 +1084,25 @@ pub fn seal_procedure_chart_results(
             target_artifact: MEMBERS[0].1.into(),
         });
     }
+    artifacts.push(N4aArtifact {
+        id: EFFECTIVE_INPUT_ARTIFACT.into(),
+        kind: ArtifactKind::Dataset,
+        owner: EFFECTIVE_INPUT_OWNER.into(),
+        content_type: ContentType {
+            id: EFFECTIVE_INPUT_SCHEMA.into(),
+            version: 1,
+        },
+        identity: effective_input_identity(&run.effective_input),
+        storage: N4aStorage::Reference { root_sha256: None },
+        requirements: None,
+    });
+    links.push(N4aLink {
+        id: format!("link:{EFFECTIVE_INPUT_ARTIFACT}"),
+        owner: "dag-ml".into(),
+        relation: "dataset_of".into(),
+        source_artifact: EFFECTIVE_INPUT_ARTIFACT.into(),
+        target_artifact: MEMBERS[0].1.into(),
+    });
     let manifest = N4aManifest {
         schema: "nirs4all.n4a.container.v1".into(),
         schema_version: 1,
@@ -1036,7 +1133,18 @@ pub fn seal_procedure_chart_results(
     .map_err(owner)
 }
 
-/// The texts and input references of a results-only `.n4a`.
+fn effective_input_identity(fingerprint: &str) -> OwnerIdentity {
+    OwnerIdentity {
+        owner: EFFECTIVE_INPUT_OWNER.into(),
+        schema: EFFECTIVE_INPUT_SCHEMA.into(),
+        schema_version: 1,
+        fingerprint_profile: EFFECTIVE_INPUT_PROFILE.into(),
+        fingerprint: fingerprint.into(),
+    }
+}
+
+/// The texts, input references and effective-input digest of a results-only
+/// `.n4a`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcedureChartArchive {
     pub record_json: String,
@@ -1045,6 +1153,7 @@ pub struct ProcedureChartArchive {
     pub training_envelope_json: String,
     pub training_sample_ids_json: String,
     pub inputs: Vec<ProcedureChartInput>,
+    pub effective_input: String,
 }
 
 /// Read a results-only `.n4a`. Each member is found by its DAG-ML content type,
@@ -1138,6 +1247,33 @@ pub fn open_procedure_chart_results(
                 .into(),
         ));
     }
+    let effective = manifest
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.content_type.id == EFFECTIVE_INPUT_SCHEMA)
+        .collect::<Vec<_>>();
+    let effective_input = match effective[..] {
+        [artifact]
+            if artifact.id == EFFECTIVE_INPUT_ARTIFACT
+                && artifact.kind == ArtifactKind::Dataset
+                && artifact.owner == EFFECTIVE_INPUT_OWNER
+                && artifact.content_type.version == 1
+                && matches!(
+                    artifact.storage,
+                    N4aStorage::Reference { root_sha256: None }
+                )
+                && is_sha256(&artifact.identity.fingerprint)
+                && artifact.identity
+                    == effective_input_identity(&artifact.identity.fingerprint) =>
+        {
+            artifact.identity.fingerprint.clone()
+        }
+        _ => {
+            return Err(ProcedureChartError::Owner(format!(
+                "This .n4a must bind exactly one {EFFECTIVE_INPUT_PROFILE} effective input."
+            )))
+        }
+    };
     let mut text = |member: &str| {
         texts
             .remove(member)
@@ -1155,6 +1291,7 @@ pub fn open_procedure_chart_results(
             .iter()
             .filter(|artifact| {
                 artifact.kind == ArtifactKind::Dataset
+                    && artifact.id.starts_with("input.")
                     && matches!(artifact.storage, N4aStorage::Reference { .. })
             })
             .map(|artifact| ProcedureChartInput {
@@ -1166,13 +1303,16 @@ pub fn open_procedure_chart_results(
                 identity: artifact.identity.clone(),
             })
             .collect(),
+        effective_input,
     })
 }
 
 /// Cold re-fit of a sealed results-only `.n4a` on its stored raw input: the
-/// archived recipe runs again with a fresh chart host, which must sign the same
-/// Methods runtime, and DAG-ML validates the archived record against the fresh
-/// record as a reproduction. Returns the archived texts and the fresh run.
+/// rows of the archived training sample IDs, joined by sample ID in any source
+/// order, must have the archived effective-input digest; the archived recipe
+/// then runs again with a fresh chart host, which must sign the same Methods
+/// runtime, and DAG-ML validates the archived record against the fresh record
+/// as a reproduction. Returns the archived texts and the fresh run.
 pub fn reproduce_procedure_chart_results(
     bytes: &[u8],
     source: &ProcedureChartSource,
@@ -1183,6 +1323,13 @@ pub fn reproduce_procedure_chart_results(
         dag::InitialRefitProcedureRecord::from_json(&archived.record_json).map_err(owner)?;
     let ids: Vec<String> =
         serde_json::from_str(&archived.training_sample_ids_json).map_err(owner)?;
+    let supplied = source.effective_input_fingerprint(&ids)?;
+    if supplied != archived.effective_input {
+        return input(format!(
+            "The supplied rows are not the archived effective input ({EFFECTIVE_INPUT_PROFILE} {supplied} != {}).",
+            archived.effective_input
+        ));
+    }
     let run = run_procedure_charts(
         ProcedureChartRecipe {
             dsl_json: &archived.dsl_json,

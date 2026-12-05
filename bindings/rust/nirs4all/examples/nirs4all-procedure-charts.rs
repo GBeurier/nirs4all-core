@@ -1,5 +1,10 @@
 //! Grouped Core Rust host driver for model-free Methods procedures on raw input.
 //!
+//! A scientific qualification example, not part of the published `nirs4all`
+//! command line: `cargo build -p nirs4all --example nirs4all-procedure-charts`
+//! (add `--no-default-features --features methods-linked` with `N4M_LIB_DIR`
+//! for the linked runtime).
+//!
 //! One process runs every case of one request through the public Core Rust
 //! procedure-chart functions (`run_procedure_charts`, `replay_procedure_charts`,
 //! `seal_procedure_chart_results`, `reproduce_procedure_chart_results`): DAG-ML
@@ -11,7 +16,7 @@
 //! of the Core JS/WASM qualification driver and reads the same case form.
 //!
 //! ```text
-//! nirs4all-procedure-charts --request REQ.json --out RES.json
+//! target/<profile>/examples/nirs4all-procedure-charts --request REQ.json --out RES.json
 //! ```
 //!
 //! Request (`n4m.core-rust-procedure-charts-request.v1`), mode `run` or `replay`:
@@ -24,7 +29,12 @@
 //!   dsl_text, envelope_text | envelope, dataset_identity, package_id?,
 //!   python_reference?, python_refusal?, sealed_chart? (replay), sealed_chart_sha256? (replay) }`.
 //!   `dsl_text` and `envelope_text` are the exact reference JSON texts; only the
-//!   chart controller id is replaced by this host's id.
+//!   chart controller id is replaced by this host's id. Case ids must map to
+//!   distinct sealed chart names (`[A-Za-z0-9._-]`, any other character `_`).
+//!
+//! Each measured case reports its `effective_input` digest
+//! (`n4a.procedure-chart.effective-input.v1`); a replay refuses rows whose digest
+//! differs from the sealed one, even when the outputs would be identical.
 //!
 //! Relative paths are relative to the request file. Result schema
 //! `n4m.core-rust-procedure-charts-result.v1`. Exit status: 0 the run completed
@@ -73,6 +83,24 @@ fn is_hex(value: Option<&Value>) -> bool {
     })
 }
 
+/// The sealed chart file name and default package scope of a case id.
+fn scope_of(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `rows * cols` binary64 values in bytes, when it fits the address space.
+fn matrix_bytes(rows: usize, cols: usize) -> Option<usize> {
+    rows.checked_mul(cols)?.checked_mul(8)
+}
+
 fn is_method_id(value: &str) -> bool {
     value.split('.').count() >= 2
         && value.split('.').all(|segment| {
@@ -108,10 +136,17 @@ fn validate_request(request: &Value) -> Result<(), Failure> {
         return request_error("cases must be a non-empty array");
     };
     let mut seen = std::collections::BTreeSet::new();
+    let mut scopes = BTreeMap::new();
     for item in cases {
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
         if id.is_empty() || !seen.insert(id) {
             return request_error("every case needs a unique id");
+        }
+        if let Some(other) = scopes.insert(scope_of(id), id) {
+            return request_error(format!(
+                "case ids {other} and {id} map to the same sealed chart name {}",
+                scope_of(id)
+            ));
         }
         let bad = |what: &str| request_error(format!("case {id}: {what}"));
         if !item
@@ -134,12 +169,14 @@ fn validate_request(request: &Value) -> Result<(), Failure> {
         let shape = serde_json::from_value::<[usize; 2]>(
             item.pointer("/x/shape").cloned().unwrap_or_default(),
         );
-        if !matches!(shape, Ok([rows, cols]) if rows == ids.len() && cols > 0)
+        if !matches!(shape, Ok([rows, cols])
+            if rows == ids.len() && cols > 0 && matrix_bytes(rows, cols).is_some())
             || !item.pointer("/x/f64le_file").is_some_and(Value::is_string)
             || !is_hex(item.pointer("/x/sha256"))
         {
             return bad(
-                "x must be { shape: [rows, cols], f64le_file, sha256 } with one row per sample ID",
+                "x must be { shape: [rows, cols], f64le_file, sha256 } with one row per sample ID \
+                 and rows x cols binary64 addressable",
             );
         }
         if item
@@ -229,7 +266,7 @@ impl Case<'_> {
         let path = resolve(self.base, &self.item["x"]["f64le_file"]);
         let bytes = std::fs::read(&path)
             .map_err(|error| format!("{}: {} is unreadable: {error}", self.id, path.display()))?;
-        if bytes.len() != rows * cols * 8 {
+        if matrix_bytes(rows, cols) != Some(bytes.len()) {
             return Err(format!(
                 "{}: {} holds {} bytes, not {rows}x{cols} binary64",
                 self.id,
@@ -321,16 +358,7 @@ impl Case<'_> {
     }
 
     fn scope(&self) -> String {
-        self.id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || "._-".contains(c) {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
+        scope_of(self.id)
     }
 }
 
@@ -404,7 +432,7 @@ fn case_result(case: &Case<'_>, run: &ProcedureChartRun, extra: Value) -> Value 
         "outputs": result.outputs, "result_fingerprint": result.result_fingerprint,
         "record_fingerprint": run.record.record_fingerprint, "package_fingerprint": package["package_fingerprint"],
         "input_data_identity_fingerprints": identity_fingerprints(&run.record), "sample_ids": result.sample_ids,
-        "controller_version": run.runtime.controller_version,
+        "controller_version": run.runtime.controller_version, "effective_input": run.effective_input,
     });
     if let (Some(object), Value::Object(extra)) = (value.as_object_mut(), extra) {
         object.extend(extra);
@@ -631,7 +659,8 @@ fn replay_case(case: &Case<'_>) -> Value {
             "checks": {
                 "fit_free": fit_free(&fresh, "REFIT"),
                 "reproduces_archived_result": fresh_result.result_fingerprint == stored_result.result_fingerprint
-                    && fresh_result.outputs == stored_result.outputs && referenced,
+                    && fresh_result.outputs == stored_result.outputs && referenced
+                    && fresh.effective_input == archived.effective_input,
                 "python_reference_outputs_equal": reference.map(|r| outputs_of(&r["outputs"]).as_ref() == Some(&fresh_result.outputs)),
                 "python_result_fingerprint_equal": reference.map(|r| r["result_fingerprint"].as_str()
                     == Some(fresh_result.result_fingerprint.as_str())),
@@ -646,6 +675,8 @@ fn replay_case(case: &Case<'_>) -> Value {
                 "fresh_record_fingerprint": fresh.record.record_fingerprint,
                 "archived_package_id": stored.package_id, "fresh_package_id": fresh.record.package_id,
                 "archived_inputs_reference_the_dataset_identity": referenced,
+                "archived_effective_input": archived.effective_input,
+                "fresh_effective_input": fresh.effective_input,
             },
             "elapsed_ms": elapsed,
         }),

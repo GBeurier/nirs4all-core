@@ -15,7 +15,7 @@ use nirs4all::procedure_charts::{
     admitted_procedures, open_procedure_chart_results, procedure_chart_runtime,
     replay_procedure_charts, reproduce_procedure_chart_results, run_n4m_procedure,
     run_procedure_charts, seal_procedure_chart_results, ProcedureChartError, ProcedureChartInput,
-    ProcedureChartRecipe, ProcedureChartRun, ProcedureChartSource,
+    ProcedureChartRecipe, ProcedureChartRun, ProcedureChartSource, EFFECTIVE_INPUT_PROFILE,
     METHODS_PROCEDURE_CHART_CONTROLLER_ID,
 };
 use serde_json::{json, Value};
@@ -190,6 +190,14 @@ fn typed_charts_match_archived_outputs_seal_replay_and_refit_cold() {
         }
         assert_eq!(run.calls.len(), 1);
         assert_eq!(run.calls[0].phase, "REFIT");
+        // The effective input is what the chart sent to Methods, in training order.
+        assert_eq!(run.calls[0].input_fingerprint, run.effective_input);
+        assert_eq!(
+            case.source
+                .effective_input_fingerprint(&case.source.sample_ids)
+                .unwrap(),
+            run.effective_input
+        );
         // The direct Methods call (no DAG-ML) gives the same typed entries.
         let direct = run_n4m_procedure(
             &admitted,
@@ -207,8 +215,30 @@ fn typed_charts_match_archived_outputs_seal_replay_and_refit_cold() {
         assert_eq!(opened.record_json, run.record_json);
         assert_eq!(opened.dsl_json, case.dsl);
         assert_eq!(opened.inputs, vec![case.input()]);
+        assert_eq!(opened.effective_input, run.effective_input);
         let (_, fresh) = reproduce_procedure_chart_results(&bytes, &case.source, BUDGET).unwrap();
         assert_eq!(fresh.record.procedure_results[0].outputs, result.outputs);
+        assert_eq!(
+            fresh.record.procedure_results[0].result_fingerprint,
+            result.result_fingerprint
+        );
+        assert_eq!(fresh.effective_input, run.effective_input);
+        // The same rows in another source order are the same effective input.
+        let mut reordered = case.source.clone();
+        reordered.sample_ids.reverse();
+        reordered.x = case
+            .source
+            .x
+            .chunks(case.source.cols)
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
+        let (_, fresh) = reproduce_procedure_chart_results(&bytes, &reordered, BUDGET).unwrap();
+        assert_eq!(
+            fresh.effective_input, run.effective_input,
+            "{id}: reordered"
+        );
         assert_eq!(
             fresh.record.procedure_results[0].result_fingerprint,
             result.result_fingerprint
@@ -259,11 +289,14 @@ fn unsupported_inputs_tampered_archives_and_other_data_are_refused() {
                 other.map(|r| r.record_json)
             ),
         };
-    // A row the view names is missing from the host rows.
+    // A training row is missing from the host rows.
     let mut short = case.source.clone();
     short.sample_ids.pop();
     short.x.truncate(short.x.len() - short.cols);
-    owner_refusal(case.run(&case.dsl, &short), "Unknown raw sample ID");
+    assert!(matches!(
+        case.run(&case.dsl, &short),
+        Err(ProcedureChartError::Input(message)) if message.contains("no row for sample ID")
+    ));
     // A parameter Methods does not declare is refused natively, never dropped.
     let mut dsl: Value = serde_json::from_str(&case.dsl).unwrap();
     dsl["steps"][0]["terminal_procedures"][0]["params"]["not_a_parameter"] = json!(1);
@@ -313,7 +346,7 @@ fn unsupported_inputs_tampered_archives_and_other_data_are_refused() {
     changed.x[0] += 1.0;
     assert!(matches!(
         reproduce_procedure_chart_results(&bytes, &changed, BUDGET),
-        Err(ProcedureChartError::Owner(_))
+        Err(ProcedureChartError::Input(message)) if message.contains(EFFECTIVE_INPUT_PROFILE)
     ));
     // A package whose signed Methods runtime was altered is refused.
     let mut package: Value = serde_json::from_str(&run.package_json).unwrap();
@@ -333,4 +366,40 @@ fn unsupported_inputs_tampered_archives_and_other_data_are_refused() {
         None
     )
     .is_err());
+}
+
+/// Identical outputs on other rows are not a reproduction: every row of the
+/// identical-row local-density scope shifted by 2 gives the same result, and a
+/// cold re-fit of the archive on those rows is refused before it runs.
+#[test]
+fn output_invariant_input_change_is_not_a_reproduction() {
+    select_runtime();
+    let cases = cases();
+    let case = cases
+        .iter()
+        .find(|case| case.id() == "diagnostics.local_density/local_density-identical-unavailable")
+        .unwrap();
+    let run = case.run(&case.dsl, &case.source).unwrap();
+    let bytes = seal_procedure_chart_results(&run, &[case.input()], BUDGET).unwrap();
+    let mut shifted = case.source.clone();
+    for value in &mut shifted.x {
+        *value += 2.0;
+    }
+    let other = case.run(&case.dsl, &shifted).unwrap();
+    assert_eq!(
+        other.record.procedure_results[0].result_fingerprint,
+        run.record.procedure_results[0].result_fingerprint,
+        "the scope is output-invariant under the shift"
+    );
+    assert_ne!(other.effective_input, run.effective_input);
+    match reproduce_procedure_chart_results(&bytes, &shifted, BUDGET) {
+        Err(ProcedureChartError::Input(message)) => {
+            assert!(message.contains(&run.effective_input), "{message}")
+        }
+        other => panic!(
+            "expected an effective-input refusal, got {:?}",
+            other.map(|(_, run)| run.effective_input)
+        ),
+    }
+    reproduce_procedure_chart_results(&bytes, &case.source, BUDGET).unwrap();
 }
