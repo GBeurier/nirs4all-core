@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `nirs4all::methods_split::run`, the native Rust sibling of the browser
+  Methods splitter pipelines. A manifest-declared Methods splitter becomes a signed
+  DAG-ML FoldSet. One fold runs DAG-ML's single holdout bank for one fixed
+  candidate, then a train-only initial REFIT. Several folds run DAG-ML FIT_CV,
+  OOF selection and REFIT. DAG-ML Archive V2 persistence of the native
+  `pipeline_steps_v1` node is not available yet.
+
 - Add the supervised two-parent mixture profile to training-only sample
   augmentation in JavaScript (`fitSpectra`) and Rust (`fit_spectra`) role
   recipes. An augmenter whose Methods manifest declares the fit inputs `X` and a

@@ -291,11 +291,11 @@ fn cohort(record: &Value, classification: bool) -> Result<Vec<String>, String> {
 
 /// Adds an exact no-split refit order to the existing IO provider. Buffers,
 /// content attestations and every scheduler view remain delegated to IO/Core.
-struct PortableProvider<'a> {
-    inner: &'a crate::DatasetPackageMethodsProvider,
-    ordered_ids: Vec<dag::SampleId>,
+pub(crate) struct PortableProvider<'a> {
+    pub(crate) inner: &'a crate::DatasetPackageMethodsProvider,
+    pub(crate) ordered_ids: Vec<dag::SampleId>,
     // Opaque dense input-row evidence, independent of numerical views/relations.
-    row_annotations: BTreeMap<String, Value>,
+    pub(crate) row_annotations: BTreeMap<String, Value>,
 }
 impl dag::RuntimeDataProvider for PortableProvider<'_> {
     fn materialize(&self, r: &dag::DataMaterializationRequest) -> dag::Result<dag::HandleRef> {
@@ -331,7 +331,7 @@ impl dag::RuntimeDataProvider for PortableProvider<'_> {
     }
 }
 
-fn registry(classification: bool) -> Result<dag::ControllerRegistry, String> {
+pub(crate) fn registry(classification: bool) -> Result<dag::ControllerRegistry, String> {
     let (id, version) = if classification {
         (
             dag::PORTABLE_CLASSIFIER_CONTROLLER,

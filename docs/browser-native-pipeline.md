@@ -112,6 +112,28 @@ await result.predict(targetFreeRows); // PREDICT replay, no FIT
   requires exactly one Resampled fold`) and, under the per-target profile, more than
   one candidate. No refusal falls back to another route.
 
+## Native Rust sibling: `nirs4all::methods_split::run`
+
+The Rust crate runs the same composition natively from a JSON request:
+`{schema_version: 1, cohort: {sample_ids, x, y, target_names, groups?},
+splitter: {method_id, params}, pipeline: {steps, candidates}, seed}`, with the
+`libn4m` path of the selected linked or dynamic runtime.
+
+- The splitter goes through `n4m::roles::run_procedure` with the manifest-declared
+  `y`/`groups` inputs and first-seen group codes, as above. The result carries the
+  signed declaration, the DAG-ML FoldSet and `mode`.
+- One fold (`single_holdout`): exactly one candidate,
+  `execute_single_holdout_bank` on the `pipeline_steps_v1` node, the same cohort
+  check, then `execute_initial_full_refit` on a train-only IO package. The result
+  holds the bank and the REFIT training IDs and package digest.
+- Several folds (`cv`): DAG-ML FIT_CV over the FoldSet, OOF RMSE selection and
+  `refit_one` through `execute_dataset_package_methods_training`. The result holds
+  the TrainingOutcome, whose `training_influence` records each `fit_cv:<fold>` and
+  `refit:full` fit scope.
+- Limit: DAG-ML Archive V2 does not yet admit the native `pipeline_steps_v1`
+  RolePipeline codec or per-step `n4m_estimator` artifacts. This route therefore
+  returns evaluation evidence only and does not persist a predictable archive.
+
 The browser qualification covers StandardScale → Ridge with multiple targets and
 grouped folds, and binary PLS-LDA label prediction. It does not establish parity
 for every method in the catalog or every classifier probability surface.
