@@ -47,7 +47,9 @@ pub use augmentation::{
     AugmentationProfile, GeneratedSample, MixturePartner, SampleAugmentation, VariationScope,
     SAMPLE_AUGMENTATION_KEY,
 };
-pub use spectra::{Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra};
+pub use spectra::{
+    CalibrationRetention, Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra,
+};
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
 pub const N4M_TRAINED_PIPELINE_SCHEMA: &str = "nirs4all.n4m.trained_pipeline.v8";
@@ -297,6 +299,9 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
+const RETENTION_ONLY: &str = "the recipe holds sample filters only (a retention recipe): it keeps \
+     no fitted state and has no version 8 envelope; its result is calibration_retention()";
+
 /// A fitted recipe of n4m role steps, portable as N4ME states.
 pub struct N4mRolePipeline {
     recipe: Value,
@@ -311,6 +316,9 @@ pub struct N4mRolePipeline {
     /// Rows the recipe's `sample_augmentation` step appended to the
     /// calibration rows of [`Self::fit_spectra`].
     sample_augmentation: Option<SampleAugmentation>,
+    /// Sample IDs of the rows given to the Methods fit by
+    /// [`Self::fit_spectra`], in order; `None` for other fits and envelopes.
+    fit_sample_ids: Option<Vec<String>>,
 }
 
 impl N4mRolePipeline {
@@ -332,6 +340,7 @@ impl N4mRolePipeline {
             pipeline,
             fit_axis: None,
             sample_augmentation: None,
+            fit_sample_ids: None,
         })
     }
 
@@ -526,6 +535,9 @@ impl N4mRolePipeline {
     /// The version 8 envelope. A state that embeds training rows (kernel
     /// PLS, LW-PLS, ...) is refused unless `allow_training_rows` is set.
     pub fn to_json(&self, allow_training_rows: bool) -> Result<String, String> {
+        if self.is_retention_recipe()? {
+            return Err(RETENTION_ONLY.into());
+        }
         if self.sample_augmentation.is_some() {
             return Err(format!(
                 "a pipeline fitted with '{SAMPLE_AUGMENTATION_KEY}' has no version 8 envelope: \
@@ -610,6 +622,16 @@ impl N4mRolePipeline {
 
     pub fn recipe(&self) -> &Value {
         &self.recipe
+    }
+
+    /// True for a recipe of sample filters only (Methods ABI 2.27): it has
+    /// no regressor or classifier, keeps no fitted state, and its result is
+    /// [`Self::calibration_retention`].
+    pub fn is_retention_recipe(&self) -> Result<bool, String> {
+        let steps = self.pipeline.steps().map_err(native)?;
+        Ok(steps
+            .iter()
+            .all(|step| step.role == roles::ROLE_SAMPLE_FILTER))
     }
 
     pub fn n_features(&self) -> usize {

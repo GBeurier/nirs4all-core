@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Add calibration retention to typed role recipes: JavaScript
+  `N4mRolePipeline.calibrationRetention()` and Rust
+  `N4mRolePipeline::calibration_retention()` (`CalibrationRetention`) return
+  the `calibration-keep-mask` result of a `fitSpectra` / `fit_spectra` fit,
+  input partition `fit`: the fit sample IDs in fit order, one flag per ID and
+  the retained IDs. The flags are the Methods role-pipeline fit keep mask
+  (Methods ABI 2.27) of that very fit, mapped to the caller's IDs by row; the
+  mask covers the fit rows only. A recipe of sample filters only (a retention
+  recipe) fits with no model; its envelope, input width and predictions are
+  refused. Calibration retention is refused after an untyped fit, an envelope
+  restore (no fit sample IDs; N4ME states do not hold the mask) and with
+  `sample_augmentation`, and in JavaScript with a Methods build without
+  `RolePipeline.fitKeepMask`. Recipes with a model are unchanged.
 - Add the supervised two-parent mixture profile to training-only sample
   augmentation in JavaScript (`fitSpectra`) and Rust (`fit_spectra`) role
   recipes. An augmenter whose Methods manifest declares the fit inputs `X` and a

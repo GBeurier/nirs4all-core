@@ -84,6 +84,8 @@ export class N4mRolePipeline {
   #owners = new Map();
   // The augmented training rows and their lineage (fitSpectra with sample_augmentation), in memory only.
   #augmentation;
+  // The sample IDs of the rows given to the Methods fit by fitSpectra, in order (in memory only).
+  #fitSampleIds;
 
   constructor(recipe, pipeline, digests, methods) {
     this.#recipe = clone(recipe);
@@ -100,7 +102,9 @@ export class N4mRolePipeline {
 
   /** Input width. */
   get nFeatures() {
-    return this.pipeline.stepsInfo().find((step) => step.stateIndex >= 0).nFeaturesIn;
+    const fitted = this.pipeline.stepsInfo().find((step) => step.stateIndex >= 0);
+    if (fitted === undefined) throw new Error(RETENTION_ONLY);
+    return fitted.nFeaturesIn;
   }
 
   /** Fitted input column names, in order (undefined: positional input). */
@@ -149,6 +153,7 @@ export class N4mRolePipeline {
     const fitted = await N4mRolePipeline.#fit(methods, recipe, X, dataset, fitInputs);
     try {
       fitted.#spectralFit = { axis: typed.axis, axisUnit: typed.axisUnit };
+      fitted.#fitSampleIds = typed.sampleIds;
       if (augmented !== undefined) {
         fitted.#augmentation = { ...augmented, axis: typed.axis, axisUnit: typed.axisUnit, featureNames: spectra.featureNames };
       }
@@ -247,6 +252,7 @@ export class N4mRolePipeline {
    * rows (kernel PLS, LW-PLS, ...) is refused unless `allowTrainingRows` is set.
    */
   toJSON(options) {
+    if (isRetentionRecipe(this.pipeline)) throw new Error(RETENTION_ONLY);
     if (declaresSampleAugmentation(this.#recipe)) {
       throw new Error('A pipeline fitted with sample_augmentation has no v8 envelope: the v8 readers of other '
         + 'bindings would retrain it without the augmentation. Refit it from its recipe instead.');
@@ -382,6 +388,43 @@ export class N4mRolePipeline {
     };
   }
 
+  /**
+   * The calibration keep mask of a fitSpectra fit, as the typed `calibration-keep-mask` result
+   * `{name, inputPartition: 'fit', sampleIds, values, retainedIds}`: the fit sample IDs in their
+   * fit order, one boolean per ID (true when every sample filter of the recipe kept the row) and
+   * the kept IDs in order. The mask is the Methods RolePipeline fit keep mask (ABI 2.27) of this
+   * very fit, mapped to the caller's IDs by row; it covers the fit rows only, never held-out
+   * rows. A recipe of sample filters only (a retention recipe) has this result and no model.
+   * Refused for an untyped fit or a pipeline restored from an envelope (no fit sample IDs, and the
+   * mask is not stored in N4ME states), for sample_augmentation (generated rows are fitted too)
+   * and for a Methods build without the keep mask.
+   */
+  calibrationRetention() {
+    const sampleIds = this.#fitSampleIds;
+    if (sampleIds === undefined) {
+      throw new Error('calibration retention maps the Methods fit keep mask to the sample IDs given to fitSpectra; '
+        + 'this pipeline was fitted untyped or restored from an envelope, so it has no fit sample IDs. Refit it with fitSpectra.');
+    }
+    if (this.#augmentation !== undefined) {
+      throw new Error('calibration retention is unsupported with sample_augmentation: the filters were fitted on the '
+        + 'caller rows and the generated rows together, so their keep mask is not a calibration keep mask.');
+    }
+    if (typeof this.pipeline.fitKeepMask !== 'function') {
+      throw new Error('this Methods build has no RolePipeline.fitKeepMask (Methods ABI 2.27): calibration retention is unavailable.');
+    }
+    const values = this.pipeline.fitKeepMask(sampleIds.length);
+    if (values.length !== sampleIds.length || !values.every((value) => typeof value === 'boolean')) {
+      throw new Error(`Methods returned ${values.length} keep-mask entries for ${sampleIds.length} fit rows.`);
+    }
+    return {
+      name: 'calibration-keep-mask',
+      inputPartition: 'fit',
+      sampleIds: [...sampleIds],
+      values: [...values],
+      retainedIds: sampleIds.filter((_, row) => values[row]),
+    };
+  }
+
   /** Fits the same recipe afresh on new training rows. */
   retrain(dataset, options = {}) {
     return N4mRolePipeline.fit(this.#recipe, dataset, options);
@@ -403,6 +446,14 @@ export class N4mRolePipeline {
     }
     return new N4mRolePipeline(recipe, pipeline, digests, methods);
   }
+}
+
+const RETENTION_ONLY = 'the recipe holds sample filters only (a retention recipe): it keeps no fitted state, has no '
+  + 'input width, no v8 envelope and no predict-time operation; its result is calibrationRetention().';
+
+// True for a recipe of sample filters only: no step keeps a fitted state.
+function isRetentionRecipe(pipeline) {
+  return pipeline.stepsInfo().every((step) => step.role === 'sample_filter');
 }
 
 async function readyMethods(options) {

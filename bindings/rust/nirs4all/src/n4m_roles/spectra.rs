@@ -104,6 +104,25 @@ impl Spectra {
     }
 }
 
+/// The typed `calibration-keep-mask` result of a fit (input partition
+/// `fit`): see [`N4mRolePipeline::calibration_retention`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalibrationRetention {
+    /// The fit sample IDs, in fit order.
+    pub sample_ids: Vec<String>,
+    /// One flag per fit sample ID: true when every sample filter kept it.
+    pub values: Vec<bool>,
+    /// The kept sample IDs, in fit order.
+    pub retained_ids: Vec<String>,
+}
+
+impl CalibrationRetention {
+    /// Result name of the wire record.
+    pub const NAME: &'static str = "calibration-keep-mask";
+    /// Input partition of the wire record: the rows given to the fit.
+    pub const INPUT_PARTITION: &'static str = "fit";
+}
+
 /// The Methods fact that gives a step its output axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpectralAxisBasis {
@@ -245,7 +264,55 @@ impl N4mRolePipeline {
         )?;
         fitted.fit_axis = Some((spectra.axis.clone(), spectra.axis_unit.clone()));
         fitted.sample_augmentation = augmented.map(|training| training.record);
+        fitted.fit_sample_ids = Some(spectra.sample_ids.clone());
         Ok(fitted)
+    }
+
+    /// The calibration keep mask of a [`Self::fit_spectra`] fit, as the
+    /// typed `calibration-keep-mask` result: the fit sample IDs in fit
+    /// order, one flag per ID (true when every sample filter of the recipe
+    /// kept the row) and the kept IDs in order. The flags are the Methods
+    /// role-pipeline fit keep mask (ABI 2.27) of this very fit, mapped to the
+    /// caller's IDs by row; they cover the fit rows only. Refused after an
+    /// untyped fit or an envelope restore (no fit sample IDs; the mask is not
+    /// in N4ME states) and with `sample_augmentation` (the filters were also
+    /// fitted on generated rows).
+    pub fn calibration_retention(&self) -> Result<CalibrationRetention, String> {
+        let sample_ids = self.fit_sample_ids.as_ref().ok_or(
+            "calibration retention maps the Methods fit keep mask to the sample IDs given to \
+             fit_spectra; this pipeline was fitted untyped or restored from an envelope, so it \
+             has no fit sample IDs",
+        )?;
+        if self.sample_augmentation.is_some() {
+            return Err(
+                "calibration retention is unsupported with sample_augmentation: the \
+                        filters were fitted on the caller rows and the generated rows together"
+                    .into(),
+            );
+        }
+        let ctx = Context::new().map_err(native)?;
+        let values = self
+            .pipeline
+            .fit_keep_mask(&ctx, sample_ids.len())
+            .map_err(native)?;
+        if values.len() != sample_ids.len() {
+            return Err(format!(
+                "Methods returned {} keep-mask entries for {} fit rows",
+                values.len(),
+                sample_ids.len()
+            ));
+        }
+        let retained_ids = sample_ids
+            .iter()
+            .zip(&values)
+            .filter(|(_, &keep)| keep)
+            .map(|(id, _)| id.clone())
+            .collect();
+        Ok(CalibrationRetention {
+            sample_ids: sample_ids.clone(),
+            values,
+            retained_ids,
+        })
     }
 
     /// The coordinate entries of one step's own fitted state, read back in
@@ -722,5 +789,99 @@ mod tests {
         let mut duplicate = held_out(&NM, "nm");
         duplicate.sample_ids[1] = duplicate.sample_ids[0].clone();
         assert!(fitted.transform_spectra(&duplicate, None).is_err());
+    }
+
+    // Calibration retention (Methods ABI 2.27): 30 calibration rows with
+    // planted target outliers at rows 4 and 17, in `order`.
+    fn retention_fit(order: &dyn Fn(usize) -> usize) -> (Spectra, RoleTarget) {
+        let rows: Vec<usize> = (0..30).map(order).collect();
+        let values: Vec<f64> = rows
+            .iter()
+            .flat_map(|&i| (0..3).map(move |j| ((i * 3 + j) as f64 * 0.37).sin() + j as f64))
+            .collect();
+        let y = rows
+            .iter()
+            .map(|&i| match i {
+                4 => 80.0,
+                17 => -90.0,
+                _ => i as f64 / 10.0,
+            })
+            .collect();
+        let spectra = Spectra {
+            sample_ids: rows.iter().map(|i| format!("cal-{i}")).collect(),
+            values,
+            axis: NM.to_vec(),
+            axis_unit: "nm".into(),
+        };
+        (spectra, RoleTarget::Values { data: y, cols: 1 })
+    }
+
+    #[test]
+    fn calibration_retention_is_the_fit_keep_mask_by_fit_sample_id() {
+        if !configured() {
+            return;
+        }
+        let filter = json!({"class": "n4m:filters.y_outlier", "params": {}});
+        let only = json!({"pipeline": [filter]});
+        let (fit, y) = retention_fit(&|k| k);
+        let retention = N4mRolePipeline::fit_spectra(&only, &fit, &y, None).unwrap();
+        let result = retention.calibration_retention().unwrap();
+        assert_eq!(result.sample_ids, fit.sample_ids);
+        let expected: Vec<String> = fit
+            .sample_ids
+            .iter()
+            .filter(|id| *id != "cal-4" && *id != "cal-17")
+            .cloned()
+            .collect();
+        assert_eq!(result.retained_ids, expected);
+        // The same filter in front of a model keeps the same rows.
+        let with_model = N4mRolePipeline::fit_spectra(&recipe(filter), &fit, &y, None).unwrap();
+        assert_eq!(with_model.calibration_retention().unwrap(), result);
+
+        // Identity, not position: permuted rows keep the same IDs.
+        let (reversed, y_reversed) = retention_fit(&|k| 29 - k);
+        let again = N4mRolePipeline::fit_spectra(&only, &reversed, &y_reversed, None)
+            .unwrap()
+            .calibration_retention()
+            .unwrap();
+        let by_id = |r: &CalibrationRetention| {
+            let mut pairs: Vec<(String, bool)> = r
+                .sample_ids
+                .iter()
+                .cloned()
+                .zip(r.values.iter().copied())
+                .collect();
+            pairs.sort();
+            pairs
+        };
+        assert_eq!(by_id(&again), by_id(&result));
+        assert_ne!(again.values, result.values);
+
+        // A retention recipe has no envelope and no prediction.
+        assert!(retention.is_retention_recipe().unwrap());
+        assert!(retention
+            .to_json(true)
+            .unwrap_err()
+            .contains("sample filters only"));
+        assert!(retention.predict(&fit.values, fit.rows(), None).is_err());
+        // No fit sample IDs after an untyped fit or an envelope restore.
+        let untyped = N4mRolePipeline::fit_recipe(
+            &recipe(json!({"class": "n4m:filters.y_outlier", "params": {}})),
+            &fit.values,
+            fit.rows(),
+            fit.cols(),
+            None,
+            &y,
+        )
+        .unwrap();
+        assert!(untyped
+            .calibration_retention()
+            .unwrap_err()
+            .contains("fit sample IDs"));
+        let restored = N4mRolePipeline::from_json(&with_model.to_json(true).unwrap()).unwrap();
+        assert!(restored
+            .calibration_retention()
+            .unwrap_err()
+            .contains("fit sample IDs"));
     }
 }

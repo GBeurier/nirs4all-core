@@ -74,10 +74,11 @@ pub use io_training::{
     DatasetPackageMethodsProvider,
 };
 pub use n4m_roles::{
-    n4m_role_capabilities, n4m_role_method_id, resolve_n4m_role, AugmentationProfile, ClassLabel,
-    GeneratedSample, MixturePartner, N4mRolePipeline, RolePredictions, RoleTarget,
-    SampleAugmentation, Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra,
-    VariationScope, N4M_ROLE_PREFIX, N4M_TRAINED_PIPELINE_SCHEMA, SAMPLE_AUGMENTATION_KEY,
+    n4m_role_capabilities, n4m_role_method_id, resolve_n4m_role, AugmentationProfile,
+    CalibrationRetention, ClassLabel, GeneratedSample, MixturePartner, N4mRolePipeline,
+    RolePredictions, RoleTarget, SampleAugmentation, Spectra, SpectralAxisBasis, SpectralAxisStep,
+    TransformedSpectra, VariationScope, N4M_ROLE_PREFIX, N4M_TRAINED_PIPELINE_SCHEMA,
+    SAMPLE_AUGMENTATION_KEY,
 };
 pub use native_methods_replay::{
     inspect_methods_archive_v2_predictors, inspect_methods_archive_v2_predictors_json,

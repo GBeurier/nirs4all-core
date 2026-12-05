@@ -666,3 +666,118 @@ test('partial fit-axis columns prove only the coordinates Methods states', () =>
     terminal], manifest, () => ({ fitAxis: { values: Float64Array.from([20, 30]), columns: [1, 2] }, axis: Float64Array.from([25, 30]) }),
   Float64Array.from([10, 20, 31, 40]), 'nm'), /differs from the fit_axis/);
 });
+
+// Calibration retention (Methods ABI 2.27): the keep mask of the very fit, by fit sample ID.
+const retentionSpectra = (order = (i) => i) => {
+  const n = 30;
+  const rows = Array.from({ length: n }, (_, k) => order(k));
+  return {
+    sampleIds: rows.map((i) => `cal-${i}`),
+    X: rows.map((i) => spectralAxis.map((_, j) => Math.sin((i * 8 + j) * 0.37) + j / 10)),
+    axis: spectralAxis,
+    axisUnit: 'nm',
+    // Calibration rows 4 and 17 carry planted target outliers.
+    y: rows.map((i) => (i === 4 ? 80 : i === 17 ? -90 : i / 10)),
+  };
+};
+const yOutlier = { class: 'n4m:filters.y_outlier', params: {} };
+
+test('calibration retention is the Methods fit keep mask, mapped to the fit sample IDs', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  if (typeof methods.RolePipeline.prototype.fitKeepMask !== 'function') {
+    const message = 'the Methods JS/WASM build predates the ABI 2.27 fit keep mask';
+    if (process.env.NIRS4ALL_CORE_REQUIRE_METHODS_PARITY === '1') throw new Error(message);
+    t.skip(message);
+    return;
+  }
+  const base = retentionSpectra();
+  const retention = await N4mRolePipeline.fitSpectra({ pipeline: [yOutlier] }, base, { methods });
+  const withModel = await N4mRolePipeline.fitSpectra({ pipeline: [yOutlier, ridgeStep] }, base, { methods });
+  try {
+    const result = retention.calibrationRetention();
+    assert.equal(result.name, 'calibration-keep-mask');
+    assert.equal(result.inputPartition, 'fit');
+    assert.deepEqual(result.sampleIds, base.sampleIds);
+    assert.equal(result.values.length, 30);
+    assert.deepEqual(result.retainedIds, base.sampleIds.filter((id) => id !== 'cal-4' && id !== 'cal-17'));
+    // The same filter in front of a model keeps the same rows.
+    assert.deepEqual(withModel.calibrationRetention(), result);
+
+    // Identity, not position: refitting on permuted rows keeps the same IDs.
+    const reversed = await N4mRolePipeline.fitSpectra({ pipeline: [yOutlier] }, retentionSpectra((k) => 29 - k), { methods });
+    try {
+      const again = reversed.calibrationRetention();
+      const byId = (r) => Object.fromEntries(r.sampleIds.map((id, i) => [id, r.values[i]]));
+      assert.deepEqual(byId(again), byId(result));
+      assert.deepEqual([...again.retainedIds].sort(), [...result.retainedIds].sort());
+      assert.notDeepEqual(again.values, result.values);
+    } finally {
+      reversed.dispose();
+    }
+
+    // The mask covers the fit rows only: held-out rows never join it, and a fit on fewer rows
+    // reports exactly those rows.
+    const heldOut = new Set(['cal-0', 'cal-1', 'cal-2', 'cal-3']);
+    const subset = {
+      ...base,
+      sampleIds: base.sampleIds.filter((id) => !heldOut.has(id)),
+      X: base.X.filter((_, i) => !heldOut.has(base.sampleIds[i])),
+      y: base.y.filter((_, i) => !heldOut.has(base.sampleIds[i])),
+    };
+    const scoped = await N4mRolePipeline.fitSpectra({ pipeline: [yOutlier] }, subset, { methods });
+    try {
+      const own = scoped.calibrationRetention();
+      assert.deepEqual(own.sampleIds, subset.sampleIds);
+      assert.ok(own.retainedIds.every((id) => !heldOut.has(id)));
+    } finally {
+      scoped.dispose();
+    }
+
+    // A retention recipe has no model, input width, envelope or predict-time operation.
+    assert.throws(() => retention.nFeatures, /sample filters only/);
+    assert.throws(() => retention.toJSON(), /sample filters only/);
+    assert.throws(() => JSON.stringify(retention), /sample filters only/);
+    assert.throws(() => retention.transformSpectra(base), /sample filters only|unsupported/i);
+    assert.throws(() => retention.predict(matrix(base.X)), /sample filters only|unsupported/i);
+
+    // No fit sample IDs, no calibration retention: an untyped fit and a restored envelope.
+    const untyped = await N4mRolePipeline.fit({ pipeline: [yOutlier, ridgeStep] }, { ...matrix(base.X), y: base.y }, { methods });
+    try {
+      assert.throws(() => untyped.calibrationRetention(), /fit sample IDs/);
+      const restored = await N4mRolePipeline.fromJSON(JSON.stringify(withModel), { methods });
+      try {
+        assert.throws(() => restored.calibrationRetention(), /fit sample IDs/);
+      } finally {
+        restored.dispose();
+      }
+    } finally {
+      untyped.dispose();
+    }
+  } finally {
+    retention.dispose();
+    withModel.dispose();
+  }
+});
+
+test('the composite sample filter runs as a role recipe step', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  if (typeof methods.RolePipeline.prototype.fitKeepMask !== 'function') {
+    t.skip('the Methods JS/WASM build predates the ABI 2.27 composite filter role');
+    return;
+  }
+  const base = retentionSpectra();
+  base.X[9] = base.X[9].map((value) => value * 40);
+  const composite = { class: 'n4m:filters.composite', params: { with_quality: false, leverage_threshold_multiplier: 2 } };
+  const leverage = { class: 'n4m:filters.high_leverage', params: { threshold_multiplier: 2 } };
+  const a = await N4mRolePipeline.fitSpectra({ pipeline: [composite] }, base, { methods });
+  const b = await N4mRolePipeline.fitSpectra({ pipeline: [leverage] }, base, { methods });
+  try {
+    assert.deepEqual(a.calibrationRetention(), b.calibrationRetention());
+    assert.ok(!a.calibrationRetention().retainedIds.includes('cal-9'));
+  } finally {
+    a.dispose();
+    b.dispose();
+  }
+});
