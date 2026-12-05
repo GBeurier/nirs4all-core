@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fix: a `methods-dynamic` process no longer leaves its private libn4m
+  snapshot (`nirs4all-core-libn4m-*`, one copy of the attested library) in the
+  temporary directory. The snapshot stays loaded and on disk for the whole
+  process, because the runtime re-resolves and re-reads it by path; on Unix the
+  process that wrote it now removes exactly that file and its private directory
+  when it exits, after a successful or a refused load. A forked child never
+  removes its parent's snapshot, the attested source is never touched, and
+  linked builds are unchanged. Windows cannot delete a loaded DLL: there the
+  snapshot remains and a supervising parent (as `nirs4all-core-archive` does)
+  removes its private temporary root.
 - Add calibration retention to typed role recipes: JavaScript
   `N4mRolePipeline.calibrationRetention()` and Rust
   `N4mRolePipeline::calibration_retention()` (`CalibrationRetention`) return
