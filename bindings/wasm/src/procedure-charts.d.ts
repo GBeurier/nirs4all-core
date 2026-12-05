@@ -1,14 +1,5 @@
 import type { N4aOpenOptions, N4aSource, N4aWriteOptions, N4aWriteResult } from './n4a.js';
 
-/** Provisional `.n4a` content types; DAG-ML registers none for these members yet. */
-export declare const PROCEDURE_CHART_CONTENT_TYPES: Readonly<{
-  record: Readonly<{ id: 'dagml.initial_refit_procedure_record'; version: 1 }>;
-  dsl: Readonly<{ id: 'dagml.pipeline_dsl'; version: 1 }>;
-  controllers: Readonly<{ id: 'dagml.controller_manifests'; version: 1 }>;
-  envelope: Readonly<{ id: 'dagml.external_data_plan_envelope'; version: 1 }>;
-  trainingSampleIds: Readonly<{ id: 'dagml.training_sample_ids'; version: 1 }>;
-}>;
-
 /** Dense raw rows by sample ID; `X` is row-major binary64 (non-finite values included). */
 export interface ProcedureChartSource {
   sampleIds: string[];
@@ -40,6 +31,16 @@ export interface ProcedureChartOptions {
    * in Node, Core hashes the n4m.wasm it resolves itself.
    */
   methodsWasmSha256?: string;
+}
+
+export interface ProcedureResultsOptions {
+  /** A loaded DAG-ML WASM module; defaults to `loadDagMlWasm()`. */
+  dagMl?: unknown;
+  /**
+   * The DAG-ML module declaring `PROCEDURE_RESULTS_CONTENT_TYPES`, the `.n4a` content types of
+   * the archive members; defaults to `dag-ml-wasm/procedure-results`. Core has no copy of them.
+   */
+  procedureResults?: unknown;
 }
 
 export interface ProcedureChartRuntime {
@@ -95,12 +96,16 @@ export declare function validateProcedureChartRecord(recordJson: string,
 
 /** Seal a results-only `.n4a`: the exact record, its recipe and references to its raw inputs. */
 export declare function sealProcedureChartResults(run: ProcedureChartRun, inputs: { inputs: ProcedureChartInput[] },
-  options?: N4aWriteOptions & { dagMl?: unknown }): Promise<N4aWriteResult>;
+  options?: N4aWriteOptions & ProcedureResultsOptions): Promise<N4aWriteResult>;
 
-/** Read a results-only `.n4a`; DAG-ML validates the record alone. */
+/**
+ * Read a results-only `.n4a` by its DAG-ML content types; DAG-ML validates the record alone.
+ * Readable is not executable: only a cold re-fit establishes the recipe.
+ */
 export declare function openProcedureChartResults(bytes: N4aSource,
-  options?: N4aOpenOptions & { dagMl?: unknown }): Promise<ProcedureChartResults>;
+  options?: N4aOpenOptions & ProcedureResultsOptions): Promise<ProcedureChartResults>;
 
 /** Cold re-fit of a sealed results-only `.n4a` on its stored raw input, validated as a reproduction. */
 export declare function reproduceProcedureChartResults(bytes: N4aSource, source: ProcedureChartSource,
-  options?: ProcedureChartOptions & N4aOpenOptions): Promise<{ archived: ProcedureChartResults; fresh: ProcedureChartRun }>;
+  options?: ProcedureChartOptions & N4aOpenOptions & ProcedureResultsOptions):
+  Promise<{ archived: ProcedureChartResults; fresh: ProcedureChartRun }>;

@@ -18,7 +18,16 @@
 - Add model-free Methods procedures on raw input for JavaScript/WASM:
   `runProcedureCharts`, `replayProcedureCharts`, `validateProcedureChartRecord`,
   `sealProcedureChartResults`, `openProcedureChartResults`,
-  `reproduceProcedureChartResults` and `PROCEDURE_CHART_CONTENT_TYPES`.
+  `reproduceProcedureChartResults`.
+- The results-only `.n4a` uses the content types that DAG-ML declares in
+  `dag-ml-wasm/procedure-results` (`PROCEDURE_RESULTS_CONTENT_TYPES`), which
+  replaces Core's provisional `PROCEDURE_CHART_CONTENT_TYPES`. The five IDs are
+  unchanged. The DSL, controller manifests, training envelope and training
+  sample IDs are now `recipe` artifacts instead of `attachment`, because the
+  DAG-ML facet relations refuse an `attachment` as the source of `recipe_of`.
+  `openProcedureChartResults` finds members by content type and refuses another
+  version, kind, identity or owner; the training envelope must be version 1.
+  Archives sealed earlier are refused and must be sealed again.
 - These functions compose DAG-ML's procedure-only charts: the exact-text plan
   (`build_explicit_phase_plan_json`), the initial full refit and its
   results-only record. They also use the DAG-ML WASM chart host
@@ -28,7 +37,8 @@
 - `tests/procedure-charts.test.js` reproduces the `result_fingerprint` of six
   Python DAG-ML raw-input diagnostic records exactly.
 - These functions need a DAG-ML WASM build with `build_explicit_phase_plan_json`,
-  `procedure_record_json` and `n4m-procedure-chart` (DAG-ML 0.8.0, unreleased).
+  `procedure_record_json`, `n4m-procedure-chart` and `procedure-results`
+  (DAG-ML 0.8.0, unreleased).
   The `dag-ml-wasm` peer range (`^0.5.0`) and the `@nirs4all/methods` peer range
   (`~1.5.0`, while the parity was run on 1.6.0) are unchanged; aligning them
   belongs to the release. This change is additive.

@@ -619,7 +619,7 @@ export { predictMultimodalArchive } from './multimodal-archive.js';
 export { openWorkspace } from './workspace.js';
 export type { WorkspaceSnapshot } from './workspace.js';
 export {
-  PROCEDURE_CHART_CONTENT_TYPES, openProcedureChartResults, replayProcedureCharts, reproduceProcedureChartResults,
+  openProcedureChartResults, replayProcedureCharts, reproduceProcedureChartResults,
   runProcedureCharts, sealProcedureChartResults, validateProcedureChartRecord,
 } from './procedure-charts.js';
 export type {

@@ -465,8 +465,18 @@ await reproduceProcedureChartResults(archiveBytes, { sampleIds, X, cols }); // c
 - **Results-only `.n4a`.** `sealProcedureChartResults` stores the record, DSL,
   signed controller manifests, training envelope and training IDs, plus a
   reference to each raw input by its `sha256.raw.v1` owner identity. It stores
-  no package, state or input value. The `dagml.*` content-type ids are
-  provisional, because DAG-ML registers none for these members yet.
+  no package, state or input value. DAG-ML declares the content type, facet
+  kind and identity of each member (`dag-ml-wasm/procedure-results`, contract
+  "Results-only archive content types"): the record is the `result`, and the
+  four recipe parts are `recipe` artifacts linked `recipe_of` it. The training
+  envelope is stored at schema version 1; another version is refused.
+- **Reading.** `openProcedureChartResults` finds each member by its DAG-ML
+  content type, not by path. It refuses a missing or duplicated member, another
+  owner, version, kind or identity profile, and bytes that differ from their
+  `sha256.raw.v1` identity. DAG-ML then validates the record alone. The
+  archive is readable, not executable: only a cold reproduction establishes
+  the recipe. Without `dag-ml-wasm/procedure-results`, Core neither seals nor
+  opens; it keeps no copy of the content types.
 - **Cold reproduction.** `reproduceProcedureChartResults` re-runs the archived
   recipe on the stored input. It refuses a process that signs another Methods
   runtime, and DAG-ML refuses any result that differs.

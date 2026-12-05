@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { loadDagMlWasm, loadMethodsWasm } from '../src/index.js';
+import { openN4aContainer, writeN4aContainer } from '../src/n4a.js';
 import {
   openProcedureChartResults, reproduceProcedureChartResults, runProcedureCharts, sealProcedureChartResults,
 } from '../src/procedure-charts.js';
@@ -97,4 +98,51 @@ test('a sealed results-only .n4a reproduces cold and refuses another input', asy
   const X = Float64Array.from(rows.X);
   X[0] = Number.isFinite(X[0]) ? X[0] * 2 + 1 : 1;
   await assert.rejects(reproduceProcedureChartResults(archiveBytes, { ...rows, X }), /re-fit differs/);
+});
+
+test('a results-only .n4a stores the DAG-ML content types and refuses any other declaration', async (t) => {
+  if (!(await requireOwners(t))) return;
+  const { PROCEDURE_RESULTS_CONTENT_TYPES: types } = await import('dag-ml-wasm/procedure-results');
+  const item = fixture.cases.find((c) => c.case === 'finite_column_quantiles-finite-and-missing');
+  const run = await runProcedureCharts(recipe(item, 'package:test.content-types'), source(item));
+  const inputs = [{ id: 'x', identity: item.provenance.archived_dataset_identity }];
+  const { archiveBytes } = await sealProcedureChartResults(run, { inputs });
+  const container = await openN4aContainer(archiveBytes);
+  const manifest = JSON.parse(new TextDecoder().decode(container.manifestBytes()));
+  const members = manifest.members.map(({ path }) => ({ path, bytes: container.member(path).slice() }));
+  container.close();
+  const declared = (member) => [types[member].kind, types[member].id, types[member].version, types[member].fingerprint_profile];
+  assert.deepEqual(manifest.artifacts.filter((a) => a.owner === 'dag-ml')
+    .map((a) => [a.id, a.kind, a.content_type.id, a.content_type.version, a.identity.fingerprint_profile]), [
+    ['result', ...declared('record')], ['dsl', ...declared('dsl')], ['controllers', ...declared('controller_manifests')],
+    ['envelope', ...declared('training_envelope')], ['training_sample_ids', ...declared('training_sample_ids')]]);
+  assert.deepEqual(manifest.artifacts.slice(1, 5).map((a) => a.kind), ['recipe', 'recipe', 'recipe', 'recipe']);
+  assert.deepEqual(manifest.links.map((l) => [l.relation, l.source_artifact, l.target_artifact]), [
+    ['recipe_of', 'dsl', 'result'], ['recipe_of', 'controllers', 'result'], ['recipe_of', 'envelope', 'result'],
+    ['recipe_of', 'training_sample_ids', 'result'], ['dataset_of', 'input.x', 'result']]);
+
+  const resealed = async (edit) => {
+    const changed = structuredClone(manifest);
+    edit(changed);
+    return (await writeN4aContainer(changed, members)).archiveBytes;
+  };
+  const refused = async (edit, pattern) => assert.rejects(openProcedureChartResults(await resealed(edit)), pattern);
+  // The provisional layout stored three recipe parts as attachments.
+  await refused((m) => { m.artifacts[2].kind = 'attachment'; },
+    /`controllers` \(dagml.controller_manifests\) is stored as attachment; DAG-ML declares it a recipe/);
+  await refused((m) => { m.artifacts[0].content_type.version = 2; m.artifacts[0].identity.schema_version = 2; },
+    /declares dagml.initial_refit_procedure_record version 2 of owner dag-ml; DAG-ML declares dag-ml version 1/);
+  await refused((m) => { m.artifacts[3].identity.fingerprint_profile = 'dagml_tcv1'; },
+    /`envelope` does not carry the DAG-ML dagml.external_data_plan_envelope identity/);
+  await refused((m) => { m.artifacts[1].identity.fingerprint = 'b'.repeat(64); },
+    /`dsl` bytes differ from its sha256.raw.v1 identity/);
+  await refused((m) => { m.artifacts[0].identity.fingerprint = 'c'.repeat(64); }, /another record identity/);
+  await refused((m) => { m.artifacts[4].content_type.id = 'dagml.training_ids'; },
+    /exactly one dagml.training_sample_ids artifact; it holds 0/);
+  // No Core copy of the content types: without the DAG-ML declaration there is no seal and no read.
+  await assert.rejects(openProcedureChartResults(archiveBytes, { procedureResults: {} }), /declares no results-only/);
+  await assert.rejects(sealProcedureChartResults(run, { inputs }, { procedureResults: {} }), /declares no results-only/);
+  const v2 = { ...run, trainingEnvelopeJson: JSON.stringify({ ...JSON.parse(run.trainingEnvelopeJson), schema_version: 2 }) };
+  await assert.rejects(sealProcedureChartResults(v2, { inputs }),
+    /declares schema_version 2; a results-only archive stores the dagml.external_data_plan_envelope version 1/);
 });

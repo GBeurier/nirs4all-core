@@ -9,8 +9,9 @@
 // caller's raw rows by sample ID and runs the procedures in Methods, which
 // computes every number. This module only wires those owners together, keeps
 // the owners' exact record and package texts, and stores the results-only
-// record with its recipe in a Core `.n4a`. It parses no result, computes no
-// digest and has no other procedure route.
+// record with its recipe in a Core `.n4a`, under the content types that DAG-ML
+// declares (`dag-ml-wasm/procedure-results`). It parses no result, computes no
+// scientific digest and has no other procedure route.
 import { loadArchiveV2Native } from './archive-v2.js';
 import { loadDagMlWasm, loadMethodsWasm } from './index.js';
 import { openN4aContainer, writeN4aContainer } from './n4a.js';
@@ -29,21 +30,43 @@ function owner(call) {
 const ordered = (value) => (Array.isArray(value) ? value.map(ordered) : isObject(value)
   ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, ordered(value[key])])) : value);
 
-// Provisional: DAG-ML registers no `.n4a` content type for these members yet.
-export const PROCEDURE_CHART_CONTENT_TYPES = Object.freeze({
-  record: Object.freeze({ id: 'dagml.initial_refit_procedure_record', version: 1 }),
-  dsl: Object.freeze({ id: 'dagml.pipeline_dsl', version: 1 }),
-  controllers: Object.freeze({ id: 'dagml.controller_manifests', version: 1 }),
-  envelope: Object.freeze({ id: 'dagml.external_data_plan_envelope', version: 1 }),
-  trainingSampleIds: Object.freeze({ id: 'dagml.training_sample_ids', version: 1 }),
-});
+// The archive members, keyed by the DAG-ML member names of
+// `dag-ml-wasm/procedure-results`. DAG-ML declares each member's content type,
+// facet kind and identity profile; Core chooses the artifact IDs and paths.
 const MEMBERS = Object.freeze({
-  record: 'dagml/procedure_record.json',
-  dsl: 'recipe/dsl.json',
-  controllers: 'recipe/controller_manifests.json',
-  envelope: 'recipe/training_envelope.json',
-  trainingSampleIds: 'recipe/training_sample_ids.json',
+  record: Object.freeze({ artifact: 'result', path: 'dagml/procedure_record.json', text: 'recordJson' }),
+  dsl: Object.freeze({ artifact: 'dsl', path: 'recipe/dsl.json', text: 'dslJson' }),
+  controller_manifests: Object.freeze({ artifact: 'controllers', path: 'recipe/controller_manifests.json',
+    text: 'controllerManifestsJson' }),
+  training_envelope: Object.freeze({ artifact: 'envelope', path: 'recipe/training_envelope.json',
+    text: 'trainingEnvelopeJson' }),
+  training_sample_ids: Object.freeze({ artifact: 'training_sample_ids', path: 'recipe/training_sample_ids.json',
+    text: 'trainingSampleIdsJson' }),
 });
+const RECORD_PROFILE = 'dagml_tcv1';
+const RAW_PROFILE = 'sha256.raw.v1';
+
+// The DAG-ML declaration of the results-only archive content types. There is no
+// Core copy to fall back on: without it, Core neither seals nor opens.
+async function contentTypes(options) {
+  let declared = options.procedureResults;
+  if (declared === undefined) {
+    try {
+      declared = await import('dag-ml-wasm/procedure-results');
+    } catch (error) {
+      throw new Error('The loaded dag-ml-wasm declares no results-only procedure content types '
+        + `(dag-ml-wasm/procedure-results): ${String(error?.message ?? error).split('\n')[0]}`);
+    }
+  }
+  const types = declared?.PROCEDURE_RESULTS_CONTENT_TYPES;
+  requireValue(isObject(types) && Object.keys(MEMBERS).every((member) => isObject(types[member])
+    && typeof types[member].id === 'string' && Number.isSafeInteger(types[member].version) && types[member].version > 0
+    && ['result', 'recipe'].includes(types[member].kind)
+    && (types[member].kind === 'result' ? RECORD_PROFILE : RAW_PROFILE) === types[member].fingerprint_profile)
+    && types.record.kind === 'result',
+  'The loaded dag-ml-wasm declares no results-only procedure content types this Core reads.');
+  return types;
+}
 
 async function dependencies(options) {
   requireValue(isObject(options), 'options must be an object.');
@@ -202,17 +225,22 @@ export async function validateProcedureChartRecord(recordJson, { packageJson = n
  */
 export async function sealProcedureChartResults(run, { inputs } = {}, options = {}) {
   requireValue(isObject(run), 'run must be the result of runProcedureCharts.');
-  const texts = { record: run.recordJson, dsl: run.dslJson, controllers: run.controllerManifestsJson,
-    envelope: run.trainingEnvelopeJson, trainingSampleIds: run.trainingSampleIdsJson };
-  for (const [name, value] of Object.entries(texts)) {
-    requireValue(typeof value === 'string' && value.length > 0, `run.${name} must be exact JSON text.`);
+  const types = await contentTypes(options);
+  const texts = Object.fromEntries(Object.entries(MEMBERS).map(([member, { text }]) => [member, run[text]]));
+  for (const [member, value] of Object.entries(texts)) {
+    requireValue(typeof value === 'string' && value.length > 0, `run.${MEMBERS[member].text} must be exact JSON text.`);
   }
+  // The content version is the payload's own: the archive stores the V1 REFIT training envelope.
+  const envelopeVersion = JSON.parse(texts.training_envelope).schema_version ?? 1;
+  requireValue(envelopeVersion === types.training_envelope.version,
+    `The training envelope declares schema_version ${envelopeVersion}; a results-only archive stores the `
+    + `${types.training_envelope.id} version ${types.training_envelope.version} REFIT training envelope.`);
   const dag = options.dagMl ?? await loadDagMlWasm();
   owner(() => dag.validate_initial_full_refit_procedure_record_json(run.recordJson));
   const record = JSON.parse(run.recordJson);
   requireValue(Array.isArray(inputs) && inputs.length > 0 && inputs.every((input) => isObject(input)
     && /^[a-z][a-z0-9_.-]*$/i.test(input.id) && isObject(input.identity)
-    && input.identity.fingerprint_profile === 'sha256.raw.v1' && /^[0-9a-f]{64}$/.test(input.identity.fingerprint)),
+    && input.identity.fingerprint_profile === RAW_PROFILE && /^[0-9a-f]{64}$/.test(input.identity.fingerprint)),
   'inputs must be [{ id, identity }] with a sha256.raw.v1 owner identity.');
   const declared = new Set(inputs.map((input) => input.identity.fingerprint));
   const bound = (record.input_data_identities ?? []).map((identity) => identity.data_content_fingerprint);
@@ -221,18 +249,14 @@ export async function sealProcedureChartResults(run, { inputs } = {}, options = 
   const native = await loadArchiveV2Native();
   const sha = (bytes) => native.sha256_bytes(bytes);
   const encoder = new TextEncoder();
-  const members = Object.entries(texts).map(([key, text]) => ({ key, path: MEMBERS[key], bytes: encoder.encode(text) }));
-  const embedded = ({ key, path, bytes }) => {
-    const contentType = PROCEDURE_CHART_CONTENT_TYPES[key];
-    const identity = key === 'record'
-      ? { fingerprint_profile: 'dagml_tcv1', fingerprint: record.record_fingerprint }
-      : { fingerprint_profile: 'sha256.raw.v1', fingerprint: sha(bytes) };
-    return { id: key === 'record' ? 'result' : key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`),
-      kind: key === 'record' ? 'result' : key === 'dsl' ? 'recipe' : 'attachment', owner: 'dag-ml',
-      content_type: { ...contentType }, identity: { owner: 'dag-ml', schema: contentType.id, schema_version: 1, ...identity },
+  const members = Object.entries(texts).map(([member, text]) => ({ member, ...MEMBERS[member], bytes: encoder.encode(text) }));
+  const artifacts = members.map(({ member, artifact, path, bytes }) => {
+    const type = types[member];
+    return { id: artifact, kind: type.kind, owner: 'dag-ml', content_type: { id: type.id, version: type.version },
+      identity: { owner: 'dag-ml', schema: type.id, schema_version: type.version, fingerprint_profile: type.fingerprint_profile,
+        fingerprint: type.kind === 'result' ? record.record_fingerprint : sha(bytes) },
       storage: { kind: 'embedded', root_member: path, member_paths: [path] }, requirements: null };
-  };
-  const artifacts = members.map(embedded);
+  });
   const manifest = {
     schema: 'nirs4all.n4a.container.v1', schema_version: 1, minimum_reader_version: 1,
     container_id: `container:${record.package_id}.procedure-results`, required_features: [], physical_profile: 'zip-stored.v1',
@@ -244,31 +268,61 @@ export async function sealProcedureChartResults(run, { inputs } = {}, options = 
         storage: { kind: 'reference', root_sha256: input.identity.fingerprint }, requirements: null })),
     ],
     links: [
-      ...artifacts.filter((artifact) => artifact.id !== 'result').map((artifact) => ({ id: `link:${artifact.id}`,
-        owner: 'dag-ml', relation: 'recipe_of', source_artifact: artifact.id, target_artifact: 'result' })),
+      ...artifacts.filter((artifact) => artifact.kind === 'recipe').map((artifact) => ({ id: `link:${artifact.id}`,
+        owner: 'dag-ml', relation: 'recipe_of', source_artifact: artifact.id, target_artifact: MEMBERS.record.artifact })),
       ...inputs.map((input) => ({ id: `link:input.${input.id}`, owner: 'dag-ml', relation: 'dataset_of',
-        source_artifact: `input.${input.id}`, target_artifact: 'result' })),
+        source_artifact: `input.${input.id}`, target_artifact: MEMBERS.record.artifact })),
     ],
     entrypoints: [],
   };
   return writeN4aContainer(manifest, members.map(({ path, bytes }) => ({ path, bytes })), options);
 }
 
-/** Read a results-only `.n4a`; DAG-ML validates the record alone. */
+/**
+ * Read a results-only `.n4a`. Each member is found by its DAG-ML content type,
+ * never by path, and must carry the declared kind and identity; DAG-ML then
+ * validates the record alone. Readable is not executable: only
+ * `reproduceProcedureChartResults` establishes the recipe.
+ */
 export async function openProcedureChartResults(bytes, options = {}) {
+  const types = await contentTypes(options);
   const container = await openN4aContainer(bytes, options);
   try {
     const decoder = new TextDecoder('utf-8', { fatal: true });
-    const text = Object.fromEntries(Object.entries(MEMBERS).map(([key, path]) => [key, decoder.decode(container.member(path))]));
     const { artifacts } = JSON.parse(decoder.decode(container.manifestBytes()));
-    const result = artifacts.find((artifact) => artifact.id === 'result');
-    requireValue(result?.content_type?.id === PROCEDURE_CHART_CONTENT_TYPES.record.id && result.storage?.root_member === MEMBERS.record,
-      'This .n4a holds no DAG-ML procedure record.');
+    const native = await loadArchiveV2Native();
+    const text = {};
+    for (const member of Object.keys(MEMBERS)) {
+      const type = types[member];
+      const found = artifacts.filter((artifact) => artifact.content_type?.id === type.id);
+      requireValue(found.length === 1, found.length === 0 && member === 'record'
+        ? 'This .n4a holds no DAG-ML procedure record.'
+        : `This .n4a must hold exactly one ${type.id} artifact; it holds ${found.length}.`);
+      const [artifact] = found;
+      const { identity, storage } = artifact;
+      requireValue(artifact.owner === 'dag-ml' && artifact.content_type.version === type.version,
+        `Artifact \`${artifact.id}\` declares ${type.id} version ${artifact.content_type.version} of owner `
+        + `${artifact.owner}; DAG-ML declares dag-ml version ${type.version}.`);
+      requireValue(artifact.kind === type.kind,
+        `Artifact \`${artifact.id}\` (${type.id}) is stored as ${artifact.kind}; DAG-ML declares it a ${type.kind}.`);
+      requireValue(identity?.owner === 'dag-ml' && identity.schema === type.id && identity.schema_version === type.version
+        && identity.fingerprint_profile === type.fingerprint_profile,
+      `Artifact \`${artifact.id}\` does not carry the DAG-ML ${type.id} identity (${type.fingerprint_profile}).`);
+      requireValue(storage?.kind === 'embedded' && storage.member_paths?.length === 1
+        && storage.member_paths[0] === storage.root_member,
+      `Artifact \`${artifact.id}\` (${type.id}) must embed exactly its root member.`);
+      const memberBytes = container.member(storage.root_member);
+      requireValue(type.fingerprint_profile !== RAW_PROFILE || native.sha256_bytes(memberBytes) === identity.fingerprint,
+        `Artifact \`${artifact.id}\` bytes differ from its ${RAW_PROFILE} identity.`);
+      text[member] = decoder.decode(memberBytes);
+    }
     const dag = options.dagMl ?? await loadDagMlWasm();
     owner(() => dag.validate_initial_full_refit_procedure_record_json(text.record));
+    const result = artifacts.find((artifact) => artifact.content_type?.id === types.record.id);
+    requireValue(JSON.parse(text.record).record_fingerprint === result.identity.fingerprint,
+      `Artifact \`${result.id}\` declares another record identity than its record_fingerprint.`);
     return {
-      recordJson: text.record, dslJson: text.dsl, controllerManifestsJson: text.controllers,
-      trainingEnvelopeJson: text.envelope, trainingSampleIdsJson: text.trainingSampleIds,
+      ...Object.fromEntries(Object.entries(MEMBERS).map(([member, { text: key }]) => [key, text[member]])),
       inputs: artifacts.filter((artifact) => artifact.kind === 'dataset' && artifact.storage?.kind === 'reference')
         .map((artifact) => ({ id: artifact.id.replace(/^input\./, ''), identity: { ...artifact.identity } })),
     };
