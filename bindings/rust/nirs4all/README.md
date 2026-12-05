@@ -128,6 +128,45 @@ source unit. Their untyped transform is unchanged. Column-aligned steps that
 do not take the axis fit input, such as SNV or the alignments, keep the
 caller's axis and unit after a restore, without a fit-unit check.
 
+### Training-only sample augmentation
+
+A typed recipe may hold one `sample_augmentation` step next to `pipeline`:
+
+```json
+{"sample_augmentation": [{"class": "n4m:augmentation.noise.gaussian_noise",
+                          "params": {"sigma": 0.19, "seed": 107},
+                          "count": 1, "selection": "all", "variation_scope": "batch"}],
+ "pipeline": [{"class": "n4m:models.regularized.ridge", "params": {"alpha": 0.125}}]}
+```
+
+`fit_spectra` then appends one generated row per calibration row before it
+fits the role pipeline. Methods computes the rows
+(`n4m::roles::run_procedure`, output `X`). Core routes rows, IDs and targets:
+generated row `i` is `<origin>::augmentation:1`, comes after every
+calibration row and inherits its origin's target. `batch` is one call over
+all calibration rows with the seed. `sample` augments row `i` (0-based) alone
+with seed `+ i`. `sample_augmentation()` returns the lineage (IDs, origins,
+seeds, generated rows and targets). Calibration rows, held-out prediction and
+transforms are unchanged: nothing is augmented outside `fit_spectra`.
+
+Admission comes from the Methods manifest: a procedure with the augmenter
+role whose only fit inputs are `X` and, optionally, the axis. Core refuses:
+
+- augmenters that take `y` or another input (Mixup and LocalMixup mix two
+  parents and their targets, which needs a multiple-parent lineage);
+- `count` other than 1, `selection` other than `all`, a missing
+  `variation_scope`, more than one step, or a missing integer `seed` for a
+  method that has a `seed` parameter;
+- an augmenter that takes the axis when the spectra are not in `nm` (Core
+  converts no unit);
+- `fit_recipe`, `fit_recipe_with_inputs` and version 8 envelopes with such a
+  recipe, and `to_json` of a pipeline fitted with it: none of them can carry
+  the lineage.
+
+The lineage lives in the fitted host object. It is not registered with DAG-ML
+or dag-ml-data, and DAG-ML's own `augment` node (in place, no new rows) is a
+different profile.
+
 ## Archive V1
 
 `load_archive_v1()` and `write_archive_v1()` implement only the stored-ZIP,

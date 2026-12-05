@@ -76,6 +76,27 @@ other profiles, platforms or the retained portable PLS runner. Commands, the
 three further native builds and limits are in
 [`METHODS_RUNTIME.md`](METHODS_RUNTIME.md#qualification-with-the-frozen-methods).
 
+## Sample augmentation (Rust typed role recipe)
+
+The Rust `sample_augmentation` step of `N4mRolePipeline::fit_spectra` was
+run in both runtime modes over the 98 sealed Python SDK augmentation scopes
+(37 single-parent augmenters, `count` 1, `selection` `all`, `batch` scope,
+explicit seeds 107, 619 and 719) with the Methods candidate `e1168a37` (native
+1.6.0, ABI 2.26.0, portable `dev-release` build), followed by a Ridge
+terminal step. Each case was sealed as a results-only `.n4a`
+(dataset/recipe/run/result, no fitted state), one recipe per mode, and replayed
+cold in a fresh process. Checked per archive: the generated rows rounded to
+binary32 equal the Python SDK rows and, for 96 scopes, the C++ rows run inside
+the Python SDK pipeline on the same input digest; the float64 rows equal the R
+SDK lane's; origins, inherited targets, axis and unit equal the Python SDK's;
+the terminal step's predictions equal a plain fit on the calibration rows
+followed by the generated rows; held-out rows are only predicted. Linked and
+dynamic results are byte-identical. The `sample` scope is covered by unit
+tests against the owner call, not by these scopes. The claim covers this
+pipeline, these scopes, Linux x86-64 and one library build. It is not DAG-ML
+or dag-ml-data execution: the lineage stays in the host object. Mixup and
+LocalMixup are refused.
+
 ## Fixture policy
 
 Fixtures must record:
