@@ -93,11 +93,24 @@ await result.predict(targetFreeRows); // PREDICT replay, no FIT
 - Core checks that the bank's train/validation cohorts equal the Methods fold in
   order, then runs DAG-ML's no-splitter `execute_initial_full_refit` on a
   train-only envelope. Held-out rows never reach that REFIT.
+- Target identity: Core forwards the IO dataset's target names, which must be
+  explicit, unique and nonblank, in target-column order, to the controller, the
+  graph metadata and DAG-ML. It declares the report profile per request: one target
+  uses `regression_report.population_rmse_ratios.v1` (`variants[0].report`, bytes
+  unchanged); several targets use DAG-ML's
+  `regression_report.population_rmse_ratios.per_target.v1`. Then `report` is null and
+  `target_reports` holds one scalar v1 report per target in that order. Each target
+  RMSE stays in its own unit, and the bank `rmse` is DAG-ML's native unweighted mean
+  of the per-target RMSE values. Core refuses a result whose report shape or target
+  order differs from the declared profile.
+- Runtime support: the per-target profile is scheduled for DAG-ML 0.8.0 (unreleased),
+  outside Core's qualified `dag-ml-wasm` peer range. A runtime without it, such as
+  dag-ml-wasm 0.5, refuses the request (`unknown variant`). Core then fails closed
+  and names the missing profile. Scalar holdouts are unaffected.
 - Core refuses several candidates, `folds`, a missing splitter and a non-regressor
   final step before any FIT. DAG-ML refuses a multi-fold splitter (`holdout bank
-  requires exactly one Resampled fold`) and, in 0.5, several target columns: its only
-  report profile, `regression_report.population_rmse_ratios.v1`, requires one
-  scalar target. Neither refusal falls back to another route.
+  requires exactly one Resampled fold`) and, under the per-target profile, more than
+  one candidate. No refusal falls back to another route.
 
 The browser qualification covers StandardScale → Ridge with multiple targets and
 grouped folds, and binary PLS-LDA label prediction. It does not establish parity

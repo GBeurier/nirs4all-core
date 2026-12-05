@@ -50,12 +50,18 @@ export declare class BrowserHoldoutResult {
   private constructor();
   /** Exact DAG-ML `InitialFullRefitPackage` JSON text, fitted on the split's train rows only. */
   readonly packageJson: string;
-  /** DAG-ML bank result: one variant with test-fold predictions, targets and RMSE report; `selected` cohorts. */
+  /**
+   * DAG-ML bank result: one variant with test-fold predictions, targets and RMSE evidence; `selected` cohorts.
+   * One target: `variants[0].report`. Several targets: `report` is null and `target_reports` holds one scalar
+   * report per target, in `config.target_names` order (DAG-ML per-target profile).
+   */
   readonly bank: Record<string, unknown>;
   /** The Methods FoldSet that DAG-ML evaluated (one `resampled` fold). */
   readonly foldSet: import('./n4m-fold-set.js').N4mFoldSet;
   readonly splitter: Required<N4mSplitterDeclaration> & { methods_abi: string };
-  readonly config: { source_id: string; pipeline: BrowserNativeRecipe; seed: number };
+  /** `target_names` is the forwarded IO target order; `report_profile` the DAG-ML profile declared for it. */
+  readonly config: { source_id: string; pipeline: BrowserNativeRecipe; seed: number; target_names: string[];
+    report_profile: 'regression_report.population_rmse_ratios.v1' | 'regression_report.population_rmse_ratios.per_target.v1' };
   /** Replay the train-only package on target-free predict rows (PREDICT, no FIT). */
   predict(value: BrowserNativeDatasetRecord, options?: Partial<BrowserHoldoutOptions>): Promise<Record<string, unknown>>;
 }

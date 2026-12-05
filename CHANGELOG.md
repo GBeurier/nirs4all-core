@@ -14,7 +14,11 @@
   explicit one-shot evaluation of ONE fixed native regressor candidate on a one-fold
   Methods split, through DAG-ML's `single_resampled_holdout_bank.v1` and its
   train-only initial REFIT. It never ranks candidates on the retained test rows and is
-  never used as a fallback. DAG-ML 0.5 limits it to one target column.
+  never used as a fallback. One target declares DAG-ML's scalar
+  `regression_report.population_rmse_ratios.v1`. Several targets forward the IO target
+  names in order and declare `regression_report.population_rmse_ratios.per_target.v1`.
+  That profile is scheduled for DAG-ML 0.8.0, outside the current `dag-ml-wasm` peer
+  range. Runtimes without it refuse the request and Core fails closed.
 - The splitter declaration is signed in the campaign metadata and reused by
   `retrain`. The envelope, the DAG-ML recipe and every wire format are unchanged,
   so this change is additive.

@@ -177,6 +177,8 @@ async function methodsSplitterHoldout() {
   const packageJson: string = result.packageJson;
   const mode: 'resampled' | undefined = result.foldSet.partition_mode;
   const replay = await predictBrowserHoldout(packageJson, {} as never);
-  void mode; void replay; void result.predict({} as never);
+  const names: string[] = result.config.target_names;
+  const perTarget: boolean = result.config.report_profile === 'regression_report.population_rmse_ratios.per_target.v1';
+  void mode; void replay; void names; void perTarget; void result.predict({} as never);
 }
 void methodsSplitterHoldout;

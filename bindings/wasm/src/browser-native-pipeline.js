@@ -183,7 +183,40 @@ export async function predictBrowserPipeline(model, value, options = {}) {
 // candidate, so the retained test rows score a fixed learner and never rank alternatives.
 const HOLDOUT_NODE = 'model:holdout';
 const HOLDOUT_PROFILE = 'single_resampled_holdout_bank.v1';
+// DAG-ML report profiles, declared explicitly per request. One target: the scalar v1 report (dag-ml-wasm
+// 0.5, unchanged bytes). Several targets: DAG-ML's per-target report set (scheduled for DAG-ML 0.8.0, outside
+// Core's qualified `dag-ml-wasm` peer range); a runtime without it refuses the request and Core fails closed.
+const HOLDOUT_SCALAR_REPORT = 'regression_report.population_rmse_ratios.v1';
+const HOLDOUT_PER_TARGET_REPORT = 'regression_report.population_rmse_ratios.per_target.v1';
 const holdoutResults = new WeakMap();
+function holdoutTargetNames(dense) {
+  const names = dense.target_names;
+  requireValue(Array.isArray(names) && names.length >= 1 && names.length === dense.y[0].length
+    && names.every(name => typeof name === 'string' && name.trim() === name && name) && new Set(names).size === names.length,
+  'Holdout targets need explicit, unique, nonblank names in target-column order');
+  return [...names];
+}
+function holdoutBank(deps, profile, args) {
+  try { return JSON.parse(deps.dag.execute_single_holdout_bank_json(...args)); } catch (error) {
+    // Only the owner's refusal of the declared profile itself means "this runtime lacks it"; anything else propagates.
+    if (profile !== HOLDOUT_PER_TARGET_REPORT || !String(error?.message ?? error).includes(HOLDOUT_PER_TARGET_REPORT)) throw error;
+    const version = typeof deps.dag.dag_ml_version === 'function' ? deps.dag.dag_ml_version() : 'unknown';
+    throw new TypeError(`The loaded DAG-ML WASM runtime (${version}) refused the multi-target holdout request; `
+      + `it requires DAG-ML's ${HOLDOUT_PER_TARGET_REPORT} report profile. No fallback is used. Owner error: ${error?.message ?? error}`);
+  }
+}
+// The report shape must match the declared profile and the forwarded target order, or Core refuses the result.
+function checkHoldoutReports(variant, profile, names) {
+  requireValue(json(variant.validation_predictions?.target_names) === json(names), 'DAG-ML holdout predictions lost the declared target order');
+  if (profile === HOLDOUT_SCALAR_REPORT) {
+    requireValue(variant.report && variant.target_reports === undefined, 'DAG-ML holdout bank returned no scalar report');
+    return;
+  }
+  requireValue(variant.report === null && Array.isArray(variant.target_reports) && variant.target_reports.length === names.length
+    && variant.target_reports.every((report, i) => json(report.target_names) === json([names[i]]) && report.target_width === 1
+      && report.metric_profile === HOLDOUT_SCALAR_REPORT),
+  `DAG-ML holdout bank returned no ${HOLDOUT_PER_TARGET_REPORT} report set in the declared target order`);
+}
 function holdoutRows(dense, ids) {
   const positions = new Map(dense.sample_ids.map((id, i) => [id, i]));
   const rows = ids.map(id => { const index = positions.get(id); requireValue(index !== undefined, 'Holdout sample is outside the IO cohort'); return index; });
@@ -228,7 +261,8 @@ export async function runBrowserHoldout(value, options = {}) {
   const folds = foldSet(deps, dense, options);
   const sourceSchema = deps.io.publicSourceSchema(record, sourceId), env = envelope(deps, dense, raw, sourceId, sourceSchema);
   const steps = recipe.steps.map(step => ({methodId:step.method_id, params:{...(step.params ?? {})}}));
-  const controller = holdoutController(deps, dense, sourceId, dense.target_names);
+  const targetNames = holdoutTargetNames(dense), reportProfile = targetNames.length === 1 ? HOLDOUT_SCALAR_REPORT : HOLDOUT_PER_TARGET_REPORT;
+  const controller = holdoutController(deps, dense, sourceId, targetNames);
   try {
     const manifest = controller.manifest(deps.dag), runId = options.runId ?? `run:holdout:${globalThis.crypto.randomUUID().replaceAll("-", "")}`;
     const policy = {split_unit:dense.groups !== null ? 'group' : 'sample', forbid_origin_cross_fold:true, allow_observation_split_with_shared_target:false,
@@ -240,7 +274,7 @@ export async function runBrowserHoldout(value, options = {}) {
     const plan = (spec, id, metadata) => {
       const {fixed, ...owner} = spec; void fixed;
       const compiled = JSON.parse(deps.dag.compile_pipeline_dsl_artifact_with_controllers_json(json(owner), json([manifest])));
-      compiled.graph.metadata = {...compiled.graph.metadata, target_names:dense.target_names};
+      compiled.graph.metadata = {...compiled.graph.metadata, target_names:targetNames};
       compiled.campaign_template.metadata = {...compiled.campaign_template.metadata, ...metadata};
       return deps.dag.build_execution_plan_json(id, json(compiled.graph), json(compiled.campaign_template), json([manifest]));
     };
@@ -251,10 +285,11 @@ export async function runBrowserHoldout(value, options = {}) {
     {generation_strategy:'cartesian', max_variants:1, generation_dimensions:[
       {name:'chain', choices:[{label:'chain:0', value:0, param_overrides:[{node_id:HOLDOUT_NODE, params:{pipeline_steps_v1:steps}}]}]},
       {name:'model_parameters', choices:[{label:'candidate:0', value:0, param_overrides:[{node_id:HOLDOUT_NODE, params:recipe.candidates[0]}]}]}], fixed:{}})}, 'plan:browser-holdout', metadata);
-    const bank = JSON.parse(deps.dag.execute_single_holdout_bank_json(bankPlan, json([manifest]), json(env), json({schema_version:1, profile:HOLDOUT_PROFILE,
-      report_profile:'regression_report.population_rmse_ratios.v1', failure_group_dimension:'chain', target_node:HOLDOUT_NODE}), runId, String(seed), controller.callback));
+    const bank = holdoutBank(deps, reportProfile, [bankPlan, json([manifest]), json(env), json({schema_version:1, profile:HOLDOUT_PROFILE,
+      report_profile:reportProfile, failure_group_dimension:'chain', target_node:HOLDOUT_NODE}), runId, String(seed), controller.callback]);
     requireValue(bank.status === 'selected' && bank.selected && bank.variants.length === 1 && bank.variants[0].eligible,
       `DAG-ML holdout bank refused: ${bank.refusal ?? ''} ${json(bank.chain_issues)} ${json(bank.variants.map(variant => variant.failure))}`);
+    checkHoldoutReports(bank.variants[0], reportProfile, targetNames);
     const winner = bank.selected, fold = folds.foldSet.folds[0];
     requireValue(json(winner.training_sample_ids) === json(fold.train_sample_ids) && json(winner.validation_sample_ids) === json(fold.validation_sample_ids),
       'DAG-ML holdout cohorts differ from the Methods split');
@@ -266,7 +301,7 @@ export async function runBrowserHoldout(value, options = {}) {
       'Initial REFIT parameters differ from the DAG-ML holdout identity');
     const refit = JSON.parse(deps.dag.execute_initial_full_refit_json(refitPlan, json([manifest]), json(trainEnv), json(winner.training_sample_ids),
       `package:${runId}`, `${runId}:refit`, String(seed), controller.callback));
-    const result = new BrowserHoldoutResult(holdoutResults, refit.initial_full_refit_package_json, bank, folds, {source_id:sourceId, pipeline:recipe, seed});
+    const result = new BrowserHoldoutResult(holdoutResults, refit.initial_full_refit_package_json, bank, folds, {source_id:sourceId, pipeline:recipe, seed, target_names:targetNames, report_profile:reportProfile});
     return result;
   } finally { controller.close(); }
 }

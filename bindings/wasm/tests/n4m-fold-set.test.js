@@ -6,10 +6,14 @@ import {runBrowserPipeline, loadBrowserPipeline, runBrowserHoldout, predictBrows
 import {n4mSplitterFoldSet} from '../src/n4m-fold-set.js';
 const paths = ['NIRS4ALL_METHODS_JS', 'NIRS4ALL_IO_JS', 'NIRS4ALL_DAG_JS', 'NIRS4ALL_ESTIMATOR_ADAPTER_JS'];
 const qualified = paths.every(key => process.env[key]);
+// Declares that NIRS4ALL_DAG_JS is a DAG-ML runtime with the per-target holdout report profile.
+const perTarget = process.env.NIRS4ALL_DAG_PER_TARGET_HOLDOUT === '1';
 async function dependencies() {
   const [methods, io, dagMl, estimatorAdapter] = await Promise.all(paths.map(key => import(pathToFileURL(process.env[key]))));
   await dagMl.default({module_or_path: await readFile(new URL('dag_ml_wasm_bg.wasm', pathToFileURL(process.env.NIRS4ALL_DAG_JS)))});
-  await methods.loadModule(); return {methods, io, dagMl, estimatorAdapter};
+  // The DAG runtime's own pipeline_steps_v1 controller, when the runtime is not the installed dag-ml-wasm.
+  const pipelineStepsAdapter = process.env.NIRS4ALL_DAG_CONTROLLER_JS ? await import(pathToFileURL(process.env.NIRS4ALL_DAG_CONTROLLER_JS)) : undefined;
+  await methods.loadModule(); return {methods, io, dagMl, estimatorAdapter, ...(pipelineStepsAdapter && {pipelineStepsAdapter})};
 }
 const n = 24;
 const X = Array.from({length: n}, (_, i) => Array.from({length: 6}, (_, j) => Math.fround(Math.sin(i * 0.9 + j * 0.4) + i * 0.05 + j * 0.2)));
@@ -74,7 +78,7 @@ test('grouped SPXY folds pass DAG group checks; an ungrouped splitter that leaks
   await assert.rejects(runBrowserPipeline(input.toJSON(), {...deps, pipeline}), /declared leakage-safe fold IDs or a Methods splitter/);
 });
 
-test('a single train/test split is one resampled FoldSet fold, which DAG-ML 0.5 CV selection cannot rank', {skip: !qualified}, async () => {
+test('a single train/test split is one resampled FoldSet fold, which DAG-ML CV selection cannot rank', {skip: !qualified}, async () => {
   const deps = await dependencies(), splitter = {method_id: 'splitters.kennard_stone', params: {test_size: 0.25}};
   const expected = splitNative(deps.methods, 'KennardStone', {testSize: 0.25}, 1, false);
   const {foldSet} = n4mSplitterFoldSet(deps.methods, splitter, {sampleIds: ids, X, Y});
@@ -146,7 +150,49 @@ test('single holdout refuses ranking, multi-fold splits and multi-target RMSE re
   // DAG-ML owns these refusals: a K-fold partition is not one Resampled fold, and its v1 report is scalar-only.
   await assert.rejects(runBrowserHoldout(one, {...deps, pipeline: fixed, splitter: {method_id: 'splitters.spxy_fold', params: {n_splits: 3}}}),
     /holdout bank requires exactly one Resampled fold/);
-  const two = holdoutData(deps, {y: Y, names: ['a', 'b']}).toJSON();
-  await assert.rejects(runBrowserHoldout(two, {...deps, pipeline: fixed, splitter: {method_id: 'splitters.spxy', params: {test_size: 0.25}}}),
-    /population RMSE ratio report requires one sample-level scalar target/);
+  if (!perTarget) {
+    // A DAG-ML runtime without the per-target report profile refuses the explicit request before any FIT: fail closed.
+    const two = holdoutData(deps, {y: Y, names: ['a', 'b']}).toJSON();
+    deps.methods.NativeEstimator.prototype.fit = () => { throw Error('FIT before the report profile was admitted'); };
+    try {
+      await assert.rejects(runBrowserHoldout(two, {...deps, pipeline: fixed, splitter: {method_id: 'splitters.spxy', params: {test_size: 0.25}}}),
+        /refused the multi-target holdout request; it requires DAG-ML's regression_report\.population_rmse_ratios\.per_target\.v1 report profile\. No fallback/);
+    } finally { deps.methods.NativeEstimator.prototype.fit = fit; }
+  }
+});
+
+const rmse = (block, truth, column) => {
+  const errors = block.sample_ids.map((id, i) => block.values[i][column] - truth[ids.indexOf(id)][column]);
+  return Math.sqrt(errors.reduce((acc, e) => acc + e * e, 0) / errors.length);
+};
+test('two-target one-shot SPXY: one fixed learner, per-target DAG-ML reports in the forwarded target order', {skip: !qualified || !perTarget}, async () => {
+  const deps = await dependencies(), splitter = {method_id: 'splitters.spxy', params: {test_size: 0.25}};
+  const {foldSet} = n4mSplitterFoldSet(deps.methods, splitter, {sampleIds: ids, X, Y});
+  const [expected] = sides(foldSet);
+  assert.notDeepEqual(sides(n4mSplitterFoldSet(deps.methods, splitter, {sampleIds: ids, X, Y: Y.map(row => [row[0]])}).foldSet)[0], expected);
+  const model = await runBrowserHoldout(holdoutData(deps, {y: Y, names: ['protein', 'moisture']}).toJSON(), {...deps, pipeline: fixed, splitter});
+  const {bank, config} = model, [variant] = bank.variants;
+  assert.deepEqual([bank.status, bank.variants.length, config.report_profile], ['selected', 1, 'regression_report.population_rmse_ratios.per_target.v1']);
+  assert.deepEqual({train: bank.selected.training_sample_ids, test: bank.selected.validation_sample_ids}, expected);
+  assert.equal(variant.report, null);
+  assert.deepEqual(variant.target_reports.map(report => report.target_names), [['protein'], ['moisture']]);
+  variant.target_reports.forEach((report, j) => assert.equal(bits(report.metrics.rmse), bits(rmse(variant.validation_predictions, Y, j))));
+  assert.equal(bits(variant.selection_report.metrics.rmse), bits((variant.target_reports[0].metrics.rmse + variant.target_reports[1].metrics.rmse) / 2));
+  const pkg = JSON.parse(model.packageJson);
+  assert.deepEqual(pkg.training_sample_ids, expected.train);
+  const rows = expected.test.map(id => X[ids.indexOf(id)]);
+  const unseen = deps.io.Dataset.fromSources({spectra: rows}, {sampleIds: expected.test, targetNames: ['protein', 'moisture'], partitions: expected.test.map(() => 'predict')});
+  const replay = await model.predict(unseen.toJSON(), deps);
+  const [{prediction}] = replay.replay_outcome.outputs, at = (block, id) => block.values[block.sample_ids.indexOf(id)];
+  assert.deepEqual(prediction.target_names, ['protein', 'moisture']);
+  for (const id of expected.test) assert.deepEqual(at(prediction, id).map(bits), at(variant.validation_predictions, id).map(bits));
+  // Swapping the columns and their names swaps the reports; each target keeps its own result.
+  const swapped = await runBrowserHoldout(holdoutData(deps, {y: Y.map(([a, b]) => [b, a]), names: ['moisture', 'protein']}).toJSON(), {...deps, pipeline: fixed, splitter});
+  assert.deepEqual(swapped.bank.variants[0].target_reports.map(report => report.target_names[0]), ['moisture', 'protein']);
+  assert.deepEqual(swapped.bank.selected.validation_sample_ids, expected.test);
+  assert.equal(bits(swapped.bank.variants[0].target_reports[1].metrics.rmse), bits(variant.target_reports[0].metrics.rmse));
+  await assert.rejects(runBrowserHoldout(holdoutData(deps, {y: Y, names: ['protein', 'moisture']}).toJSON(), {...deps, pipeline, splitter}), /exactly one fixed candidate/);
+  // Group identity still reaches DAG-ML: an ungrouped one-shot split that separates a group is refused.
+  const grouped = deps.io.Dataset.fromSources({spectra: X}, {sampleIds: ids, y: Y, targetNames: ['protein', 'moisture'], groups});
+  await assert.rejects(runBrowserHoldout(grouped.toJSON(), {...deps, pipeline: fixed, splitter}), /leaks group/);
 });
