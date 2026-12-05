@@ -371,6 +371,12 @@ pub(crate) fn execute_dataset_package_methods_training(
     controllers
         .register(Box::new(MethodsPlsController::new(runtime.clone())))
         .map_err(|error| error.to_string())?;
+    // The portable pipeline_steps_v1 node (Methods splitter CV, `methods_split`).
+    controllers
+        .register(Box::new(
+            dag_ml_core::MethodsNativeRegressionController::pipeline_steps_v1(runtime.clone()),
+        ))
+        .map_err(|error| error.to_string())?;
     if let Some(study) = training_request
         .campaign
         .metadata

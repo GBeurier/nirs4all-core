@@ -210,30 +210,37 @@ fn recipe_step(ctx: &Context, token: &Value) -> Result<(String, Params), String>
         ));
     }
     let info = resolve_n4m_role(class_name)?;
-    let mut params = Params::new(ctx, &info.method_id).map_err(native)?;
-    match values {
-        Value::Null => {}
-        Value::Object(values) => {
-            for (name, value) in values {
-                let param = info
-                    .params
-                    .iter()
-                    .find(|param| &param.name == name)
-                    .ok_or_else(|| format!("{}: unknown parameter '{name}'", info.method_id))?;
-                let typed = param_value(param.param_type, value).ok_or_else(|| {
-                    format!("{}: invalid value for '{name}': {value}", info.method_id)
-                })?;
-                params.set(name, &typed).map_err(native)?;
-            }
-        }
+    let params = match values {
+        Value::Null => Params::new(ctx, &info.method_id).map_err(native)?,
+        Value::Object(values) => n4m_params(ctx, &info, values)?,
         other => {
             return Err(format!(
                 "{}: params must be a mapping, got {other}",
                 info.method_id
             ))
         }
-    }
+    };
     Ok((info.method_id, params))
+}
+
+/// Native parameters of `info` from a JSON map, typed by the manifest.
+pub(crate) fn n4m_params(
+    ctx: &Context,
+    info: &MethodInfo,
+    values: &serde_json::Map<String, Value>,
+) -> Result<Params, String> {
+    let mut params = Params::new(ctx, &info.method_id).map_err(native)?;
+    for (name, value) in values {
+        let param = info
+            .params
+            .iter()
+            .find(|param| &param.name == name)
+            .ok_or_else(|| format!("{}: unknown parameter '{name}'", info.method_id))?;
+        let typed = param_value(param.param_type, value)
+            .ok_or_else(|| format!("{}: invalid value for '{name}': {value}", info.method_id))?;
+        params.set(name, &typed).map_err(native)?;
+    }
+    Ok(params)
 }
 
 fn param_value(kind: ParamType, value: &Value) -> Option<ParamValue> {
@@ -657,7 +664,7 @@ impl N4mRolePipeline {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The negative envelope cases (recipe/state mismatch, empty pipeline,
     //! feature permutation, training rows without opt-in, multi-target
     //! routing) replay the Methods shared fixture
@@ -667,7 +674,7 @@ mod tests {
 
     use super::*;
 
-    pub(super) fn configured() -> bool {
+    pub(crate) fn configured() -> bool {
         match std::env::var("NIRS4ALL_METHODS_LIB") {
             Ok(path) => {
                 // Share the attested process identity of the Archive V2 tests

@@ -47,6 +47,7 @@ pub(crate) mod native_action_test_data;
 mod native_methods_replay;
 pub mod native_pipeline_contract;
 pub mod pipeline_workflow;
+pub mod methods_split;
 pub mod portable_execution;
 mod portable_session;
 mod publication;
