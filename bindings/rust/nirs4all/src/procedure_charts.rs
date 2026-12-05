@@ -23,6 +23,15 @@
 //! them to Methods. A cold reproduction refuses other rows before it runs, so
 //! an exact output reproduction is never taken for an exact input reproduction.
 //!
+//! A chart procedure may also bind Methods input roles
+//! ([`run_procedure_charts_with_roles`]): the target `y` of its own rows and
+//! the row-paired signed int64 `labels`/`groups` operands, each from a
+//! `sample_metadata` port whose rows DAG-ML requires to equal the procedure
+//! rows in order. The host joins the caller's targets and int64 values by
+//! sample ID and passes them to the same typed call; DAG-ML binds the role
+//! inputs' identities in the record, refuses an exact reproduction with other
+//! values and refuses PREDICT replay of the row-paired values.
+//!
 //! The controller signs the Methods runtime this process executes (see
 //! [`crate::methods_runtime_attestation`]):
 //! `n4m-abi-<abi>+methods-<version>+rev.<git revision>+lib-sha256.<file digest>`,
@@ -145,6 +154,90 @@ impl ProcedureChartSource {
     }
 }
 
+/// The input roles this host routes: the target and the row-paired operands.
+const ROUTED_ROLES: [&str; 3] = ["y", "labels", "groups"];
+const PAIRED_ROLES: [&str; 2] = ["labels", "groups"];
+
+fn unique_ids(ids: &[String], what: &str) -> Result<HashMap<String, usize>> {
+    let rows = ids
+        .iter()
+        .enumerate()
+        .map(|(row, id)| (id.clone(), row))
+        .collect::<HashMap<_, _>>();
+    if ids.is_empty() || rows.len() != ids.len() || ids.iter().any(String::is_empty) {
+        return input(format!(
+            "{what}.sample_ids must be unique nonempty sample IDs"
+        ));
+    }
+    Ok(rows)
+}
+
+/// Supervised targets by sample ID: row-major binary64 `y` of
+/// `sample_ids.len() x cols` values, the Methods `Y` of a procedure that binds
+/// the `y` role.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcedureChartTargets {
+    pub sample_ids: Vec<String>,
+    pub y: Vec<f64>,
+    pub cols: usize,
+}
+
+/// One host-owned row-paired source: one exact signed int64 value per sample
+/// ID, the Methods `labels` or `groups` operand of the procedure rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcedureChartPairedSource {
+    pub sample_ids: Vec<String>,
+    pub values: Vec<i64>,
+}
+
+/// The role inputs of a chart run: DAG-ML's role-input envelopes by
+/// requirement key (`<node>.<port>`, JSON object of `{envelope, sample_ids}`),
+/// the targets of the procedure rows and the row-paired sources by chart
+/// input port.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcedureChartRoleInputs<'a> {
+    pub procedure_references_json: &'a str,
+    pub targets: Option<&'a ProcedureChartTargets>,
+    pub paired: &'a BTreeMap<String, ProcedureChartPairedSource>,
+}
+
+/// Routed role sources joined by sample ID.
+#[derive(Default)]
+struct RoleSources {
+    targets: Option<(HashMap<String, usize>, ProcedureChartTargets)>,
+    paired: BTreeMap<String, (HashMap<String, usize>, Vec<i64>)>,
+}
+
+impl RoleSources {
+    fn new(roles: &ProcedureChartRoleInputs<'_>) -> Result<Self> {
+        let targets = match roles.targets {
+            Some(targets) => {
+                let rows = unique_ids(&targets.sample_ids, "targets")?;
+                if targets.cols == 0
+                    || Some(targets.y.len()) != targets.sample_ids.len().checked_mul(targets.cols)
+                {
+                    return input(
+                        "targets.y must be a row-major binary64 matrix of sample_ids.len() x cols values",
+                    );
+                }
+                Some((rows, targets.clone()))
+            }
+            None => None,
+        };
+        let mut paired = BTreeMap::new();
+        for (port, source) in roles.paired {
+            let rows = unique_ids(&source.sample_ids, &format!("paired.{port}"))?;
+            if port == INPUT_PORT || source.values.len() != source.sample_ids.len() {
+                return input(format!(
+                    "paired.{port} must be a role port with one int64 value per sample ID"
+                ));
+            }
+            paired.insert(port.clone(), (rows, source.values.clone()));
+        }
+        Ok(Self { targets, paired })
+    }
+}
+
 fn effective_input_digest<S: AsRef<str>>(sample_ids: &[S], x: &[f64], cols: usize) -> String {
     let mut hasher = Sha256::new();
     hasher.update(EFFECTIVE_INPUT_PROFILE.as_bytes());
@@ -220,6 +313,27 @@ pub fn run_n4m_procedure(
             "`{operator}` is not an admitted X-only Methods generic procedure"
         ));
     }
+    run_typed_procedure(operator, params, x, rows, cols, &MethodRoles::default())
+}
+
+/// Role operands of one typed procedure call: the targets (`rows x cols`
+/// row-major) and the exact int64 row-paired operands, each of the procedure
+/// rows in order.
+#[derive(Default)]
+struct MethodRoles {
+    y: Option<(Vec<f64>, usize)>,
+    labels: Option<Vec<i64>>,
+    groups: Option<Vec<i64>>,
+}
+
+fn run_typed_procedure(
+    operator: &str,
+    params: &BTreeMap<String, Value>,
+    x: &[f64],
+    rows: usize,
+    cols: usize,
+    operands: &MethodRoles,
+) -> Result<Vec<dag::ProcedureOutput>> {
     let method_id = dag::terminal_procedure_method_id(operator).map_err(owner)?;
     let info = roles::method_info(method_id).map_err(owner)?;
     if info.kind != MethodKind::Procedure {
@@ -232,8 +346,17 @@ pub fn run_n4m_procedure(
         .collect::<serde_json::Map<_, _>>();
     let params = crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?;
     let matrix = MatrixRef::row_major(x, rows, cols).map_err(owner)?;
-    let result = roles::run_procedure(&ctx, method_id, Some(&params), &FitInputs::new(matrix))
-        .map_err(owner)?;
+    let mut inputs = FitInputs::new(matrix);
+    if let Some((y, y_cols)) = &operands.y {
+        inputs = inputs.y(MatrixRef::row_major(y, rows, *y_cols).map_err(owner)?);
+    }
+    if let Some(labels) = &operands.labels {
+        inputs = inputs.labels(labels);
+    }
+    if let Some(groups) = &operands.groups {
+        inputs = inputs.groups(groups);
+    }
+    let result = roles::run_procedure(&ctx, method_id, Some(&params), &inputs).map_err(owner)?;
     result
         .entries()
         .map_err(owner)?
@@ -308,6 +431,12 @@ struct ChartController {
     source: ProcedureChartSource,
     calls: Arc<Mutex<Vec<ProcedureChartCall>>>,
     next_handle: Mutex<u64>,
+    /// Role admission (operator -> role -> usage) and the chart input ports,
+    /// set only for a recipe that binds roles; an X-only chart keeps its
+    /// manifest unchanged.
+    admitted_roles: BTreeMap<String, BTreeMap<String, dag::ProcedureRoleUsage>>,
+    input_ports: Option<Vec<dag::PortSpec>>,
+    roles: RoleSources,
 }
 
 impl ChartController {
@@ -343,7 +472,29 @@ impl ChartController {
             source: source.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
             next_handle: Mutex::new(1),
+            admitted_roles: BTreeMap::new(),
+            input_ports: None,
+            roles: RoleSources::default(),
         })
+    }
+
+    /// Route the target and row-paired roles: the chart input ports come from
+    /// the compiled recipe; the admitted roles are DAG-ML's role derivation of
+    /// the executing Methods manifest, limited to the roles this host routes.
+    fn with_roles(mut self, input_ports: Vec<dag::PortSpec>, roles: RoleSources) -> Result<Self> {
+        let manifest = roles::manifest_json().map_err(owner)?;
+        self.admitted_roles = dag::n4m_terminal_procedure_role_refs(&manifest)
+            .map_err(owner)?
+            .into_iter()
+            .filter(|(_, usage)| {
+                usage
+                    .keys()
+                    .all(|role| ROUTED_ROLES.contains(&role.as_str()))
+            })
+            .collect();
+        self.input_ports = Some(input_ports);
+        self.roles = roles;
+        Ok(self)
     }
 
     /// The signed chart manifest: the X-only procedures DAG-ML admits from the
@@ -365,6 +516,11 @@ impl ChartController {
             "terminal_procedures": self.admitted,
         }))
         .map_err(owner)?;
+        let mut manifest = manifest;
+        if let Some(ports) = &self.input_ports {
+            manifest.input_ports = ports.clone();
+            manifest.terminal_procedure_roles = self.admitted_roles.clone();
+        }
         manifest.validate().map_err(owner)?;
         Ok(manifest)
     }
@@ -401,9 +557,21 @@ impl ChartController {
         if !raw_only {
             return Err(host("A procedure chart reads its raw input only"));
         }
-        let [view] = task.data_views.values().collect::<Vec<_>>()[..] else {
-            return Err(host("One raw input view required"));
-        };
+        // One view for `x` and one per requested role port, nothing else.
+        let mut views = BTreeSet::from([format!("data:{INPUT_PORT}")]);
+        for request in &task.terminal_procedures {
+            for port in request.role_inputs.values() {
+                if port != INPUT_PORT {
+                    views.insert(format!("data:{port}"));
+                }
+            }
+        }
+        if task.data_views.keys().cloned().collect::<BTreeSet<_>>() != views {
+            return Err(host(
+                "One raw input view and one view per requested role port required",
+            ));
+        }
+        let view = &task.data_views[&format!("data:{INPUT_PORT}")];
         if view.source_ids.as_deref() != Some(std::slice::from_ref(&self.source_id))
             || view
                 .columns
@@ -417,14 +585,95 @@ impl ChartController {
             return Err(host("Raw input view needs unique nonempty sample IDs"));
         }
         for request in &task.terminal_procedures {
-            if request.input_port != INPUT_PORT
-                || !request.role_inputs.is_empty()
-                || !self.admitted.contains(&request.operator)
-            {
+            if request.input_port != INPUT_PORT {
                 return Err(host("Undeclared procedure, port or input"));
+            }
+            if request.role_inputs.is_empty() {
+                if !self.admitted.contains(&request.operator) {
+                    return Err(host("Undeclared procedure, port or input"));
+                }
+                continue;
+            }
+            let Some(admitted) = self.admitted_roles.get(&request.operator) else {
+                return Err(host("Procedure not admitted with input roles"));
+            };
+            if let Some(role) = request
+                .role_inputs
+                .keys()
+                .find(|role| !admitted.contains_key(*role))
+            {
+                return Err(host(format!("Procedure role {role} is not admitted")));
             }
         }
         Ok(ids)
+    }
+
+    /// The role operands of one request, joined by sample ID in the order of
+    /// the procedure rows, and the rows each role used.
+    fn role_operands(
+        &self,
+        task: &dag::NodeTask,
+        request: &dag::TerminalProcedureRequest,
+        ids: &[dag::SampleId],
+    ) -> dag::Result<(MethodRoles, BTreeMap<String, Vec<dag::SampleId>>)> {
+        let mut operands = MethodRoles::default();
+        let mut used = BTreeMap::new();
+        for (role, port) in &request.role_inputs {
+            if role == "y" {
+                // The targets of exactly the procedure rows, in their order.
+                let Some((rows, targets)) =
+                    self.roles.targets.as_ref().filter(|_| port == INPUT_PORT)
+                else {
+                    return Err(host("The target role reads the targets of input x"));
+                };
+                let mut y = Vec::with_capacity(ids.len() * targets.cols);
+                for id in ids {
+                    let row = *rows
+                        .get(id.as_str())
+                        .ok_or_else(|| host("No target for a procedure row"))?;
+                    y.extend_from_slice(&targets.y[row * targets.cols..(row + 1) * targets.cols]);
+                }
+                operands.y = Some((y, targets.cols));
+            } else if PAIRED_ROLES.contains(&role.as_str()) {
+                // One exact int64 value per procedure row, joined by sample ID.
+                let Some((rows, values)) =
+                    self.roles.paired.get(port).filter(|_| port != INPUT_PORT)
+                else {
+                    return Err(host("The row-paired role port has no host int64 source"));
+                };
+                let view = &task.data_views[&format!("data:{port}")];
+                if view.source_ids.as_deref() != Some(std::slice::from_ref(port))
+                    || view
+                        .columns
+                        .as_ref()
+                        .is_some_and(|columns| !columns.is_empty())
+                {
+                    return Err(host("Row-paired role view mismatch"));
+                }
+                if view.sample_ids.as_deref() != Some(ids) {
+                    return Err(host("Row-paired role rows differ from the procedure rows"));
+                }
+                let paired = ids
+                    .iter()
+                    .map(|id| {
+                        rows.get(id.as_str())
+                            .map(|row| values[*row])
+                            .ok_or_else(|| host("No row-paired value for a procedure row"))
+                    })
+                    .collect::<dag::Result<Vec<_>>>()?;
+                if role == "labels" {
+                    operands.labels = Some(paired);
+                } else {
+                    operands.groups = Some(paired);
+                }
+            } else {
+                return Err(host(format!(
+                    "Procedure role {role} is not routed by this host"
+                )));
+            }
+            used.insert(role.clone(), ids.to_vec());
+        }
+        Ok((operands, used))
     }
 
     fn lineage_id(parts: &[&str]) -> dag::Result<dag::LineageId> {
@@ -457,20 +706,32 @@ impl dag::RuntimeController for ChartController {
             .terminal_procedures
             .iter()
             .map(|request| {
-                let outputs = run_n4m_procedure(
-                    &self.admitted,
-                    &request.operator,
-                    &request.params,
-                    &x,
-                    ids.len(),
-                    width,
-                )
+                let (operands, role_sample_ids) = self.role_operands(task, request, &ids)?;
+                let outputs = if request.role_inputs.is_empty() {
+                    run_n4m_procedure(
+                        &self.admitted,
+                        &request.operator,
+                        &request.params,
+                        &x,
+                        ids.len(),
+                        width,
+                    )
+                } else {
+                    run_typed_procedure(
+                        &request.operator,
+                        &request.params,
+                        &x,
+                        ids.len(),
+                        width,
+                        &operands,
+                    )
+                }
                 .map_err(|error| host(error.to_string()))?;
                 Ok(dag::TerminalProcedureResult {
                     port_name: request.port_name.clone(),
                     sample_ids: ids.clone(),
                     outputs,
-                    role_sample_ids: BTreeMap::new(),
+                    role_sample_ids,
                 })
             })
             .collect::<dag::Result<Vec<_>>>()?;
@@ -563,8 +824,9 @@ impl dag::RuntimeController for ChartController {
     }
 }
 
-/// Every step is a chart naming one controller; every data binding reads the
-/// one raw source. Returns `(source_id, controller_id)`.
+/// Every step is a chart naming one controller; every data binding of the
+/// procedure input `x` reads the one raw source (a binding of another input
+/// port is a role port). Returns `(source_id, controller_id)`.
 fn chart_recipe(dsl_json: &str) -> Result<(String, String)> {
     let dsl: Value = serde_json::from_str(dsl_json)
         .map_err(|error| ProcedureChartError::Input(format!("dsl is not JSON: {error}")))?;
@@ -585,6 +847,12 @@ fn chart_recipe(dsl_json: &str) -> Result<(String, String)> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .filter(|binding| {
+            binding
+                .get("input_name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| name == INPUT_PORT)
+        })
         .filter_map(|binding| binding.get("source_ids").and_then(Value::as_array))
         .flatten()
         .filter_map(Value::as_str)
@@ -667,6 +935,28 @@ pub fn run_procedure_charts(
     recipe: ProcedureChartRecipe<'_>,
     source: &ProcedureChartSource,
 ) -> Result<ProcedureChartRun> {
+    run_charts(recipe, source, None)
+}
+
+/// Run a procedure-only chart recipe whose procedures bind the target `y`
+/// and the row-paired `labels`/`groups` roles. `roles.procedure_references_json`
+/// supplies each row-paired port's DAG-ML role input by requirement key: its
+/// attested envelope (the identity of the exact int64 values) and its rows,
+/// which must be exactly the training rows in order. The host passes the
+/// values joined by sample ID; DAG-ML refuses misaligned rows before dispatch.
+pub fn run_procedure_charts_with_roles(
+    recipe: ProcedureChartRecipe<'_>,
+    source: &ProcedureChartSource,
+    roles: ProcedureChartRoleInputs<'_>,
+) -> Result<ProcedureChartRun> {
+    run_charts(recipe, source, Some(roles))
+}
+
+fn run_charts(
+    recipe: ProcedureChartRecipe<'_>,
+    source: &ProcedureChartSource,
+    roles: Option<ProcedureChartRoleInputs<'_>>,
+) -> Result<ProcedureChartRun> {
     let (source_id, controller_id) = chart_recipe(recipe.dsl_json)?;
     let ids = recipe.training_sample_ids;
     if ids.is_empty() {
@@ -676,7 +966,25 @@ pub fn run_procedure_charts(
         return input("recipe.package_id is required.");
     }
     let effective_input = source.effective_input_fingerprint(ids)?;
-    let controller = ChartController::new(&controller_id, &source_id, source, None)?;
+    let spec = dag::parse_pipeline_dsl_json(recipe.dsl_json.as_bytes()).map_err(owner)?;
+    let mut controller = ChartController::new(&controller_id, &source_id, source, None)?;
+    let mut references = BTreeMap::new();
+    if let Some(roles) = &roles {
+        let graph = dag::compile_pipeline_dsl(&spec).map_err(owner)?;
+        let [node] = &graph.nodes[..] else {
+            return input("A procedure-chart recipe with role inputs holds one chart step.");
+        };
+        controller = controller.with_roles(node.ports.inputs.clone(), RoleSources::new(roles)?)?;
+        references = dag::deserialize_external_contract::<
+            BTreeMap<String, dag::ProcedureReferenceInput>,
+            _,
+        >(
+            roles.procedure_references_json,
+            "procedure chart role inputs",
+            dag::DagMlError::CampaignValidation,
+        )
+        .map_err(owner)?;
+    }
     let manifests = vec![controller.manifest()?];
     let manifests_json = serde_json::to_string(&manifests).map_err(owner)?;
     let training_envelope = envelope(
@@ -688,7 +996,6 @@ pub fn run_procedure_charts(
         .map(|id| dag::SampleId::new(id.as_str()))
         .collect::<dag::Result<Vec<_>>>()
         .map_err(owner)?;
-    let spec = dag::parse_pipeline_dsl_json(recipe.dsl_json.as_bytes()).map_err(owner)?;
     let plan = dag::build_explicit_phase_plan(
         &spec,
         &training_envelope,
@@ -697,29 +1004,42 @@ pub fn run_procedure_charts(
         Some(&sample_ids),
     )
     .map_err(owner)?;
-    let provider = dag::ExplicitPhaseDataProvider::new(
-        data_provider_id()?,
-        training_envelope.clone(),
-        Some(sample_ids.clone()),
-    )
+    let provider = if roles.is_some() {
+        dag::ExplicitPhaseDataProvider::with_procedure_role_inputs(
+            data_provider_id()?,
+            training_envelope.clone(),
+            Some(sample_ids.clone()),
+            references.clone(),
+            &dag::procedure_paired_keys(&plan).map_err(owner)?,
+        )
+    } else {
+        dag::ExplicitPhaseDataProvider::new(
+            data_provider_id()?,
+            training_envelope.clone(),
+            Some(sample_ids.clone()),
+        )
+    }
     .map_err(owner)?;
     let runtime = controller.runtime.clone();
     let calls = controller.call_log();
     let root_seed = plan.campaign.root_seed.unwrap_or(0);
     let controllers = runtime_registry(controller)?;
     let run_id = dag::RunId::new(format!("run:{}:REFIT:in-process", spec.id)).map_err(owner)?;
-    let execution = dag::execute_initial_full_refit(dag::InitialFullRefitExecutionInput {
-        package_id: recipe.package_id.to_owned(),
-        run_id,
-        plan: &plan,
-        training_envelope: &training_envelope,
-        training_sample_ids: &sample_ids,
-        controllers: &controllers,
-        data_provider: &provider,
-        root_seed: Some(root_seed),
-        resource_limits: None,
-        scheduler: dag::InitialRefitScheduler::Sequential,
-    })
+    let execution = dag::execute_initial_full_refit_with_procedure_references(
+        dag::InitialFullRefitExecutionInput {
+            package_id: recipe.package_id.to_owned(),
+            run_id,
+            plan: &plan,
+            training_envelope: &training_envelope,
+            training_sample_ids: &sample_ids,
+            controllers: &controllers,
+            data_provider: &provider,
+            root_seed: Some(root_seed),
+            resource_limits: None,
+            scheduler: dag::InitialRefitScheduler::Sequential,
+        },
+        &references,
+    )
     .map_err(owner)?;
     let record = execution.procedure_record.ok_or_else(|| {
         ProcedureChartError::Owner(
@@ -977,6 +1297,16 @@ pub fn seal_procedure_chart_results(
     }
     let record = dag::validate_initial_refit_procedure_record_json(&run.record_json, None, None)
         .map_err(owner)?;
+    if !record.procedure_references.is_empty()
+        || record
+            .procedure_results
+            .iter()
+            .any(|result| !result.role_inputs.is_empty())
+    {
+        return input(
+            "A chart with procedure role inputs has no results-only archive yet: DAG-ML declares no results-only content type for its role inputs (role envelopes, targets, row-paired values).",
+        );
+    }
     if inputs.is_empty()
         || inputs.iter().any(|input| {
             !is_input_id(&input.id)

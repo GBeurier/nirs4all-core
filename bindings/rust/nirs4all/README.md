@@ -195,7 +195,22 @@ typed procedure call. `run_procedure_charts`, `replay_procedure_charts`,
 `reproduce_procedure_chart_results` mirror the Core JS/WASM functions. A
 `methods-dynamic` process first attests its library with
 `preflight_methods_archive_v2_library`; a `methods-linked` process uses the
-mapped image. Named `y`/`target_domain` roles are not routed by this host.
+mapped image.
+
+`run_procedure_charts_with_roles` also routes the Methods input roles `y` (the
+targets of the procedure rows, `ProcedureChartTargets`) and the row-paired
+signed int64 `labels`/`groups` (`ProcedureChartPairedSource` per role port):
+the caller supplies each role port's DAG-ML role input by requirement key
+(`procedure_references_json`: its attested envelope, the identity of the exact
+values, and its rows, which must be the training rows in order). The host
+joins targets and values by sample ID and passes the int64 operands to
+Methods unchanged; DAG-ML records their identities, refuses an exact
+reproduction with other values even when the outputs are bit-identical, and
+refuses PREDICT replay of row-paired values. The reference role
+`target_domain` is not routed by this host, and a chart with role inputs has
+no results-only archive yet: DAG-ML declares no results-only content type for
+role inputs, so `seal_procedure_chart_results` refuses it. The
+`nirs4all-procedure-chart-roles` example is its qualification driver.
 
 A results-only archive binds the run's effective input
 (`EFFECTIVE_INPUT_PROFILE`, `n4a.procedure-chart.effective-input.v1`): the

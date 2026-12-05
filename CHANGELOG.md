@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Route Methods input roles in the Rust procedure-chart host:
+  `run_procedure_charts_with_roles` binds the target `y` and the row-paired
+  signed int64 `labels`/`groups` of chart procedures (`ProcedureChartTargets`,
+  `ProcedureChartPairedSource`, `ProcedureChartRoleInputs`). Role ports come
+  from the compiled recipe and admission from DAG-ML's role derivation of the
+  executing Methods manifest (target and row-paired roles only); the DAG-ML
+  role inputs are supplied by requirement key and must hold exactly the
+  training rows in order. The host joins values by sample ID, refuses a row
+  without a value or a role view that differs from the procedure rows, and
+  passes the exact int64 operands to `n4m::roles::run_procedure`. X-only charts
+  keep their manifest and API. Sealing a chart with role inputs is refused
+  until DAG-ML declares results-only content types for role inputs. New
+  qualification example `nirs4all-procedure-chart-roles`; the archived
+  `adjusted_rand_index-crossing` scope (int64 extremes) is a test fixture.
 - Add the Rust procedure-chart host (`nirs4all::procedure_charts`), the native
   sibling of the JS/WASM `runProcedureCharts` family, in both `methods-dynamic`
   and `methods-linked` builds. A recipe of DAG-ML `chart` steps declaring
