@@ -16,23 +16,32 @@
 //!   method converts units and else in the unit of its fit axis; it must
 //!   also publish the `fit_axis` that the held-out axis is verified against.
 //!
-//! A step that declares the `axis` fit input is checked against the
-//! coordinates its fitted state keeps: the fit-result entries `fit_axis`
-//! and `fit_axis_columns` must equal the held-out axis at those columns, and
-//! `fit_axis_unit`, when published, the held-out unit. A state that does not
-//! publish `fit_axis` (a Methods library older than this contract) is
-//! refused, in memory and after restore alike. Core reads one step's state,
-//! only for the steps that need it.
+//! A step that declares the `axis` fit input (it consumed the calibration
+//! axis) is checked against the coordinates its fitted state keeps: the
+//! fit-result entries `fit_axis` and `fit_axis_columns` must equal the
+//! held-out axis at those columns. A state that does not publish `fit_axis`
+//! (a Methods library older than this contract) is refused, in memory and
+//! after restore alike. Core reads one step's state, only for the steps that
+//! need it.
 //!
-//! Units: Methods records an axis unit only where the method defines one
-//! (`fit_axis_unit` and `axis_unit` of the unit conversion). Other steps are
-//! unit-agnostic: their output axis is in the input unit, and that input
-//! unit is the caller's declaration. [`N4mRolePipeline::fit_spectra`] keeps
-//! the fit axis and unit in memory and requires them again; an envelope
-//! does not persist them, so after a restore the held-out axis is checked
-//! only by the `fit_axis` of steps that take the axis fit input, and the
-//! unit only by a published `fit_axis_unit`. A recipe of column-aligned
-//! steps only keeps the caller's axis and unit unchecked after a restore.
+//! Source-column proof: `fit_axis_columns` names the input columns whose
+//! coordinates the state keeps, which can be fewer than the input width.
+//! Under a resampler crop they are the kept source columns only; the state
+//! proves those coordinates and none of the discarded columns, which the
+//! step does not read. In memory, [`N4mRolePipeline::fit_spectra`] also
+//! requires the whole held-out axis to equal the fit axis.
+//!
+//! Units: the unit of the axis that such a step consumed must be recorded.
+//! A published `fit_axis_unit` must equal the held-out unit. Without one,
+//! the unit is known only in memory, where `fit_spectra` recorded the fit
+//! unit and requires it again; after a restore (an envelope persists neither
+//! the axis nor the unit) or after an untyped fit, such a step is refused
+//! rather than relabelled with the caller's unit. Methods currently records
+//! `fit_axis_unit` for the unit conversion (with `axis_unit`), not for the
+//! unit-agnostic resampler or splice correction. A column-aligned step that
+//! does not take the axis fit input keeps its input axis and unit as the
+//! caller declares them, with no fit-unit check after a restore; untyped
+//! transforms are unchanged.
 //!
 //! Any other step is refused by name: its output columns have no axis that
 //! Methods states (for example a discretizer, whose outputs are bin codes).
@@ -111,10 +120,12 @@ pub struct SpectralAxisStep {
     pub step: usize,
     pub method_id: String,
     pub basis: SpectralAxisBasis,
-    /// The fitted state's `fit_axis` and `fit_axis_columns` (and
-    /// `fit_axis_unit`, when published) matched the held-out axis. False
-    /// for a column-aligned step that does not take the axis fit input: it
-    /// keeps the input axis, whatever its provenance.
+    /// The step took the axis fit input; its fitted state's `fit_axis`
+    /// matched the held-out axis at `fit_axis_columns` (possibly a subset
+    /// of the input columns, such as a crop) and the unit was verified,
+    /// against `fit_axis_unit` or, in memory only, the `fit_spectra` unit.
+    /// False for a column-aligned step that does not take the axis fit
+    /// input: it keeps the input axis, whatever its provenance.
     pub fit_axis_verified: bool,
 }
 
@@ -257,8 +268,9 @@ impl N4mRolePipeline {
     /// Refuses spectra on another axis or unit than the fit (as recorded in
     /// memory by [`Self::fit_spectra`] or as published by the fitted
     /// states), and any step without a Methods axis fact. After a restore,
-    /// the input unit is checked only where Methods publishes
-    /// `fit_axis_unit`; elsewhere it is the caller's.
+    /// a step that consumed the calibration axis needs a published
+    /// `fit_axis_unit`; column-aligned steps without the axis fit input
+    /// keep the caller's unit.
     pub fn transform_spectra(
         &self,
         spectra: &Spectra,
@@ -313,11 +325,22 @@ impl N4mRolePipeline {
                                  the fitted state keeps"
                             ));
                         }
-                        if let Some(fit_unit) = &owner.fit_axis_unit {
-                            if *fit_unit != unit {
+                        match &owner.fit_axis_unit {
+                            Some(fit_unit) if *fit_unit != unit => {
                                 return Err(format!(
                                     "{label}: the fitted state requires axis unit {fit_unit}, \
                                      the held-out axis is in {unit}"
+                                ));
+                            }
+                            Some(_) => {}
+                            // fit_spectra recorded the fit unit in memory and
+                            // the held-out unit was checked against it above.
+                            None if self.fit_axis.is_some() => {}
+                            None => {
+                                return Err(format!(
+                                    "{label}: takes the axis fit input but its fitted state \
+                                     records no {FIT_AXIS_UNIT}, so the unit of the held-out \
+                                     axis cannot be verified after a restore"
                                 ));
                             }
                         }
@@ -517,6 +540,36 @@ mod tests {
         );
         assert_eq!(out.axis_steps[0].basis, SpectralAxisBasis::ColumnAligned);
         assert!(!out.axis_steps[0].fit_axis_verified);
+        // No calibration axis consumed: a restore keeps the caller's axis.
+        assert_eq!(
+            restored(&fitted).transform_spectra(&input, None).unwrap(),
+            out
+        );
+    }
+
+    /// After a restore, a step that consumed the calibration axis without a
+    /// recorded fit-axis unit is refused in the correct unit and in another.
+    fn assert_restored_unit_unrecorded(cold: &N4mRolePipeline, method: &str) {
+        for unit in ["nm", "cm-1"] {
+            let error = cold
+                .transform_spectra(&held_out(&NM, unit), None)
+                .unwrap_err();
+            assert!(
+                error.contains(&format!("step 0 ({method})"))
+                    && error.contains("records no fit_axis_unit"),
+                "{error}"
+            );
+        }
+    }
+
+    /// The untyped transform of a restored pipeline is unchanged.
+    fn assert_untyped_replay(cold: &N4mRolePipeline, input: &Spectra, values: &[f64]) {
+        let x = matrix(&input.values, input.rows(), input.cols()).unwrap();
+        let ctx = Context::new().unwrap();
+        assert_eq!(
+            cold.pipeline().transform(&ctx, x, None).unwrap().data,
+            values
+        );
     }
 
     #[test]
@@ -542,10 +595,25 @@ mod tests {
         );
         assert_eq!(out.axis_steps[0].basis, SpectralAxisBasis::OwnerFitResult);
         assert!(out.axis_steps[0].fit_axis_verified);
-        assert_eq!(
-            restored(&fitted).transform_spectra(&input, None).unwrap(),
-            out
-        );
+        let cold = restored(&fitted);
+        assert_restored_unit_unrecorded(&cold, "preprocessing.resampling.resampler");
+        assert_untyped_replay(&cold, &input, &out.spectra.values);
+        // Crop: the state keeps the source columns 1 and 2 only; in memory
+        // fit_spectra still requires the whole held-out axis.
+        let cropped = recipe(json!({"class": "n4m:preprocessing.resampling.resampler",
+                                    "params": {"target_wavelengths": [1300.0, 1900.0],
+                                               "use_crop": true, "crop_min": 1100.0,
+                                               "crop_max": 2100.0}}));
+        let fitted =
+            N4mRolePipeline::fit_spectra(&cropped, &calibration("nm"), &ordinal(3), None).unwrap();
+        let out = fitted.transform_spectra(&input, None).unwrap();
+        assert_eq!(out.spectra.axis, vec![1300.0, 1900.0]);
+        assert!(out.axis_steps[0].fit_axis_verified);
+        let error = fitted
+            .transform_spectra(&held_out(&[990.0, 1250.0, 2000.0], "nm"), None)
+            .unwrap_err();
+        assert!(error.contains("fitted axis"), "{error}");
+        assert_restored_unit_unrecorded(&restored(&fitted), "preprocessing.resampling.resampler");
     }
 
     #[test]
@@ -573,7 +641,8 @@ mod tests {
             }
         );
         let cold = restored(&fitted);
-        assert_eq!(cold.transform_spectra(&input, None).unwrap(), out);
+        assert_restored_unit_unrecorded(&cold, "preprocessing.signal_conversion.splice_correction");
+        assert_untyped_replay(&cold, &input, &out.spectra.values);
         let shifted = [1000.0, 1250.0, 2100.0];
         let error = cold
             .transform_spectra(&held_out(&shifted, "nm"), None)
