@@ -373,6 +373,56 @@ the content types they carry (`nirs4all.native-pipeline.v1`;
 its calibrated import/export move the native archive V2 bytes). It is a metadata contract, not numerical certification. See
 `docs/EXECUTION_PROFILES.md`.
 
+## Model-free procedures on raw input (DAG-ML procedure charts)
+
+A recipe whose steps are all DAG-ML `chart` steps runs Methods diagnostics on
+its raw named input and fits nothing (DAG-ML contract
+`docs/contracts/initial-full-refit-v1.md`, "Model-free procedures on raw
+input"). Core only wires the owners together. DAG-ML plans the exact DSL text
+(`build_explicit_phase_plan_json`), runs the initial full refit and builds and
+validates the fit-free package and the results-only record. The DAG-ML WASM
+chart host (`dag-ml-wasm/n4m-procedure-chart`) runs each admitted procedure in
+Methods on the caller's rows, joined by sample ID.
+
+```js
+import { runProcedureCharts, sealProcedureChartResults, reproduceProcedureChartResults } from 'nirs4all';
+
+const run = await runProcedureCharts(
+  { dsl: dslText, trainingEnvelope: envelopeText, trainingSampleIds, packageId: 'package:qc' },
+  { sampleIds, X /* row-major Float64Array */, cols });
+run.recordJson;   // exact DAG-ML record text: store and validate these bytes
+const { archiveBytes } = await sealProcedureChartResults(run, { inputs: [{ id: 'x', identity }] });
+await reproduceProcedureChartResults(archiveBytes, { sampleIds, X, cols }); // cold re-fit, validated by DAG-ML
+```
+
+- **Recipe texts.** Pass the DSL and envelope as their exact JSON text. A recipe
+  authored as a JavaScript object has `0.0` re-serialized as `0`. That is
+  another recipe identity: the outputs are the same, but `result_fingerprint`
+  differs from the Python record.
+- **Runtime identity.** The controller version names the loaded `n4m.wasm`
+  bytes. In Node, Core hashes the `n4m.wasm` it resolves. A caller that passes
+  its own `methods` module must also pass `methodsWasmSha256`.
+- **Results-only `.n4a`.** `sealProcedureChartResults` stores the record, DSL,
+  signed controller manifests, training envelope and training IDs, plus a
+  reference to each raw input by its `sha256.raw.v1` owner identity. It stores
+  no package, state or input value. The `dagml.*` content-type ids are
+  provisional, because DAG-ML registers none for these members yet.
+- **Cold reproduction.** `reproduceProcedureChartResults` re-runs the archived
+  recipe on the stored input. It refuses a process that signs another Methods
+  runtime, and DAG-ML refuses any result that differs.
+- **PREDICT replay.** `replayProcedureCharts` replays the fit-free package on a
+  new cohort. This is a self-referenced recomputation on the cohort rows, not a
+  scoring of the cohort against the REFIT input.
+
+`tests/procedure-charts.test.js` runs the six raw-input diagnostics frozen
+from the Python DAG-ML host
+(`tests/parity/expected/procedure_charts_python_dag_records.json`) and
+requires each `result_fingerprint` to be equal. It skips without the owners
+unless `NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1`. The parity claim covers these
+six cases on Methods WASM e1168a37 under Node. It does not cover browsers,
+other Methods builds or auxiliary roles (`y`, groups, axis, `X_target`), which
+v1 does not send.
+
 ## JavaScript model controllers
 
 `createJsEstimatorController()` adapts a synchronous JavaScript estimator with

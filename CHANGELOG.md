@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Add model-free Methods procedures on raw input for JavaScript/WASM:
+  `runProcedureCharts`, `replayProcedureCharts`, `validateProcedureChartRecord`,
+  `sealProcedureChartResults`, `openProcedureChartResults`,
+  `reproduceProcedureChartResults` and `PROCEDURE_CHART_CONTENT_TYPES`.
+- These functions compose DAG-ML's procedure-only charts: the exact-text plan
+  (`build_explicit_phase_plan_json`), the initial full refit and its
+  results-only record. They also use the DAG-ML WASM chart host
+  (`dag-ml-wasm/n4m-procedure-chart`) and Methods WASM. They keep the owners'
+  exact record and package texts and seal a results-only `.n4a` with a recipe
+  and input references.
+- `tests/procedure-charts.test.js` reproduces the `result_fingerprint` of six
+  Python DAG-ML raw-input diagnostic records exactly.
+- These functions need a DAG-ML WASM build with `build_explicit_phase_plan_json`,
+  `procedure_record_json` and `n4m-procedure-chart` (DAG-ML 0.8.0, unreleased).
+  The `dag-ml-wasm` peer range (`^0.5.0`) and the `@nirs4all/methods` peer range
+  (`~1.5.0`, while the parity was run on 1.6.0) are unchanged; aligning them
+  belongs to the release. This change is additive.
+
 - Add typed spectra to the JavaScript role recipes: `N4mRolePipeline.fitSpectra`
   and `transformSpectra` take `{sampleIds, X, axis, axisUnit}`. They return the
   input sample IDs in order, with the output axis and unit stated by Methods. That
