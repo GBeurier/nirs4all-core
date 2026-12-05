@@ -28,8 +28,77 @@ preceding steps are catalog-native transformers/selectors. Parameters are checke
 against the live Methods manifest before any FIT. Browser integer parameters must be exactly representable safe JavaScript integers; CPU recipes with larger int64 parameters are refused by this profile. Training-row retention and
 additional fit inputs (weights, blocks, domain, groups as model inputs) are refused.
 
-Groups require explicit fold IDs. Native leakage validation checks their split;
-repetition and independent-unit overrides require a different qualified profile.
+Groups require explicit fold IDs or a Methods splitter. Native leakage validation
+checks their split; repetition and independent-unit overrides require a different
+qualified profile.
+
+## Methods splitter folds
+
+`options.splitter = {method_id, params}` names a catalog method that the live
+Methods manifest declares with the `splitter` role, for example
+`{method_id: 'splitters.spxy_g_fold', params: {n_splits: 3}}`. It replaces the
+default K-fold and is refused together with declared fold IDs or `folds`.
+
+```javascript
+const model = await runBrowserPipeline(groupedTwoTargetDataset, {
+  pipeline, splitter: { method_id: 'splitters.spxy_g_fold', params: { n_splits: 3 } },
+});
+model.outcome.effective_plan.fold_set; // the signed DAG-ML FoldSet
+model.splitter;                         // {method_id, params, methods_abi}
+```
+
+- Methods runs the split through its generic procedure binding (`methodClass`)
+  and returns every fold in native order. Core adds no split arithmetic and no
+  per-method table: parameter names and the `y`/`groups` inputs come from the
+  manifest. Inputs the manifest does not declare are not passed.
+- `y` is the complete IO target matrix, so several target columns reach the
+  multi-target SPXY kinds unchanged; Methods refuses them for single-target kinds.
+- Group labels reach Methods as first-seen integer codes. The FoldSet keeps the
+  original labels (or origin IDs) in `sample_groups`, so DAG-ML refuses any fold
+  that puts one group on both sides, including folds from an ungrouped splitter.
+- Each Methods fold becomes one FoldSet fold (`n4m.fold.<i>`). Train and
+  validation sample IDs keep the native order. When a sample is not validated
+  exactly once, such as a single train/test split, the FoldSet uses DAG-ML's
+  `resampled` partition mode. DAG-ML 0.5 CV selection refuses to rank candidates
+  on a single fold (`need >=2 folds or an explicit score target`); one-shot
+  splitters use the explicit holdout below, never an automatic fallback.
+- The declaration is signed into the campaign metadata (`native_splitter`) and
+  `retrain` reuses it. The exported `nirs4all.native-pipeline.v1` envelope and
+  the DAG-ML recipe are unchanged: the splitter is a run option, not a recipe
+  step, because the DAG-ML `NativePipelineRecipe` admits only
+  transformer/selector steps and a final regressor/classifier.
+
+## One-shot Methods splits: explicit holdout of one fixed learner
+
+`runBrowserHoldout(dataset, {pipeline, splitter})` evaluates ONE fixed candidate
+on a one-fold Methods split (Kennard-Stone, SPXY, KMeans, ...). It is a parity
+check of a fixed learner, not a model search: the retained test rows never rank
+alternatives.
+
+```javascript
+const result = await runBrowserHoldout(dataset, {
+  pipeline: { steps, candidates: [{ alpha: 1 }] },          // exactly one candidate
+  splitter: { method_id: 'splitters.kennard_stone', params: { test_size: 0.25 } },
+});
+result.bank;          // DAG-ML single_resampled_holdout_bank.v1 evidence (test predictions, targets, RMSE)
+result.packageJson;   // DAG-ML InitialFullRefitPackage, fitted on the train rows only
+await result.predict(targetFreeRows); // PREDICT replay, no FIT
+```
+
+- The Methods fold is signed as the plan's precomputed `resampled` FoldSet. DAG-ML
+  `execute_single_holdout_bank` (WASM `execute_single_holdout_bank_json`,
+  `pipeline_steps_v1` controller 1.1.0) fits on the train rows and reports native
+  RMSE on the actual test fold. Its Cartesian chain/model-parameter axes hold one
+  value each, so there is nothing to rank.
+- Core checks that the bank's train/validation cohorts equal the Methods fold in
+  order, then runs DAG-ML's no-splitter `execute_initial_full_refit` on a
+  train-only envelope. Held-out rows never reach that REFIT.
+- Core refuses several candidates, `folds`, a missing splitter and a non-regressor
+  final step before any FIT. DAG-ML refuses a multi-fold splitter (`holdout bank
+  requires exactly one Resampled fold`) and, in 0.5, several target columns: its only
+  report profile, `regression_report.population_rmse_ratios.v1`, requires one
+  scalar target. Neither refusal falls back to another route.
+
 The browser qualification covers StandardScale → Ridge with multiple targets and
 grouped folds, and binary PLS-LDA label prediction. It does not establish parity
 for every method in the catalog or every classifier probability surface.

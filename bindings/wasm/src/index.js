@@ -1,4 +1,5 @@
-export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
+export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline, runBrowserHoldout, predictBrowserHoldout, BrowserHoldoutResult } from './browser-native-pipeline.js';
+export { n4mSplitterFoldSet, n4mSplitterSpec } from './n4m-fold-set.js';
 import { parse as parseYaml } from 'yaml';
 import { NATIVE_X_AUGMENTATION_CLASS, parseTrainAugmentation } from './native-augmentation.js';
 import { n4mRoleMethodId, resolvesN4mRole } from './n4m-roles.js';

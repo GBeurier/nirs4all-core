@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add Methods splitter folds to the browser pipeline: `runBrowserPipeline(dataset,
+  {pipeline, splitter: {method_id, params}})` and the lower-level
+  `n4mSplitterFoldSet`. Methods computes every fold through its generic procedure
+  binding, resolved from its manifest; Core maps the row indices to sample IDs in
+  native order and hands DAG-ML a precomputed FoldSet. Multi-column targets reach
+  the multi-target SPXY kinds; group labels stay in the FoldSet for DAG-ML's group
+  leakage check; a single train/test split becomes one `resampled` fold, which
+  DAG-ML 0.5 CV selection refuses to rank.
+- Add `runBrowserHoldout`, `BrowserHoldoutResult` and `predictBrowserHoldout`: an
+  explicit one-shot evaluation of ONE fixed native regressor candidate on a one-fold
+  Methods split, through DAG-ML's `single_resampled_holdout_bank.v1` and its
+  train-only initial REFIT. It never ranks candidates on the retained test rows and is
+  never used as a fallback. DAG-ML 0.5 limits it to one target column.
+- The splitter declaration is signed in the campaign metadata and reused by
+  `retrain`. The envelope, the DAG-ML recipe and every wire format are unchanged,
+  so this change is additive.
 - Add typed spectra to the JavaScript role recipes: `N4mRolePipeline.fitSpectra`
   and `transformSpectra` take `{sampleIds, X, axis, axisUnit}`. They return the
   input sample IDs in order, with the output axis and unit stated by Methods. That

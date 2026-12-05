@@ -1,4 +1,6 @@
-export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
+export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline, runBrowserHoldout, predictBrowserHoldout, BrowserHoldoutResult } from './browser-native-pipeline.js';
+export { n4mSplitterFoldSet, n4mSplitterSpec, type N4mFoldSet, type N4mSplitterInputs } from './n4m-fold-set.js';
+export type { N4mSplitterDeclaration, BrowserHoldoutOptions } from './browser-native-pipeline.js';
 export { openExperiment } from './result-view.js';
 export type { ExperimentResult, NativePredictionRow, NativeResultReport } from './result-view.js';
 export { Workflow, run, predict, retrain, exportWorkflow, load } from './workflow.js';
