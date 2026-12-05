@@ -149,11 +149,28 @@ with seed `+ i`. `sample_augmentation()` returns the lineage (IDs, origins,
 seeds, generated rows and targets). Calibration rows, held-out prediction and
 transforms are unchanged: nothing is augmented outside `fit_spectra`.
 
-Admission comes from the Methods manifest: a procedure with the augmenter
-role whose only fit inputs are `X` and, optionally, the axis. Core refuses:
+Admission comes from the Methods manifest, which selects the profile
+(`SampleAugmentation::profile`):
 
-- augmenters that take `y` or another input (Mixup and LocalMixup mix two
-  parents and their targets, which needs a multiple-parent lineage);
+- single parent: a procedure with the augmenter role whose only fit inputs
+  are `X` and, optionally, the axis;
+- supervised two-parent mixture: an augmenter whose only fit inputs are `X`
+  and a required `y`, with `seed` and `return_lineage` parameters (Mixup and
+  LocalMixup). One call with the calibration rows, their targets and
+  `return_lineage` mixes the batch. Generated row `i` keeps calibration row
+  `i` as origin and records in `GeneratedSample::mixture` the partner the
+  owner drew (it may be row `i` itself), and the owner's primary weight (the
+  partner has `1 - weight`); `SampleAugmentation::target` holds the owner's
+  mixed targets. `GeneratedSample::parent_ids()` gives both parent IDs. The
+  profile needs `variation_scope` `batch`, finite `RoleTarget::Values`, no
+  `return_lineage` in the recipe (Core sets it) and no recipe step that takes
+  class labels.
+
+Core refuses:
+
+- other augmenters that take `y` or another input;
+- for a mixture: the `sample` scope, `return_lineage` in the recipe, class
+  labels or ids, non-finite targets and classifier steps;
 - `count` other than 1, `selection` other than `all`, a missing
   `variation_scope`, more than one step, or a missing integer `seed` for a
   method that has a `seed` parameter;

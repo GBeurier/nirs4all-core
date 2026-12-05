@@ -44,7 +44,8 @@ use sha2::{Digest, Sha256};
 mod augmentation;
 mod spectra;
 pub use augmentation::{
-    GeneratedSample, SampleAugmentation, VariationScope, SAMPLE_AUGMENTATION_KEY,
+    AugmentationProfile, GeneratedSample, MixturePartner, SampleAugmentation, VariationScope,
+    SAMPLE_AUGMENTATION_KEY,
 };
 pub use spectra::{Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra};
 

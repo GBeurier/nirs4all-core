@@ -413,9 +413,15 @@ export interface N4mRoleRecipe {
 }
 
 /**
- * One single-parent n4m augmenter (Methods role `augmenter`, fit input `y` = none). It appends one
- * generated row per training row, with the sample ID `<origin>::augmentation:<step>` (step from 1)
- * and the origin's target. Mixup and LocalMixup are refused.
+ * One n4m augmenter step. It appends one generated row per training row, with the sample ID
+ * `<origin>::augmentation:<step>` (step from 1). The Methods manifest selects the profile:
+ * - single parent (role `augmenter`, fit input `y` = none): the row inherits the origin's target;
+ * - supervised two-parent mixture (role `augmenter`, fit input `y` required and no other input,
+ *   `seed` and `return_lineage` parameters: Mixup, LocalMixup): one Methods call mixes the whole
+ *   training batch; the row records both parents, the primary weight and the owner's mixed target.
+ *   It must be the recipe's only step, with explicit `count: 1`, `selection: 'all'`,
+ *   `variation_scope: 'batch'`, an explicit seed, no `return_lineage` (Core sets it), finite numeric
+ *   targets and no classifier step.
  */
 export interface N4mSampleAugmentationStep {
   /** `"n4m:<augmenter method id>"`. */
@@ -434,6 +440,8 @@ export interface N4mSampleAugmentationStep {
 export interface N4mSampleAugmentationLineage {
   step: number;
   methodId: string;
+  /** `'supervised_mixture'` for a two-parent mixture step; absent for a single-parent step. */
+  profile?: 'supervised_mixture';
   params: Record<string, unknown>;
   variationScope: 'batch' | 'sample';
   count: 1;
@@ -445,6 +453,12 @@ export interface N4mSampleAugmentationLineage {
   originIndices: number[];
   /** Seed of each generated row; null for an augmenter without a seed parameter. */
   seeds: (number | null)[];
+  /** Mixture only: `[origin ID, partner ID]` per generated row (the partner may be the origin itself). */
+  parentIds?: [string, string][];
+  /** Mixture only: `[origin row, partner row]` per generated row (0-based training rows). */
+  parentIndices?: [number, number][];
+  /** Mixture only: the owner's weight of the origin per generated row; the partner has `1 - weight`. */
+  primaryWeights?: number[];
 }
 
 /** The training rows the role steps were fitted on: the caller's rows, then the generated rows. */

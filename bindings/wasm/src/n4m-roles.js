@@ -22,8 +22,9 @@
 //
 // A recipe may also declare a training-only `sample_augmentation`
 // (n4m-sample-augmentation.js): fitSpectra appends the generated rows of n4m
-// augmenters, with their origin lineage, before the first role step. Such a fit
-// has no v8 envelope: v8 readers would retrain without the augmentation.
+// augmenters, with their origin (or, for a supervised mixture, both parents)
+// lineage, before the first role step. Such a fit has no v8 envelope: v8
+// readers would retrain without the augmentation.
 
 import { loadMethodsWasm } from './index.js';
 import {
@@ -361,7 +362,9 @@ export class N4mRolePipeline {
    * `{sampleIds, X, rows, cols, y, axis, axisUnit, featureNames, lineage}`, the caller's rows first
    * and unchanged, then one block of generated rows per augmentation step. `lineage` gives, per
    * step, the generated sample IDs, their origin IDs and 0-based origin rows, and the seed of each
-   * row. Copies, kept in memory only; undefined for a fit without sample augmentation.
+   * row; a supervised mixture step adds both parents and the primary weight of each row, and its
+   * rows carry the owner's mixed targets in `y`. Copies, kept in memory only; undefined for a fit
+   * without sample augmentation.
    */
   augmentedTraining() {
     const view = this.#augmentation;

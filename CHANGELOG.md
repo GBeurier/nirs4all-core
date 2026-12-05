@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Add the supervised two-parent mixture profile to training-only sample
+  augmentation in JavaScript (`fitSpectra`) and Rust (`fit_spectra`) role
+  recipes. An augmenter whose Methods manifest declares the fit inputs `X` and a
+  required `y` only, with `seed` and `return_lineage` parameters (Mixup,
+  LocalMixup), runs as one Methods call with the training targets and
+  `return_lineage`. Each generated row keeps its origin (primary parent), the
+  owner's partner row (possibly the origin itself), primary weight and mixed
+  target: JavaScript lineage `profile: 'supervised_mixture'`, `parentIds`,
+  `parentIndices`, `primaryWeights`; Rust `AugmentationProfile`,
+  `GeneratedSample::mixture` (`MixturePartner`) and `parent_ids()`. The profile
+  is the only step, explicit `count` 1, `selection` `all`, `variation_scope`
+  `batch`, an explicit seed, finite numeric targets and no classifier step;
+  `return_lineage` in the recipe, the `sample` scope, class labels and per-row
+  fit inputs are refused. Single-parent recipes and their outputs are unchanged.
 - Add training-only sample augmentation to JavaScript role recipes:
   `sample_augmentation` in `N4mRolePipeline.fitSpectra` recipes, and
   `augmentedTraining()`. Each single-parent n4m augmenter step appends one
@@ -10,7 +24,8 @@
   `batch`/`sample` variation scope. The spectra axis is forwarded in nm to
   augmenters whose manifest declares it. Prediction never augments.
 - `loadPipelineDefinition` keeps and validates `sample_augmentation`.
-- Refused: Mixup and LocalMixup, `count` other than 1, `selection` other than
+- Refused: augmenters taking `y` (see the supervised mixture entry above for
+  Mixup and LocalMixup), `count` other than 1, `selection` other than
   `all`, per-row fit inputs, untyped `fit`/`retrain`, and the v8 envelope
   (`toJSON`/`fromJSON`). This change is additive: existing recipes, envelopes and
   outputs are unchanged.
@@ -20,9 +35,9 @@
   makes `N4mRolePipeline::fit_spectra` append one Methods-generated row per
   calibration row (`<origin>::augmentation:1`, inherited target) before the
   role pipeline is fitted. Methods computes the rows
-  (`n4m::roles::run_procedure`); admission comes from its manifest, so joint
-  X/y augmenters (Mixup, LocalMixup) are refused, and axis-taking augmenters
-  need an `nm` axis. `N4mRolePipeline::sample_augmentation` returns the
+  (`n4m::roles::run_procedure`); admission comes from its manifest (joint
+  X/y augmenters follow the supervised mixture entry above), and axis-taking
+  augmenters need an `nm` axis. `N4mRolePipeline::sample_augmentation` returns the
   lineage; untyped fits, version 8 envelopes and their export refuse such
   recipes. Prediction never augments.
 - Add model-free Methods procedures on raw input for JavaScript/WASM:

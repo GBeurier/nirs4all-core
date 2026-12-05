@@ -365,10 +365,11 @@ embeds training rows (kernel PLS, LW-PLS, ...) is exported only with
 
 ### Training-only sample augmentation
 
-A role recipe may declare `sample_augmentation`, a list of single-parent n4m
-augmenters (Methods role `augmenter` whose fit input `y` is `none`: 37 methods
-in Methods 1.6.0). `fitSpectra` applies them to the raw training rows before the
-first step:
+A role recipe may declare `sample_augmentation`, a list of n4m augmenters.
+`fitSpectra` applies them to the raw training rows before the first step. The
+Methods manifest selects one of two profiles: single-parent augmenters (role
+`augmenter`, fit input `y` = `none`: 37 methods in Methods 1.6.0) and the
+supervised two-parent mixture described below (Mixup, LocalMixup).
 
 ```js
 const fitted = await N4mRolePipeline.fitSpectra({
@@ -401,10 +402,44 @@ const { sampleIds: trainedOn, lineage } = fitted.augmentedTraining();
 - `loadPipelineDefinition` keeps `sample_augmentation` from JSON or YAML. It
   validates the list against the Methods manifest, so it needs `{ methods }`.
 
+#### Supervised two-parent mixture
+
+An augmenter whose manifest declares the fit inputs `X` and a required `y` and
+nothing else, with `seed` and `return_lineage` parameters, is a supervised
+mixture (Mixup and LocalMixup in Methods 1.6.0):
+
+```js
+const fitted = await N4mRolePipeline.fitSpectra({
+  sample_augmentation: [{ class: 'n4m:augmentation.mixup.mixup', params: { alpha: 0.65, seed: 107 },
+    count: 1, selection: 'all', variation_scope: 'batch' }],
+  pipeline: [{ class: 'n4m:models.regularized.ridge', params: { alpha: 0.125 } }],
+}, { sampleIds, X, axis, axisUnit: 'nm', y });
+const [{ parentIds, parentIndices, primaryWeights }] = fitted.augmentedTraining().lineage;
+```
+
+- One Methods call receives the training rows, their targets and
+  `return_lineage: true`, and mixes the whole batch. Generated row `i` has
+  training row `i` as origin (primary parent), the partner row the owner drew,
+  the owner's primary weight (the partner has `1 - weight`) and the owner's mixed
+  target, which the rows of `augmentedTraining().y` carry. Core keeps a row only
+  with both parents and computes no weight, target or row.
+- The lineage entry has `profile: 'supervised_mixture'` and, per generated row,
+  `parentIds` (`[origin, partner]`), `parentIndices` and `primaryWeights`. A
+  partner may be the origin itself (global Mixup can draw a row with itself);
+  both parents are then the same ID.
+- The profile is exactly: the recipe's only augmentation step, explicit `count:
+  1`, `selection: 'all'` and `variation_scope: 'batch'`, an explicit seed, no
+  `return_lineage` in the recipe (Core sets it), finite numeric targets (a
+  number or a row of numbers per training row) and no recipe step that takes
+  class labels.
+
 Refused, with an error that names the reason:
 
-- Mixup and LocalMixup. A mixed row has two parents and a mixed target, which
-  needs a multi-parent lineage contract.
+- Other augmenters that take `y` (the manifest does not declare the mixture
+  profile).
+- For a mixture: the `sample` scope, a missing `count` or `selection`, another
+  augmentation step, `return_lineage` in the recipe, class-label or non-finite
+  targets, and a classifier step (mixed targets are not class labels).
 - `count` other than 1 and `selection` other than `'all'`.
 - Unknown parameters or keys, and a missing or inexact seed.
 - Per-row fit inputs (`sampleWeight`, `groups`, `foldIds`, `XTarget`), because

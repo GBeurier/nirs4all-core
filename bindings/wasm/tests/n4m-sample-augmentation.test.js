@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { loadPipelineDefinition, N4mRolePipeline } from '../src/index.js';
+import { sampleAugmentationSteps } from '../src/n4m-sample-augmentation.js';
 import { requireMethodsArtifact } from './methods-artifact.js';
 
 // Methods builds without the single-parent augmenter roles predate this contract.
@@ -191,10 +192,6 @@ test('sample augmentation refuses what it cannot represent', async (t) => {
   if (!methods) return;
   const fit = (r, s = spectra()) => N4mRolePipeline.fitSpectra(r, s, { methods });
   const noise = (step) => recipe({ class: NOISE, params: { sigma: 0.05, seed: 1 }, ...step });
-  await assert.rejects(fit(recipe({ class: 'n4m:augmentation.mixup.mixup', params: { alpha: 0.4, seed: 1 } })),
-    /multi-parent lineage contract/);
-  await assert.rejects(fit(recipe({ class: 'n4m:augmentation.mixup.local_mixup', params: { seed: 1 } })),
-    /multi-parent lineage contract/);
   await assert.rejects(fit(recipe({ class: NOISE, params: { sigma: 0.05 } })), /explicit seed/);
   await assert.rejects(fit(recipe({ class: NOISE, params: { sigma: 0.05, seed: -1 } })), /explicit seed/);
   await assert.rejects(fit(recipe({ class: NOISE, params: { sigma: 0.05, seed: 1.5 } })), /explicit seed/);
@@ -257,7 +254,137 @@ pipeline:
   const fitted = await N4mRolePipeline.fitSpectra(fromYaml, spectra(), { methods });
   fitted.dispose();
   assert.throws(() => loadPipelineDefinition({ ...source, sample_augmentation: [{ class: 'n4m:augmentation.mixup.mixup',
-    params: { seed: 1 }, variation_scope: 'batch' }] }, { methods }), /multi-parent/);
+    params: { seed: 1 }, variation_scope: 'batch' }] }, { methods }), /explicit count 1, selection "all"/);
+  const mixture = recipe({ class: MIXUP, params: { alpha: 0.65, seed: 107 } });
+  assert.deepEqual(loadPipelineDefinition(JSON.stringify(mixture), { methods }).sample_augmentation, mixture.sample_augmentation);
   assert.throws(() => loadPipelineDefinition(source, { methods: { methodClass: methods.methodClass } }),
     /resolve through the Methods manifest/);
+});
+
+// Supervised two-parent mixture (Mixup, LocalMixup): one owner call with y and return_lineage.
+const MIXUP = 'n4m:augmentation.mixup.mixup';
+const LOCAL_MIXUP = 'n4m:augmentation.mixup.local_mixup';
+
+function ownerMixture(methods, methodId, params, X, Y, ycols = 1) {
+  const Mixer = methods.methodClass(methodId);
+  return new Mixer({ ...params, return_lineage: true }).augment({ data: X, rows: ROWS, cols: COLS },
+    { data: Float64Array.from(Y), rows: ROWS, cols: ycols });
+}
+
+test('a supervised mixture appends the owner rows with both parents, weights and mixed targets', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const input = spectra();
+  const before = structuredClone(input);
+  const params = { alpha: 0.65, seed: 107 };
+  const fitted = await N4mRolePipeline.fitSpectra(recipe({ class: MIXUP, params }), input, { methods });
+  try {
+    assert.deepEqual(input, before, 'the caller rows are not modified');
+    const view = fitted.augmentedTraining();
+    const owner = ownerMixture(methods, 'augmentation.mixup.mixup', params, flat(input.X), input.y);
+    assert.equal(view.rows, 2 * ROWS);
+    assert.deepEqual(view.sampleIds, [...input.sampleIds, ...input.sampleIds.map((id) => `${id}::augmentation:1`)]);
+    assert.deepEqual(bits(view.X.subarray(0, ROWS * COLS)), bits(flat(input.X)), 'base rows first and unchanged');
+    assert.deepEqual(bits(view.X.subarray(ROWS * COLS)), bits(owner.X.data), 'one owner call over the batch');
+    assert.deepEqual(bits(view.y), bits([...input.y, ...owner.Y.data]), 'generated rows carry the owner mixed targets');
+    const [lineage] = view.lineage;
+    assert.equal(lineage.profile, 'supervised_mixture');
+    assert.deepEqual(lineage.params, params, 'the recipe parameters, without the lineage flag Core sets');
+    assert.deepEqual(lineage.originIds, input.sampleIds);
+    assert.deepEqual(lineage.seeds, Array(ROWS).fill(107));
+    assert.deepEqual(lineage.parentIndices, owner.lineage.partnerIndices.map((p, i) => [i, Number(p)]));
+    assert.deepEqual(lineage.parentIds, owner.lineage.partnerIndices.map((p, i) => [input.sampleIds[i], input.sampleIds[Number(p)]]));
+    assert.deepEqual(bits(lineage.primaryWeights), bits(owner.lineage.primaryWeights));
+    assert.ok(lineage.parentIds.every(([a, b]) => input.sampleIds.includes(a) && input.sampleIds.includes(b)));
+
+    // Held-out rows never reach the augmenter: the prediction is the owner's fit on the training view.
+    const heldout = { X: flat(input.X).map((v) => v * 1.01), rows: ROWS, cols: COLS };
+    const predicted = fitted.predict(heldout);
+    const refit = methods.RolePipeline.fromSteps([PLS]);
+    const plain = methods.RolePipeline.fromSteps([PLS]);
+    try {
+      refit.fit({ data: view.X, rows: view.rows, cols: COLS }, view.y);
+      assert.deepEqual(bits(predicted.data), bits(refit.predict({ data: heldout.X, rows: ROWS, cols: COLS }).data));
+      plain.fit({ data: flat(input.X), rows: ROWS, cols: COLS }, input.y);
+      const unaugmented = plain.predict({ data: heldout.X, rows: ROWS, cols: COLS }).data;
+      assert.ok(predicted.data.some((v, i) => v !== unaugmented[i]), 'the mixed rows reach the learner');
+    } finally {
+      refit.dispose();
+      plain.dispose();
+    }
+    assert.throws(() => fitted.toJSON(), /no v8 envelope/);
+  } finally {
+    fitted.dispose();
+  }
+});
+
+test('a same-parent draw keeps both (equal) parents, and LocalMixup and multi-target rows follow the owner', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const input = spectra();
+  // The first seed whose global draw pairs some row with itself (found through the owner, not assumed).
+  let seed = 0;
+  while (!ownerMixture(methods, 'augmentation.mixup.mixup', { alpha: 0.65, seed }, flat(input.X), input.y)
+    .lineage.partnerIndices.some((p, i) => Number(p) === i)) seed += 1;
+  const fitted = await N4mRolePipeline.fitSpectra(recipe({ class: MIXUP, params: { alpha: 0.65, seed } }), input, { methods });
+  try {
+    const { lineage: [lineage] } = fitted.augmentedTraining();
+    const self = lineage.parentIndices.findIndex(([a, b]) => a === b);
+    assert.ok(self >= 0, `seed ${seed} draws a same-parent row`);
+    assert.deepEqual(lineage.parentIds[self], [input.sampleIds[self], input.sampleIds[self]]);
+  } finally {
+    fitted.dispose();
+  }
+
+  const local = { alpha: 0.65, k_neighbors: 2, seed: 1 };
+  const two = { ...input, y: input.y.map((v, r) => [v, 2 * r - 1]) };
+  const mixed = await N4mRolePipeline.fitSpectra(recipe({ class: LOCAL_MIXUP, params: local }), two, { methods });
+  try {
+    const view = mixed.augmentedTraining();
+    const owner = ownerMixture(methods, 'augmentation.mixup.local_mixup', local, flat(two.X), two.y.flat(), 2);
+    assert.deepEqual(bits(view.X.subarray(ROWS * COLS)), bits(owner.X.data));
+    assert.deepEqual(view.y.slice(ROWS).flat().map(String), bits(owner.Y.data), 'mixed target rows, whole');
+    assert.deepEqual(view.y.slice(0, ROWS), two.y);
+    assert.ok(view.lineage[0].parentIndices.every(([a, b]) => a !== b), 'LocalMixup draws a neighbour, never the row');
+    assert.equal(mixed.predict({ X: flat(two.X), rows: ROWS, cols: COLS }).cols, 2);
+  } finally {
+    mixed.dispose();
+  }
+});
+
+test('a supervised mixture refuses what this scheduler cannot prove safe', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const fit = (r, s = spectra()) => N4mRolePipeline.fitSpectra(r, s, { methods });
+  const mix = (step = {}, extra = {}) => recipe({ class: MIXUP, params: { alpha: 0.4, seed: 1 }, ...step }, extra);
+  const control = /explicit count 1, selection "all" and variation_scope "batch"/;
+  await assert.rejects(fit(mix({ variation_scope: 'sample' })), control);
+  await assert.rejects(fit(mix({ count: undefined })), control);
+  await assert.rejects(fit(mix({ selection: undefined })), control);
+  await assert.rejects(fit(mix({ count: 2 })), /only count = 1/);
+  await assert.rejects(fit(mix({ params: { alpha: 0.4 } })), /explicit seed/);
+  await assert.rejects(fit(mix({ params: { alpha: 0.4, seed: 1, return_lineage: true } })), /no 'return_lineage'/);
+  await assert.rejects(fit({ sample_augmentation: [...mix().sample_augmentation, ...recipe({ class: NOISE,
+    params: { sigma: 0.05, seed: 1 } }).sample_augmentation], pipeline: [PLS] }), /must be the only augmentation step/);
+  await assert.rejects(fit(mix({}, { pipeline: [{ class: 'n4m:models.classification.pls_lda', params: { n_components: 2 } }] })),
+    /takes class labels; mixed targets are not class labels/);
+  await assert.rejects(fit(mix(), { ...spectra(), y: spectra().y.map((v) => `c${Math.round(v)}`) }), /class labels are refused/);
+  await assert.rejects(fit(mix(), { ...spectra(), y: [Number.NaN, ...spectra().y.slice(1)] }), /finite numeric/);
+  await assert.rejects(fit(mix(), { ...spectra(), y: spectra().y.slice(1) }), /y has 7 rows/);
+  await assert.rejects(fit(mix(), { ...spectra(), fitInputs: { foldIds: Array(ROWS).fill(0) } }), /per-row fit inputs \(foldIds\)/);
+  await assert.rejects(N4mRolePipeline.fit(mix(), { X: flat(spectra().X), rows: ROWS, cols: COLS, y: spectra().y }, { methods }),
+    /needs typed spectra/);
+
+  // Admission is the manifest's: an augmenter taking y without the declared mixture profile is refused.
+  const entry = methods.manifest().methods.find((item) => item.method_id === 'augmentation.mixup.mixup');
+  const variants = [
+    { ...entry, inputs: { ...entry.inputs, axis: 'optional' } },
+    { ...entry, inputs: { ...entry.inputs, y: 'optional' } },
+    { ...entry, params: entry.params.filter((param) => param.name !== 'return_lineage') },
+    { ...entry, params: entry.params.filter((param) => param.name !== 'seed') },
+  ];
+  for (const variant of variants) {
+    assert.throws(() => sampleAugmentationSteps(mix(), new Map([['augmentation.mixup.mixup', variant]])),
+      /does not declare the supervised two-parent mixture profile/);
+  }
 });
