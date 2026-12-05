@@ -173,3 +173,28 @@ async function streamingStorage(): Promise<void> {
   container.close();
 }
 void streamingStorage;
+
+async function methodsSplitterFolds(methods: unknown) {
+  const { n4mSplitterFoldSet, runBrowserPipeline } = await import('nirs4all');
+  const declared: import('nirs4all').N4mSplitterDeclaration = { method_id: 'splitters.spxy_fold', params: { n_splits: 3 } };
+  const { foldSet, splitter } = n4mSplitterFoldSet(methods, declared, { sampleIds: ['a', 'b'], X: [[1], [2]], Y: [[1, 2], [3, 4]] });
+  const mode: 'resampled' | undefined = foldSet.partition_mode;
+  const abi: string = splitter.methods_abi;
+  const model = await runBrowserPipeline({} as never, { pipeline: { steps: [], candidates: [] }, splitter: declared });
+  const signed: string | undefined = model.splitter?.method_id;
+  void mode; void abi; void signed;
+}
+void methodsSplitterFolds;
+
+async function methodsSplitterHoldout() {
+  const { runBrowserHoldout, predictBrowserHoldout } = await import('nirs4all');
+  const result = await runBrowserHoldout({} as never, { pipeline: { steps: [], candidates: [{ alpha: 1 }] },
+    splitter: { method_id: 'splitters.kennard_stone', params: { test_size: 0.25 } } });
+  const packageJson: string = result.packageJson;
+  const mode: 'resampled' | undefined = result.foldSet.partition_mode;
+  const replay = await predictBrowserHoldout(packageJson, {} as never);
+  const names: string[] = result.config.target_names;
+  const perTarget: boolean = result.config.report_profile === 'regression_report.population_rmse_ratios.per_target.v1';
+  void mode; void replay; void names; void perTarget; void result.predict({} as never);
+}
+void methodsSplitterHoldout;

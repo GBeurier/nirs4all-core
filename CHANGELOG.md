@@ -52,7 +52,26 @@
   The `dag-ml-wasm` peer range (`^0.5.0`) and the `@nirs4all/methods` peer range
   (`~1.5.0`, while the parity was run on 1.6.0) are unchanged; aligning them
   belongs to the release. This change is additive.
-
+- Add Methods splitter folds to the browser pipeline: `runBrowserPipeline(dataset,
+  {pipeline, splitter: {method_id, params}})` and the lower-level
+  `n4mSplitterFoldSet`. Methods computes every fold through its generic procedure
+  binding, resolved from its manifest; Core maps the row indices to sample IDs in
+  native order and hands DAG-ML a precomputed FoldSet. Multi-column targets reach
+  the multi-target SPXY kinds; group labels stay in the FoldSet for DAG-ML's group
+  leakage check; a single train/test split becomes one `resampled` fold, which
+  DAG-ML 0.5 CV selection refuses to rank.
+- Add `runBrowserHoldout`, `BrowserHoldoutResult` and `predictBrowserHoldout`: an
+  explicit one-shot evaluation of ONE fixed native regressor candidate on a one-fold
+  Methods split, through DAG-ML's `single_resampled_holdout_bank.v1` and its
+  train-only initial REFIT. It never ranks candidates on the retained test rows and is
+  never used as a fallback. One target declares DAG-ML's scalar
+  `regression_report.population_rmse_ratios.v1`. Several targets forward the IO target
+  names in order and declare `regression_report.population_rmse_ratios.per_target.v1`.
+  That profile is scheduled for DAG-ML 0.8.0, outside the current `dag-ml-wasm` peer
+  range. Runtimes without it refuse the request and Core fails closed.
+- The splitter declaration is signed in the campaign metadata and reused by
+  `retrain`. The envelope, the DAG-ML recipe and every wire format are unchanged,
+  so this change is additive.
 - Add typed spectra to the JavaScript role recipes: `N4mRolePipeline.fitSpectra`
   and `transformSpectra` take `{sampleIds, X, axis, axisUnit}`. They return the
   input sample IDs in order, with the output axis and unit stated by Methods. That
