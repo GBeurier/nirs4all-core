@@ -36,6 +36,7 @@ pub mod n4a_native_package;
 pub use n4a_native_package::{LoadedNativePackage, NativePackageReference};
 #[cfg(feature = "methods-dynamic")]
 mod methods_raw;
+pub mod methods_split;
 pub mod n4a_owner;
 pub mod n4a_owner_portable;
 pub mod n4a_physical;
@@ -47,7 +48,6 @@ pub(crate) mod native_action_test_data;
 mod native_methods_replay;
 pub mod native_pipeline_contract;
 pub mod pipeline_workflow;
-pub mod methods_split;
 pub mod portable_execution;
 pub mod procedure_charts;
 pub use procedure_charts::{
