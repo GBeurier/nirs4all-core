@@ -14,7 +14,17 @@
   `all`, per-row fit inputs, untyped `fit`/`retrain`, and the v8 envelope
   (`toJSON`/`fromJSON`). This change is additive: existing recipes, envelopes and
   outputs are unchanged.
-
+- Add training-only sample augmentation to Rust typed spectral role recipes:
+  a recipe's single `sample_augmentation` step (`n4m:<augmenter>`, `count` 1,
+  `selection` `all`, `variation_scope` `batch` or `sample`, explicit seed)
+  makes `N4mRolePipeline::fit_spectra` append one Methods-generated row per
+  calibration row (`<origin>::augmentation:1`, inherited target) before the
+  role pipeline is fitted. Methods computes the rows
+  (`n4m::roles::run_procedure`); admission comes from its manifest, so joint
+  X/y augmenters (Mixup, LocalMixup) are refused, and axis-taking augmenters
+  need an `nm` axis. `N4mRolePipeline::sample_augmentation` returns the
+  lineage; untyped fits, version 8 envelopes and their export refuse such
+  recipes. Prediction never augments.
 - Add model-free Methods procedures on raw input for JavaScript/WASM:
   `runProcedureCharts`, `replayProcedureCharts`, `validateProcedureChartRecord`,
   `sealProcedureChartResults`, `openProcedureChartResults`,
@@ -64,6 +74,42 @@
   change the axis need an unreleased Methods package with the coordinate
   contract and `exportState`.
 - This change is additive: the envelope, wire and ABI are unchanged.
+- Add typed spectra to the Rust role recipes. `N4mRolePipeline::fit_spectra`
+  and `transform_spectra` take and return `Spectra` (sample IDs, values, axis,
+  unit). The output axis comes only from Methods: a manifest that declares
+  `column_aligned`, or the `axis` fit result of the step's fitted state (with
+  its `axis_unit` when the unit changes). A step that takes the axis fit input
+  is checked against the `fit_axis` and `fit_axis_columns` that its fitted
+  state publishes, after `fit_spectra` and after restoring an envelope alike.
+  Under a crop, these columns are the kept source columns only. Its unit must
+  match the published `fit_axis_unit`. Without one, only the unit that
+  `fit_spectra` keeps in memory proves it, so a restored resampler or splice
+  correction is refused for typed replay. Envelopes persist no unit, and
+  untyped transforms are unchanged. Core reads only the states it needs, one
+  at a time. Core refuses other steps, such
+  as the discretizers, and spectra on another axis or unit than the fit. This
+  change is additive: the envelope, wire and ABI are unchanged. It needs a
+  Methods library that publishes these fit-result entries (unreleased); older
+  libraries are refused for steps that change or take the axis.
+- Select the Methods runtime of a Rust build with two exclusive features of the
+  `nirs4all` crate: `methods-dynamic` (default, today's behaviour) and
+  `methods-linked` (libn4m mapped by the loader; Core opens, copies and
+  configures no library file and accepts only the mapped image, refusing even a
+  byte-identical copy). One root `N4mRolePipeline` and one process-wide runtime
+  container serve both. `methods_runtime_attestation()` and
+  `METHODS_RUNTIME_LINKAGE` report the linkage, file, SHA-256, ABI, version and
+  revision. See `docs/METHODS_RUNTIME.md`.
+- A `methods-linked` build refuses by name the three exported-model portable PLS
+  routes and the `PortableSession` methods that call them, because they open
+  libn4m by path through Core's raw C-ABI table. They remain available, unchanged,
+  with `methods-dynamic`.
+- Require n4m 0.6 (Methods ABI >= 2.25) and DAG-ML 0.8 in the Rust crates.
+  Neither is published at this commit: `Cargo.lock` keeps its published entries,
+  so `--locked` builds fail until both owners are released. Core 0.8.0 will move
+  the remaining constraints to the same cohort.
+- Role-pipeline outputs, fitted-envelope hashes and effective inputs are
+  identical in both modes over the Python SDK's regression, predictive-registry
+  and classification operands with the frozen Methods (216 operands).
 
 ## 0.7.0
 

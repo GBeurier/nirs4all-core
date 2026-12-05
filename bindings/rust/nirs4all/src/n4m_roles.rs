@@ -22,11 +22,15 @@
 //! labels a sample filter removed). Column names holding NUL are refused by
 //! the n4m crate before any C string is built.
 //!
-//! The runtime is selected with `n4m::configure_library` or
-//! `N4M_LIBRARY_PATH`. A process fixes a single libn4m file, so a process that
-//! also replays Archive V2 selects it once through
+//! This is the only role surface of the crate in both Methods runtime modes
+//! (see `docs/METHODS_RUNTIME.md`). With the default `methods-dynamic` feature
+//! the runtime is selected with `n4m::configure_library` or `N4M_LIBRARY_PATH`;
+//! a process fixes a single libn4m file, so a process that also replays
+//! Archive V2 selects it once through
 //! [`crate::preflight_methods_archive_v2_library`], whose attested snapshot
-//! then serves both the role recipes and the replay.
+//! then serves both the role recipes and the replay. With `methods-linked` the
+//! system loader maps libn4m before `main`: nothing is selected, opened or
+//! copied, and [`crate::methods_runtime_attestation`] reports the mapped image.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -36,6 +40,13 @@ use n4m::roles::{
 use n4m::{Context, MatrixRef};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+mod augmentation;
+mod spectra;
+pub use augmentation::{
+    GeneratedSample, SampleAugmentation, VariationScope, SAMPLE_AUGMENTATION_KEY,
+};
+pub use spectra::{Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra};
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
 pub const N4M_TRAINED_PIPELINE_SCHEMA: &str = "nirs4all.n4m.trained_pipeline.v8";
@@ -293,6 +304,12 @@ pub struct N4mRolePipeline {
     feature_names: Option<Vec<String>>,
     classifier: bool,
     class_names: Option<Vec<ClassLabel>>,
+    /// Axis and unit of the spectra given to [`Self::fit_spectra`]; `None`
+    /// for other fits and for envelopes (the v8 envelope does not record it).
+    fit_axis: Option<(Vec<f64>, String)>,
+    /// Rows the recipe's `sample_augmentation` step appended to the
+    /// calibration rows of [`Self::fit_spectra`].
+    sample_augmentation: Option<SampleAugmentation>,
 }
 
 impl N4mRolePipeline {
@@ -312,6 +329,8 @@ impl N4mRolePipeline {
                 .is_some_and(|step| step.role == roles::ROLE_CLASSIFIER),
             class_names,
             pipeline,
+            fit_axis: None,
+            sample_augmentation: None,
         })
     }
 
@@ -326,18 +345,34 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
     ) -> Result<Self, String> {
-        let ctx = Context::new().map_err(native)?;
-        let mut pipeline = role_pipeline(&ctx, recipe)?;
-        if let Some(names) = feature_names {
-            pipeline.set_feature_names(&ctx, names).map_err(native)?;
-        }
+        augmentation::refuse_declared(recipe, "fit_recipe")?;
+        Self::fit_target(recipe, x, rows, cols, feature_names, y, None)
+    }
+
+    /// [`Self::fit_recipe`], with `axis` (one value per column) as the
+    /// `axis` fit input when given.
+    fn fit_target(
+        recipe: &Value,
+        x: &[f64],
+        rows: usize,
+        cols: usize,
+        feature_names: Option<&[&str]>,
+        y: &RoleTarget,
+        axis: Option<&[f64]>,
+    ) -> Result<Self, String> {
         let x_view = matrix(x, rows, cols)?;
+        fn with_axis<'a>(inputs: FitInputs<'a>, axis: Option<&'a [f64]>) -> FitInputs<'a> {
+            match axis {
+                Some(axis) => inputs.axis(axis),
+                None => inputs,
+            }
+        }
         let (ids, class_names) = match y {
             RoleTarget::Values { data, cols } => {
                 let y_rows = data.len().checked_div(*cols).unwrap_or(0);
-                let inputs = FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?);
-                pipeline.fit(&ctx, &inputs).map_err(native)?;
-                return Self::fitted(recipe, pipeline, None);
+                let inputs =
+                    with_axis(FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?), axis);
+                return Self::fit_prepared(recipe, &inputs, feature_names, None);
             }
             RoleTarget::ClassIds(ids) => (ids.clone(), None),
             RoleTarget::Labels(labels) => {
@@ -352,9 +387,38 @@ impl N4mRolePipeline {
                 (ids, Some(names.into_iter().map(ClassLabel::Name).collect()))
             }
         };
-        pipeline
-            .fit(&ctx, &FitInputs::new(x_view).labels(&ids))
-            .map_err(native)?;
+        Self::fit_prepared(
+            recipe,
+            &with_axis(FitInputs::new(x_view).labels(&ids), axis),
+            feature_names,
+            class_names,
+        )
+    }
+
+    /// Fit with the Methods input contract, including weights, feature
+    /// groups, blocks, axes and target-domain spectra when the recipe uses
+    /// them. Supply integer IDs for classifiers. Methods validates all inputs.
+    pub fn fit_recipe_with_inputs(
+        recipe: &Value,
+        inputs: &FitInputs<'_>,
+        feature_names: Option<&[&str]>,
+    ) -> Result<Self, String> {
+        augmentation::refuse_declared(recipe, "fit_recipe_with_inputs")?;
+        Self::fit_prepared(recipe, inputs, feature_names, None)
+    }
+
+    fn fit_prepared(
+        recipe: &Value,
+        inputs: &FitInputs<'_>,
+        feature_names: Option<&[&str]>,
+        class_names: Option<Vec<ClassLabel>>,
+    ) -> Result<Self, String> {
+        let ctx = Context::new().map_err(native)?;
+        let mut pipeline = role_pipeline(&ctx, recipe)?;
+        if let Some(names) = feature_names {
+            pipeline.set_feature_names(&ctx, names).map_err(native)?;
+        }
+        pipeline.fit(&ctx, inputs).map_err(native)?;
         Self::fitted(recipe, pipeline, class_names)
     }
 
@@ -368,6 +432,7 @@ impl N4mRolePipeline {
         let recipe = document
             .get("recipe")
             .ok_or_else(|| "envelope has no recipe".to_string())?;
+        augmentation::refuse_declared(recipe, "a trained n4m pipeline envelope")?;
         let n_features = document.get("n_features").unwrap_or(&Value::Null);
         let n_features = n_features.as_u64().filter(|&n| n > 0).ok_or_else(|| {
             format!("n_features must be a positive JSON integer, got {n_features}")
@@ -460,6 +525,12 @@ impl N4mRolePipeline {
     /// The version 8 envelope. A state that embeds training rows (kernel
     /// PLS, LW-PLS, ...) is refused unless `allow_training_rows` is set.
     pub fn to_json(&self, allow_training_rows: bool) -> Result<String, String> {
+        if self.sample_augmentation.is_some() {
+            return Err(format!(
+                "a pipeline fitted with '{SAMPLE_AUGMENTATION_KEY}' has no version 8 envelope: \
+                 the envelope cannot carry the generated rows' lineage"
+            ));
+        }
         let ctx = Context::new().map_err(native)?;
         let payloads = self
             .pipeline
@@ -549,6 +620,12 @@ impl N4mRolePipeline {
         self.feature_names.as_deref()
     }
 
+    /// What the recipe's `sample_augmentation` step appended to the
+    /// calibration rows (`None` without such a step).
+    pub fn sample_augmentation(&self) -> Option<&SampleAugmentation> {
+        self.sample_augmentation.as_ref()
+    }
+
     /// The fitted native pipeline (transform, decision function, class
     /// probabilities, step introspection).
     pub fn pipeline(&self) -> &RolePipeline {
@@ -567,7 +644,7 @@ mod tests {
 
     use super::*;
 
-    fn configured() -> bool {
+    pub(super) fn configured() -> bool {
         match std::env::var("NIRS4ALL_METHODS_LIB") {
             Ok(path) => {
                 // Share the attested process identity of the Archive V2 tests
@@ -590,6 +667,31 @@ mod tests {
 
     fn fixture(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn named_fit_inputs_reach_the_methods_role() {
+        if !configured() {
+            return;
+        }
+        let recipe = serde_json::json!({"pipeline": [{"class": "n4m:models.regularized.weighted_pls",
+                                                    "params": {"n_components": 1}}]});
+        let x = matrix(&[0., 1., 1., 2., 2., 4., 3., 3.], 4, 2).unwrap();
+        let y = matrix(&[0., 1., 2., 8.], 4, 1).unwrap();
+        let unit = [1., 1., 1., 1.];
+        let weights = [50., 1., 1., 1.];
+        let fit = |weights| {
+            N4mRolePipeline::fit_recipe_with_inputs(
+                &recipe,
+                &FitInputs::new(x).y(y).sample_weight(weights),
+                None,
+            )
+        };
+        let test = [2., 2.];
+        let baseline = fit(&unit).unwrap().predict(&test, 1, None).unwrap();
+        let weighted = fit(&weights).unwrap().predict(&test, 1, None).unwrap();
+        assert_ne!(values(baseline), values(weighted));
+        assert!(fit(&weights[..3]).err().unwrap().contains("weight"));
     }
 
     fn methods_fixture() -> Value {
