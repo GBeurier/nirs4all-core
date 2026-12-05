@@ -19,6 +19,11 @@
 // strings or finite numbers that labels every fitted class id (index = id; it
 // may keep labels a sample filter removed). The recipe is snapshotted at fit
 // and import, so the exported recipe is the one the states attest.
+//
+// A recipe may also declare a training-only `sample_augmentation`
+// (n4m-sample-augmentation.js): fitSpectra appends the generated rows of n4m
+// augmenters, with their origin lineage, before the first role step. Such a fit
+// has no v8 envelope: v8 readers would retrain without the augmentation.
 
 import { loadMethodsWasm } from './index.js';
 import {
@@ -29,6 +34,7 @@ import {
   sameAxis,
   spectralAxis,
 } from './n4m-role-spectra.js';
+import { augmentTraining, declaresSampleAugmentation, sampleAugmentationSteps } from './n4m-sample-augmentation.js';
 
 export const N4M_ROLE_PREFIX = 'n4m:';
 export const N4M_TRAINED_PIPELINE_SCHEMA = 'nirs4all.n4m.trained_pipeline.v8';
@@ -75,6 +81,8 @@ export class N4mRolePipeline {
   #spectralFit;
   // Spectral coordinates published by each fitted state, by state index (states are immutable).
   #owners = new Map();
+  // The augmented training rows and their lineage (fitSpectra with sample_augmentation), in memory only.
+  #augmentation;
 
   constructor(recipe, pipeline, digests, methods) {
     this.#recipe = clone(recipe);
@@ -105,6 +113,10 @@ export class N4mRolePipeline {
    * against the steps in the recipe.
    */
   static async fit(recipe, dataset, options = {}) {
+    if (declaresSampleAugmentation(recipe)) {
+      throw new Error('sample_augmentation needs typed spectra (sample IDs for the generated rows, and the '
+        + 'axis): use N4mRolePipeline.fitSpectra.');
+    }
     const methods = await readyMethods(options);
     return N4mRolePipeline.#fit(methods, recipe, coerceFeatures(dataset), dataset, dataset.fitInputs);
   }
@@ -124,10 +136,21 @@ export class N4mRolePipeline {
     const manifest = manifestOf(methods);
     const usesAxis = recipeSteps(recipe).some((token) => declaresAxisInput(manifest, stepMethodId(token)));
     const fitInputs = usesAxis ? { ...spectra.fitInputs, axis: typed.axis } : spectra.fitInputs;
-    const X = { data: typed.X, rows: typed.rows, cols: typed.cols };
-    const fitted = await N4mRolePipeline.#fit(methods, recipe, X, spectra, fitInputs);
+    let X = { data: typed.X, rows: typed.rows, cols: typed.cols };
+    let dataset = spectra;
+    let augmented;
+    if (declaresSampleAugmentation(recipe)) {
+      const steps = sampleAugmentationSteps(recipe, manifest);
+      augmented = augmentTraining(methods, steps, typed, spectra.y, spectra.fitInputs);
+      X = { data: augmented.X, rows: augmented.rows, cols: augmented.cols };
+      dataset = { featureNames: spectra.featureNames, y: augmented.y };
+    }
+    const fitted = await N4mRolePipeline.#fit(methods, recipe, X, dataset, fitInputs);
     try {
       fitted.#spectralFit = { axis: typed.axis, axisUnit: typed.axisUnit };
+      if (augmented !== undefined) {
+        fitted.#augmentation = { ...augmented, axis: typed.axis, axisUnit: typed.axisUnit, featureNames: spectra.featureNames };
+      }
       fitted.#spectralAxis(typed.axis, typed.axisUnit);
       return fitted;
     } catch (error) {
@@ -156,6 +179,9 @@ export class N4mRolePipeline {
     const envelope = typeof source === 'string' ? JSON.parse(source) : source;
     if (!envelope || typeof envelope !== 'object' || envelope.schema !== N4M_TRAINED_PIPELINE_SCHEMA) {
       throw new Error('Unsupported trained n4m pipeline envelope.');
+    }
+    if (declaresSampleAugmentation(envelope.recipe)) {
+      throw new Error('A v8 envelope cannot carry a sample_augmentation recipe (training-only rows are not portable yet).');
     }
     const nFeatures = envelope.n_features;
     if (!Number.isInteger(nFeatures) || nFeatures <= 0) {
@@ -220,6 +246,10 @@ export class N4mRolePipeline {
    * rows (kernel PLS, LW-PLS, ...) is refused unless `allowTrainingRows` is set.
    */
   toJSON(options) {
+    if (declaresSampleAugmentation(this.#recipe)) {
+      throw new Error('A pipeline fitted with sample_augmentation has no v8 envelope: the v8 readers of other '
+        + 'bindings would retrain it without the augmentation. Refit it from its recipe instead.');
+    }
     const allowTrainingRows = options?.allowTrainingRows === true; // JSON.stringify passes a key string
     const states = this.pipeline.exportStates({ allowTrainingRows }).map((state) => {
       const n4meBase64 = bytesToBase64(state.n4me);
@@ -324,6 +354,29 @@ export class N4mRolePipeline {
         + 'build has no RolePipeline.exportState. Use transform() for untyped output.');
     }
     return pipeline.exportState(step.stateIndex, { allowTrainingRows: step.containsTrainingRows }).n4me;
+  }
+
+  /**
+   * The training rows the role steps were fitted on, after fitSpectra with `sample_augmentation`:
+   * `{sampleIds, X, rows, cols, y, axis, axisUnit, featureNames, lineage}`, the caller's rows first
+   * and unchanged, then one block of generated rows per augmentation step. `lineage` gives, per
+   * step, the generated sample IDs, their origin IDs and 0-based origin rows, and the seed of each
+   * row. Copies, kept in memory only; undefined for a fit without sample augmentation.
+   */
+  augmentedTraining() {
+    const view = this.#augmentation;
+    if (view === undefined) return undefined;
+    return {
+      sampleIds: [...view.sampleIds],
+      X: Float64Array.from(view.X),
+      rows: view.rows,
+      cols: view.cols,
+      y: view.y instanceof Float64Array ? Float64Array.from(view.y) : clone(view.y),
+      axis: Float64Array.from(view.axis),
+      axisUnit: view.axisUnit,
+      featureNames: view.featureNames === undefined ? undefined : [...view.featureNames],
+      lineage: clone(view.lineage),
+    };
   }
 
   /** Fits the same recipe afresh on new training rows. */

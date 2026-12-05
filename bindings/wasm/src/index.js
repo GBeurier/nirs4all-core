@@ -2,6 +2,8 @@ export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, Browse
 import { parse as parseYaml } from 'yaml';
 import { NATIVE_X_AUGMENTATION_CLASS, parseTrainAugmentation } from './native-augmentation.js';
 import { n4mRoleMethodId, resolvesN4mRole } from './n4m-roles.js';
+import { manifestOf } from './n4m-role-spectra.js';
+import { SAMPLE_AUGMENTATION_KEY, sampleAugmentationSteps } from './n4m-sample-augmentation.js';
 import { executionProfilesData } from './capability-profiles.js';
 
 export { openExperiment } from './result-view.js';
@@ -222,6 +224,15 @@ export function loadPipelineDefinition(source, options = {}) {
   if (Number.isInteger(normalized.random_state)) {
     definition.random_state = normalized.random_state;
   }
+  const methods = options.methods ?? methodsModule;
+  // A training-only sample augmentation of an n4m role recipe, validated against the Methods manifest.
+  if (Object.prototype.hasOwnProperty.call(normalized, SAMPLE_AUGMENTATION_KEY)) {
+    if (typeof methods?.manifest !== 'function') {
+      throw new Error('sample_augmentation steps resolve through the Methods manifest: await loadMethodsWasm() or pass {methods}.');
+    }
+    definition[SAMPLE_AUGMENTATION_KEY] = stripComments(normalized[SAMPLE_AUGMENTATION_KEY]);
+    sampleAugmentationSteps(definition, manifestOf(methods));
+  }
 
   const augmentationSteps = definition.pipeline.filter((step) => step && typeof step === 'object'
     && !Array.isArray(step) && Object.prototype.hasOwnProperty.call(step, 'train_augmentation'));
@@ -229,7 +240,6 @@ export function loadPipelineDefinition(source, options = {}) {
 
   // "n4m:<method id>" tokens resolve through the loaded Methods manifest.
   // Legacy runner class aliases are refused; no recipe conversion is performed.
-  const methods = options.methods ?? methodsModule;
   const classes = portableClassNames(definition);
   const augmentationClassCount = classes.filter((name) => name === NATIVE_X_AUGMENTATION_CLASS).length;
   const unsupported = classes.filter((name) => !resolvesN4mRole(name, methods)

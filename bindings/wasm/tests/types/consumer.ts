@@ -132,6 +132,22 @@ async function roleRecipe(): Promise<void> {
 }
 void roleRecipe;
 
+async function augmentedRoleRecipe(): Promise<void> {
+  const fitted = await N4mRolePipeline.fitSpectra({
+    sample_augmentation: [{ class: 'n4m:augmentation.noise.gaussian_noise', params: { sigma: 0.05, seed: 107 },
+      variation_scope: 'batch', count: 1, selection: 'all' }],
+    pipeline: [{ class: 'n4m:models.pls.pls_regression', params: { n_components: 2 } }],
+  }, { sampleIds: ['a', 'b'], X: [[1, 2], [3, 4]], axis: [900, 910], axisUnit: 'nm', y: [1, 2] });
+  const view = fitted.augmentedTraining();
+  const origins: string[] | undefined = view?.lineage[0]?.originIds;
+  const seeds: (number | null)[] | undefined = view?.lineage[0]?.seeds;
+  const rows: Float64Array | undefined = view?.X;
+  void origins;
+  void seeds;
+  void rows;
+}
+void augmentedRoleRecipe;
+
 // Streaming `.n4a` storage: external random-access source, verified chunks, sink and budget.
 async function streamingStorage(): Promise<void> {
   const source: N4aRandomAccessSource = {

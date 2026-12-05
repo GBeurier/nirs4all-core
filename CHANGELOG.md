@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Add training-only sample augmentation to JavaScript role recipes:
+  `sample_augmentation` in `N4mRolePipeline.fitSpectra` recipes, and
+  `augmentedTraining()`. Each single-parent n4m augmenter step appends one
+  Methods-generated row per training row, with origin lineage
+  (`<origin>::augmentation:<step>`), inherited targets, an explicit seed and a
+  `batch`/`sample` variation scope. The spectra axis is forwarded in nm to
+  augmenters whose manifest declares it. Prediction never augments.
+- `loadPipelineDefinition` keeps and validates `sample_augmentation`.
+- Refused: Mixup and LocalMixup, `count` other than 1, `selection` other than
+  `all`, per-row fit inputs, untyped `fit`/`retrain`, and the v8 envelope
+  (`toJSON`/`fromJSON`). This change is additive: existing recipes, envelopes and
+  outputs are unchanged.
+
 - Add model-free Methods procedures on raw input for JavaScript/WASM:
   `runProcedureCharts`, `replayProcedureCharts`, `validateProcedureChartRecord`,
   `sealProcedureChartResults`, `openProcedureChartResults`,

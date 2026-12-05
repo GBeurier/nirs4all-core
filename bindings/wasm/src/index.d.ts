@@ -403,6 +403,59 @@ export type N4mRoleStep = string | { class: string; params?: Record<string, unkn
 
 export interface N4mRoleRecipe {
   pipeline: N4mRoleStep[];
+  /**
+   * Training-only sample augmentation, applied to the raw training rows before the first step
+   * (`fitSpectra` only). A pipeline fitted with it has no v8 envelope.
+   */
+  sample_augmentation?: N4mSampleAugmentationStep[];
+}
+
+/**
+ * One single-parent n4m augmenter (Methods role `augmenter`, fit input `y` = none). It appends one
+ * generated row per training row, with the sample ID `<origin>::augmentation:<step>` (step from 1)
+ * and the origin's target. Mixup and LocalMixup are refused.
+ */
+export interface N4mSampleAugmentationStep {
+  /** `"n4m:<augmenter method id>"`. */
+  class: string;
+  /** Methods parameters. A `seed` the manifest declares is required (nonnegative safe integer). */
+  params?: Record<string, unknown>;
+  /** `batch`: one Methods call over every training row with `seed`; `sample`: row i alone with `seed + i`. No default. */
+  variation_scope: 'batch' | 'sample';
+  /** Generated rows per training row; only 1. */
+  count?: 1;
+  /** Training rows to augment; only `'all'`. */
+  selection?: 'all';
+}
+
+/** Lineage of one augmentation step: generated IDs, their origins (0-based rows) and per-row seeds. */
+export interface N4mSampleAugmentationLineage {
+  step: number;
+  methodId: string;
+  params: Record<string, unknown>;
+  variationScope: 'batch' | 'sample';
+  count: 1;
+  selection: 'all';
+  /** The spectra axis reached the augmenter (its manifest declares the `axis` input; unit nm). */
+  axisForwarded: boolean;
+  sampleIds: string[];
+  originIds: string[];
+  originIndices: number[];
+  /** Seed of each generated row; null for an augmenter without a seed parameter. */
+  seeds: (number | null)[];
+}
+
+/** The training rows the role steps were fitted on: the caller's rows, then the generated rows. */
+export interface N4mAugmentedTraining {
+  sampleIds: string[];
+  X: Float64Array;
+  rows: number;
+  cols: number;
+  y: N4mRoleTrainingDataset['y'];
+  axis: Float64Array;
+  axisUnit: string;
+  featureNames: string[] | undefined;
+  lineage: N4mSampleAugmentationLineage[];
 }
 
 export interface N4mRoleState {
@@ -538,6 +591,8 @@ export class N4mRolePipeline {
    * Methods runtime (checked at run time) and a state that publishes `fit_axis`.
    */
   transformSpectra(spectra: N4mSpectra): N4mTransformedSpectra;
+  /** After `fitSpectra` with `sample_augmentation`: copies of the training rows and their lineage (memory only); else undefined. */
+  augmentedTraining(): N4mAugmentedTraining | undefined;
   retrain(dataset: N4mRoleTrainingDataset, options?: { methods?: unknown }): Promise<N4mRolePipeline>;
   dispose(): void;
 }
