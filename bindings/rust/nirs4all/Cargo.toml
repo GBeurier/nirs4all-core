@@ -60,18 +60,32 @@ path = "src/lib.rs"
 # feature. Enabling it only un-gates the `datasets` upstream surface in this
 # crate; it pulls in NO extra compiled dependency (the Rust binding delegates to
 # the datasets host at runtime, it never vendors the datasets crate).
-default = []
+default = ["methods-dynamic"]
 datasets = []
+# Methods runtime: exactly one of the next two features. n4m 0.6 stops the build
+# with a compile error when neither or both are enabled (Cargo unifies features
+# across the whole graph), so a process maps one libn4m image by construction.
+#
+# `methods-dynamic` (default): callers select one exact libn4m file at run time;
+# Core attests its bytes and loads a private snapshot of it.
+methods-dynamic = ["dag_ml_core/methods-runtime-dynamic", "n4m/dynamic", "dep:libloading"]
+# `methods-linked`: the system loader maps libn4m before `main` (build with
+# `--no-default-features --features methods-linked` and N4M_LIB_DIR). Core never
+# opens, copies or configures a library file; a path argument is accepted only
+# when it names the mapped image. Linux only: the attestation reads /proc/self/maps.
+methods-linked = ["dag_ml_core/methods-runtime-linked", "n4m/linked"]
+
 [dependencies]
 base64 = "0.23"
 crc32fast = "1.5"
-dag_ml_crate = { package = "dag-ml", version = "0.5" }
-dag_ml_core = { package = "dag-ml-core", version = "0.5", features = ["methods-optimizer"] }
-dag_ml_results = { package = "dag-ml-results", version = "0.5" }
+dag_ml_crate = { package = "dag-ml", version = "0.8" }
+# The Methods runtime feature is selected through the Core features above.
+dag_ml_core = { package = "dag-ml-core", version = "0.8" }
+dag_ml_results = { package = "dag-ml-results", version = "0.8" }
 dag_ml_data_crate = { package = "dag-ml-data", version = "0.2" }
 dag_ml_data_provider_crate = { package = "dag-ml-data-provider", version = "0.2" }
-libloading = "0.8"
-n4m = { version = "0.5", features = ["dynamic"], default-features = false }
+libloading = { version = "0.8", optional = true }
+n4m = { version = "0.6", default-features = false }
 nirs4all_formats_crate = { package = "nirs4all-formats", version = "0.3", default-features = false }
 nirs4all_io_crate = { package = "nirs4all-io", version = "0.4" }
 nirs4all-io-core = "0.4"

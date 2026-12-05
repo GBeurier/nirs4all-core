@@ -10,6 +10,7 @@ The public documentation starts at [index.md](index.md).
 | Names and supported operators | [Naming](NAMING.md), [Operators](OPERATORS.md) |
 | Dependency compatibility and parity | [Compatibility](COMPATIBILITY.md), [Parity](PARITY.md) |
 | n4a exchange, versioning and archive boundaries | [n4a compatibility](N4A_COMPATIBILITY.md) |
+| Rust Methods runtime (linked or dynamic) | [Methods runtime](METHODS_RUNTIME.md) |
 | Release process | [Release](RELEASE.md), [Publishing](PUBLISHING.md) |
 
 Private development notes, migration checklists, and audit records belong in

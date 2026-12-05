@@ -119,19 +119,23 @@ floor is allowed when a fix or feature from that patch is required; moving to a
 new minor is an explicit, tested consumer decision. Core's owner requirements are
 declared in
 `bindings/rust/nirs4all/Cargo.toml` and `bindings/wasm-native/Cargo.toml`
-(`dag-ml*` `"0.5"`, `dag-ml-data*` `"0.2"`, `n4m` `"0.5"`, `nirs4all-formats`
+(`dag-ml*` `"0.8"`, `dag-ml-data*` `"0.2"`, `n4m` `"0.6"`, `nirs4all-formats`
 `"0.3"`, `nirs4all-io*` `"0.4"`), the Python extras (`dag-ml>=0.5,<0.6`,
 `dag-ml-data>=0.2,<0.3`, `nirs4all-formats>=0.3,<0.4`, `nirs4all-io>=0.4,<0.5`,
 `nirs4all-datasets>=0.4,<0.5`, `nirs4all-methods`/`pls4all>=1.5.0,<1.6`) and the npm
 peers (DMD `^0.2.0`, Formats `^0.3.0`, IO and Datasets `^0.4.0`, DAG `^0.5.0`, Methods `~1.5.0`). Exact, reproducible versions live
 only in `Cargo.lock`, `bindings/wasm/package-lock.json`, the `compat/upstreams.toml`
 parity refs and the release order, so an owner patch within its selected
-series (for example a compatible IO 0.4 patch) needs no Core release. The crates and bindings of this repository
+series (for example a compatible IO 0.4 patch) needs no Core release. The Rust
+manifests lead the Core 0.8.0 cohort (DAG-ML 0.8, n4m 0.6); the Python extras, npm
+peers and parity refs listed here still name the previous series and move with
+the Core 0.8.0 release preparation, after Methods 1.6.0 and DAG-ML 0.8.0 are
+published ([Methods runtime](METHODS_RUNTIME.md#release-order)). The crates and bindings of this repository
 stay in lockstep through `scripts/bump_version.sh`.
 
 Native Methods libraries
 are accepted by the runtime ABI check, not by the package version: the
-current candidate cohort uses Methods 1.5.0 (ABI 2.24, N4MM format 3), and
+Rust crate's candidate cohort uses Methods 1.6.0 (ABI 2.25), and
 a library lacking a required ABI is refused at runtime. The full policy is
 `docs/contracts/release/VERSION_CONSTRAINTS.md` in `nirs4all-ecosystem`.
 
