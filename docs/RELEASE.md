@@ -135,7 +135,7 @@ stay in lockstep through `scripts/bump_version.sh`.
 
 Native Methods libraries
 are accepted by the runtime ABI check, not by the package version: the
-Rust crate's candidate cohort uses Methods 1.6.0 (ABI 2.25), and
+Rust crate's candidate cohort uses Methods 1.6.0 (ABI 2.26), and
 a library lacking a required ABI is refused at runtime. The full policy is
 `docs/contracts/release/VERSION_CONSTRAINTS.md` in `nirs4all-ecosystem`.
 

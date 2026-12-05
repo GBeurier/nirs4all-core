@@ -122,7 +122,7 @@
   routes and the `PortableSession` methods that call them, because they open
   libn4m by path through Core's raw C-ABI table. They remain available, unchanged,
   with `methods-dynamic`.
-- Require n4m 0.6 (Methods ABI >= 2.25) and DAG-ML 0.8 in the Rust crates.
+- Require n4m 0.6 (Methods ABI >= 2.26) and DAG-ML 0.8 in the Rust crates.
   Neither is published at this commit: `Cargo.lock` keeps its published entries,
   so `--locked` builds fail until both owners are released. Core 0.8.0 will move
   the remaining constraints to the same cohort.

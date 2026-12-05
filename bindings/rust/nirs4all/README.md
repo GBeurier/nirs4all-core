@@ -75,7 +75,7 @@ by its bytes and loads a private snapshot, through `n4m::configure_library()` or
 `N4M_LIBRARY_PATH`) or `methods-linked` (the loader maps libn4m, and Core opens
 and copies no file and accepts only the mapped image). Both expose this one
 `N4mRolePipeline`; see `docs/METHODS_RUNTIME.md` in the repository.
-This requires Methods ABI 2.25 or later (`n4m` 0.6).
+This requires Methods ABI 2.26 or later (`n4m` 0.6).
 
 ```rust
 let fitted = nirs4all::N4mRolePipeline::fit_recipe(&recipe, &x, rows, cols, Some(&names), &y)?;

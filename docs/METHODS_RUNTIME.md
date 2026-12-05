@@ -120,7 +120,7 @@ The DAG checkout must declare a `0.8.x` version to satisfy the requirement; a
 use the native library need a regular, non-symlink file:
 
 ```bash
-lib=/path/to/libn4m.so.2.25.0
+lib=/path/to/libn4m.so.2.26.0
 NIRS4ALL_METHODS_LIB=$lib N4M_LIBRARY_PATH=$lib N4M_LIB_PATH=$lib \
 N4M_EXPECTED_LIBRARY_SHA256=$(sha256sum "$lib" | cut -d' ' -f1) \
 NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1 CORE_F10_EXECUTION_SCRATCH=$(mktemp -d) \
