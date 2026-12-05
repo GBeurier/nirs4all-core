@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Add the Rust procedure-chart host (`nirs4all::procedure_charts`), the native
+  sibling of the JS/WASM `runProcedureCharts` family, in both `methods-dynamic`
+  and `methods-linked` builds. A recipe of DAG-ML `chart` steps declaring
+  X-only Methods generic procedures runs through DAG-ML's explicit REFIT plan
+  and initial full refit; the host joins each task view to the caller's raw
+  rows by sample ID and calls the public n4m typed procedure
+  (`n4m::roles::run_procedure`), returning the native entries in native order
+  and kind (double matrices with their shape, scalars, int32, int64 and string
+  vectors, `-0.0` and NaN kept). The controller signs the executing Methods
+  runtime (`n4m-abi-<abi>+methods-<version>+rev.<revision>+lib-sha256.<file>`)
+  and refuses a task signed for another runtime, a fit phase, a role input,
+  an unknown sample ID or an unadmitted procedure. `run_procedure_charts`,
+  `replay_procedure_charts` (self-referenced PREDICT), `seal_procedure_chart_results`
+  / `open_procedure_chart_results` (results-only `.n4a` under the DAG-ML
+  content types: record and recipe, input references, no package or state)
+  and `reproduce_procedure_chart_results` (cold re-fit validated by DAG-ML as
+  a reproduction) mirror the JS functions. The `nirs4all-procedure-charts`
+  executable runs a batch request of such cases (schema
+  `n4m.core-rust-procedure-charts-request.v1`, the case form of the Core WASM
+  qualification driver) and reports each case as measured or refused in the
+  owner's words.
+
 - Fix: a `methods-dynamic` process no longer leaves its private libn4m
   snapshot (`nirs4all-core-libn4m-*`, one copy of the attested library) in the
   temporary directory. The snapshot stays loaded and on disk for the whole

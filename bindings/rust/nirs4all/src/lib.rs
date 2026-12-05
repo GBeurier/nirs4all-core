@@ -49,6 +49,13 @@ pub mod native_pipeline_contract;
 pub mod pipeline_workflow;
 pub mod methods_split;
 pub mod portable_execution;
+pub mod procedure_charts;
+pub use procedure_charts::{
+    open_procedure_chart_results, replay_procedure_charts, reproduce_procedure_chart_results,
+    run_procedure_charts, seal_procedure_chart_results, validate_procedure_chart_record,
+    ProcedureChartArchive, ProcedureChartError, ProcedureChartInput, ProcedureChartRecipe,
+    ProcedureChartRun, ProcedureChartSource,
+};
 mod portable_session;
 mod publication;
 pub mod result_projection;

@@ -184,6 +184,23 @@ The lineage lives in the fitted host object. It is not registered with DAG-ML
 or dag-ml-data, and DAG-ML's own `augment` node (in place, no new rows) is a
 different profile.
 
+## Procedure charts (model-free Methods procedures on raw input)
+
+`nirs4all::procedure_charts` runs a DAG-ML recipe whose steps are all `chart`
+steps declaring X-only Methods generic procedures (`n4m:<method_id>`) on the
+raw input `x`. DAG-ML plans, schedules and records the run (fit-free package,
+results-only record); Methods computes every output through the public n4m
+typed procedure call. `run_procedure_charts`, `replay_procedure_charts`,
+`seal_procedure_chart_results`, `open_procedure_chart_results` and
+`reproduce_procedure_chart_results` mirror the Core JS/WASM functions. A
+`methods-dynamic` process first attests its library with
+`preflight_methods_archive_v2_library`; a `methods-linked` process uses the
+mapped image. Named `y`/`target_domain` roles are not routed by this host.
+
+The `nirs4all-procedure-charts` executable runs a batch request of cases
+(`--request REQ.json --out RES.json`); see its module documentation for the
+request and result schemas and exit codes.
+
 ## Archive V1
 
 `load_archive_v1()` and `write_archive_v1()` implement only the stored-ZIP,

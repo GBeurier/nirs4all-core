@@ -1,0 +1,336 @@
+//! Real Methods procedure charts through DAG-ML in the Rust host.
+//!
+//! Runs in either Methods runtime build. `methods-dynamic` needs
+//! `N4M_LIBRARY_PATH` (an exact, regular libn4m file); `methods-linked` uses
+//! the image the system loader mapped. The cases are real SDK qualification
+//! scopes (`tests/fixtures/procedure_charts_v1/cases.json`, provenance there);
+//! their expected outputs are the archived Python DAG-ML chart results.
+
+use std::collections::BTreeMap;
+
+use dag_ml_core as dag;
+use nirs4all::n4a::OwnerIdentity;
+use nirs4all::n4a_physical::N4aMemoryBudget;
+use nirs4all::procedure_charts::{
+    admitted_procedures, open_procedure_chart_results, procedure_chart_runtime,
+    replay_procedure_charts, reproduce_procedure_chart_results, run_n4m_procedure,
+    run_procedure_charts, seal_procedure_chart_results, ProcedureChartError, ProcedureChartInput,
+    ProcedureChartRecipe, ProcedureChartRun, ProcedureChartSource,
+    METHODS_PROCEDURE_CHART_CONTROLLER_ID,
+};
+use serde_json::{json, Value};
+
+const BUDGET: N4aMemoryBudget = N4aMemoryBudget::host_allocator();
+
+fn select_runtime() {
+    #[cfg(feature = "methods-dynamic")]
+    {
+        use sha2::{Digest, Sha256};
+        let library = std::path::PathBuf::from(
+            std::env::var_os("N4M_LIBRARY_PATH").expect("N4M_LIBRARY_PATH: exact Methods library"),
+        );
+        let sha = format!("{:x}", Sha256::digest(std::fs::read(&library).unwrap()));
+        nirs4all::preflight_methods_archive_v2_library(&library, &sha).unwrap();
+    }
+    let runtime = procedure_chart_runtime().unwrap();
+    assert_eq!(
+        runtime.linkage,
+        nirs4all::METHODS_RUNTIME_LINKAGE.to_string()
+    );
+    assert!(runtime.controller_version.starts_with(&format!(
+        "n4m-abi-{}+methods-{}+rev.{}+lib-sha256.{}",
+        runtime.abi, runtime.version, runtime.revision, runtime.library_sha256
+    )));
+}
+
+struct Case {
+    value: Value,
+    source: ProcedureChartSource,
+    dsl: String,
+}
+
+impl Case {
+    fn id(&self) -> &str {
+        self.value["id"].as_str().unwrap()
+    }
+    fn envelope(&self) -> &str {
+        self.value["envelope_text"].as_str().unwrap()
+    }
+    fn operator(&self) -> String {
+        format!("n4m:{}", self.value["method"].as_str().unwrap())
+    }
+    fn params(&self) -> BTreeMap<String, Value> {
+        serde_json::from_value(self.value["params"].clone()).unwrap()
+    }
+    fn expected(&self) -> Vec<dag::ProcedureOutput> {
+        serde_json::from_value(self.value["expected_outputs"].clone()).unwrap()
+    }
+    fn run(
+        &self,
+        dsl: &str,
+        source: &ProcedureChartSource,
+    ) -> Result<ProcedureChartRun, ProcedureChartError> {
+        run_procedure_charts(
+            ProcedureChartRecipe {
+                dsl_json: dsl,
+                training_envelope_json: self.envelope(),
+                training_sample_ids: &self.source.sample_ids,
+                package_id: &format!("package:core-rust-test.{}", self.id().replace('/', ".")),
+            },
+            source,
+        )
+    }
+    fn input(&self) -> ProcedureChartInput {
+        ProcedureChartInput {
+            id: "dataset".into(),
+            identity: serde_json::from_value::<OwnerIdentity>(
+                self.value["dataset_identity"].clone(),
+            )
+            .unwrap(),
+        }
+    }
+}
+
+fn cases() -> Vec<Case> {
+    let doc: Value =
+        serde_json::from_str(include_str!("fixtures/procedure_charts_v1/cases.json")).unwrap();
+    doc["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| {
+            let hex = value["x_f64le_hex"].as_str().unwrap();
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>();
+            let x = bytes
+                .chunks_exact(8)
+                .map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap()))
+                .collect();
+            let text = value["dsl_text"].as_str().unwrap();
+            let dsl: Value = serde_json::from_str(text).unwrap();
+            let reference = dsl["steps"][0]["metadata"]["controller_id"].to_string();
+            Case {
+                source: ProcedureChartSource {
+                    sample_ids: serde_json::from_value(value["sample_ids"].clone()).unwrap(),
+                    x,
+                    cols: value["x_shape"][1].as_u64().unwrap() as usize,
+                },
+                dsl: text.replace(
+                    &reference,
+                    &json!(METHODS_PROCEDURE_CHART_CONTROLLER_ID).to_string(),
+                ),
+                value: value.clone(),
+            }
+        })
+        .collect()
+}
+
+fn rows_in_order(source: &ProcedureChartSource, ids: &[dag::SampleId]) -> Vec<f64> {
+    ids.iter()
+        .flat_map(|id| {
+            let row = source
+                .sample_ids
+                .iter()
+                .position(|s| s == id.as_str())
+                .unwrap();
+            source.x[row * source.cols..(row + 1) * source.cols].to_vec()
+        })
+        .collect()
+}
+
+#[test]
+fn typed_charts_match_archived_outputs_seal_replay_and_refit_cold() {
+    select_runtime();
+    let admitted = admitted_procedures().unwrap();
+    for case in cases() {
+        let id = case.id().to_owned();
+        let run = case.run(&case.dsl, &case.source).unwrap();
+        let [result] = &run.record.procedure_results[..] else {
+            panic!("{id}: one result")
+        };
+        // Native kind, order, name, shape, signed ints, -0.0 and NaN, as archived.
+        assert_eq!(result.outputs, case.expected(), "{id}: outputs");
+        assert_eq!(
+            result.result_fingerprint, case.value["expected_result_fingerprint"],
+            "{id}"
+        );
+        assert_eq!(
+            run.record
+                .input_data_identities
+                .iter()
+                .map(|i| i.identity_fingerprint.clone())
+                .collect::<Vec<_>>(),
+            serde_json::from_value::<Vec<String>>(
+                case.value["expected_input_data_identity_fingerprints"].clone()
+            )
+            .unwrap(),
+            "{id}: input identities"
+        );
+        assert_eq!(
+            result
+                .sample_ids
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>(),
+            case.source
+                .sample_ids
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        );
+        // Fit-free: one REFIT call, no model output, artifact or training identity.
+        let package: Value = serde_json::from_str(&run.package_json).unwrap();
+        for key in ["outputs", "artifacts", "data_identities"] {
+            assert!(
+                package[key].as_array().is_none_or(Vec::is_empty),
+                "{id}: {key}"
+            );
+        }
+        assert_eq!(run.calls.len(), 1);
+        assert_eq!(run.calls[0].phase, "REFIT");
+        // The direct Methods call (no DAG-ML) gives the same typed entries.
+        let direct = run_n4m_procedure(
+            &admitted,
+            &case.operator(),
+            &case.params(),
+            &case.source.x,
+            case.source.sample_ids.len(),
+            case.source.cols,
+        )
+        .unwrap();
+        assert_eq!(direct, result.outputs, "{id}: direct");
+        // Results-only archive: record and recipe only, then a cold re-fit.
+        let bytes = seal_procedure_chart_results(&run, &[case.input()], BUDGET).unwrap();
+        let opened = open_procedure_chart_results(&bytes, BUDGET).unwrap();
+        assert_eq!(opened.record_json, run.record_json);
+        assert_eq!(opened.dsl_json, case.dsl);
+        assert_eq!(opened.inputs, vec![case.input()]);
+        let (_, fresh) = reproduce_procedure_chart_results(&bytes, &case.source, BUDGET).unwrap();
+        assert_eq!(fresh.record.procedure_results[0].outputs, result.outputs);
+        assert_eq!(
+            fresh.record.procedure_results[0].result_fingerprint,
+            result.result_fingerprint
+        );
+        // Self-referenced PREDICT: the cohort's own procedure, in cohort order.
+        let envelope: Value = serde_json::from_str(case.envelope()).unwrap();
+        let cohort = json!({"role": "inference", "relations": envelope["coordinator_relations"],
+            "target_names": ["y"], "data_content_fingerprint": envelope["data_content_fingerprint"],
+            "target_content_fingerprint": null});
+        let replay =
+            replay_procedure_charts(&run.package_json, &cohort.to_string(), &case.source, None)
+                .unwrap();
+        let [replayed] = &replay.outcome.procedure_results[..] else {
+            panic!("{id}: replay")
+        };
+        assert_eq!(replayed.phase, dag::Phase::Predict);
+        assert_eq!(replay.calls.len(), 1);
+        assert_eq!(replay.calls[0].phase, "PREDICT");
+        let rows = rows_in_order(&case.source, &replayed.sample_ids);
+        let direct = run_n4m_procedure(
+            &admitted,
+            &case.operator(),
+            &case.params(),
+            &rows,
+            replayed.sample_ids.len(),
+            case.source.cols,
+        )
+        .unwrap();
+        assert_eq!(replayed.outputs, direct, "{id}: PREDICT replay");
+    }
+}
+
+#[test]
+fn unsupported_inputs_tampered_archives_and_other_data_are_refused() {
+    select_runtime();
+    let cases = cases();
+    let case = cases
+        .iter()
+        .find(|case| case.id().contains("model_selection"))
+        .unwrap();
+    let owner_refusal =
+        |result: Result<ProcedureChartRun, ProcedureChartError>, needle: &str| match result {
+            Err(ProcedureChartError::Owner(message)) => {
+                assert!(message.contains(needle), "{message}")
+            }
+            other => panic!(
+                "expected an owner refusal containing `{needle}`, got {:?}",
+                other.map(|r| r.record_json)
+            ),
+        };
+    // A row the view names is missing from the host rows.
+    let mut short = case.source.clone();
+    short.sample_ids.pop();
+    short.x.truncate(short.x.len() - short.cols);
+    owner_refusal(case.run(&case.dsl, &short), "Unknown raw sample ID");
+    // A parameter Methods does not declare is refused natively, never dropped.
+    let mut dsl: Value = serde_json::from_str(&case.dsl).unwrap();
+    dsl["steps"][0]["terminal_procedures"][0]["params"]["not_a_parameter"] = json!(1);
+    owner_refusal(
+        case.run(&dsl.to_string(), &case.source),
+        "unknown parameter 'not_a_parameter'",
+    );
+    // Only chart recipes run here.
+    let mut model = serde_json::from_str::<Value>(&case.dsl).unwrap();
+    model["steps"][0]["kind"] = json!("model");
+    assert!(matches!(
+        case.run(&model.to_string(), &case.source),
+        Err(ProcedureChartError::Input(_))
+    ));
+    // A procedure outside the admitted X-only set is refused before Methods runs.
+    let admitted = admitted_procedures().unwrap();
+    assert!(matches!(
+        run_n4m_procedure(
+            &admitted,
+            "n4m:utilities.not_a_method",
+            &BTreeMap::new(),
+            &case.source.x,
+            case.source.sample_ids.len(),
+            case.source.cols
+        ),
+        Err(ProcedureChartError::Input(_))
+    ));
+    let run = case.run(&case.dsl, &case.source).unwrap();
+    // The archive must reference the raw input content the record binds.
+    let mut other = case.input();
+    other.identity.fingerprint = "0".repeat(64);
+    assert!(matches!(
+        seal_procedure_chart_results(&run, &[other], BUDGET),
+        Err(ProcedureChartError::Input(_))
+    ));
+    let bytes = seal_procedure_chart_results(&run, &[case.input()], BUDGET).unwrap();
+    // One changed record byte is refused by the container.
+    let at = bytes
+        .windows(18)
+        .position(|w| w == b"record_fingerprint")
+        .unwrap();
+    let mut tampered = bytes.clone();
+    tampered[at] ^= 0x01;
+    assert!(open_procedure_chart_results(&tampered, BUDGET).is_err());
+    // A cold re-fit on other rows is another result, not a reproduction.
+    let mut changed = case.source.clone();
+    changed.x[0] += 1.0;
+    assert!(matches!(
+        reproduce_procedure_chart_results(&bytes, &changed, BUDGET),
+        Err(ProcedureChartError::Owner(_))
+    ));
+    // A package whose signed Methods runtime was altered is refused.
+    let mut package: Value = serde_json::from_str(&run.package_json).unwrap();
+    let manifests = package["effective_plan"]["controller_manifests"]
+        .as_object_mut()
+        .unwrap();
+    let signed = manifests.values_mut().next().unwrap();
+    signed["controller_version"] = json!("n4m-abi-0.0.0+methods-other");
+    let envelope: Value = serde_json::from_str(case.envelope()).unwrap();
+    let cohort = json!({"role": "inference", "relations": envelope["coordinator_relations"],
+        "target_names": ["y"], "data_content_fingerprint": envelope["data_content_fingerprint"],
+        "target_content_fingerprint": null});
+    assert!(replay_procedure_charts(
+        &package.to_string(),
+        &cohort.to_string(),
+        &case.source,
+        None
+    )
+    .is_err());
+}

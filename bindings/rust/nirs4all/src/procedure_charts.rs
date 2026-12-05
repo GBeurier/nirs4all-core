@@ -1,0 +1,1205 @@
+//! Model-free Methods procedures on raw input: DAG-ML procedure-only charts in
+//! native Rust, for the `methods-dynamic` and `methods-linked` runtimes.
+//!
+//! This is the Rust sibling of the Core JS/WASM `procedure-charts.js` and of the
+//! R and Octave chart hosts (DAG-ML `docs/contracts/initial-full-refit-v1.md`,
+//! "Model-free procedures on raw input"). A recipe whose steps are all DAG-ML
+//! `chart` steps declaring terminal Methods procedures on their raw Data input
+//! `x` fits nothing. DAG-ML compiles, admits and schedules it, builds the
+//! fit-free package and the results-only procedure record, and validates both.
+//! The chart host here joins each task view to the caller's raw rows by sample
+//! ID and runs every requested procedure once through the public n4m typed
+//! procedure call ([`n4m::roles::run_procedure`]); Methods computes every
+//! number and returns its entries in native order and kind. This module wires
+//! those owners together, keeps the owners' exact record and package texts, and
+//! stores the results-only record with its recipe in a Core `.n4a` under the
+//! content types DAG-ML declares
+//! ([`dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES`]). It parses no result
+//! number, computes no scientific digest and has no other procedure route.
+//!
+//! The controller signs the Methods runtime this process executes (see
+//! [`crate::methods_runtime_attestation`]):
+//! `n4m-abi-<abi>+methods-<version>+rev.<git revision>+lib-sha256.<file digest>`,
+//! the Python and R host form. A `methods-dynamic` build must first attest its
+//! library with [`crate::preflight_methods_archive_v2_library`]; a
+//! `methods-linked` build reports the image the system loader mapped.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use dag_ml_core as dag;
+use n4m::roles::{self, FitInputs, MethodKind, ResultEntryKind};
+use n4m::{Context, MatrixRef};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::n4a::{
+    open_n4a_bytes, write_n4a_bytes, ArtifactKind, ContentType, N4aArtifact, N4aLink, N4aManifest,
+    N4aMember, N4aMemberInput, N4aStorage, N4aWriteRequest, OwnerIdentity,
+};
+use crate::n4a_physical::N4aMemoryBudget;
+
+/// Default identity of the Rust chart controller. A recipe names the controller
+/// in its chart steps' `metadata.controller_id`; the host takes that name.
+pub const METHODS_PROCEDURE_CHART_CONTROLLER_ID: &str = "controller:methods.rust.diagnostic-chart";
+const PROCEDURE_REPRESENTATION: &str = dag::TERMINAL_PROCEDURE_REPRESENTATION;
+const RAW_PROFILE: &str = "sha256.raw.v1";
+const INPUT_PORT: &str = "x";
+
+/// Refusal of a procedure-chart operation. `Input` is a caller contract
+/// violation detected before any owner ran; `Owner` carries the refusal of
+/// DAG-ML, Methods or the Core container in the owner's own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcedureChartError {
+    Input(String),
+    Owner(String),
+}
+
+impl fmt::Display for ProcedureChartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(message) | Self::Owner(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ProcedureChartError {}
+
+type Result<T> = std::result::Result<T, ProcedureChartError>;
+
+fn input<T>(message: impl Into<String>) -> Result<T> {
+    Err(ProcedureChartError::Input(message.into()))
+}
+
+fn owner(error: impl fmt::Display) -> ProcedureChartError {
+    ProcedureChartError::Owner(error.to_string())
+}
+
+fn host(message: impl Into<String>) -> dag::DagMlError {
+    dag::DagMlError::RuntimeValidation(message.into())
+}
+
+/// Dense raw rows by sample ID: row-major binary64 `x` of
+/// `sample_ids.len() x cols` values. Any binary64 (non-finite included)
+/// reaches Methods unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcedureChartSource {
+    pub sample_ids: Vec<String>,
+    pub x: Vec<f64>,
+    pub cols: usize,
+}
+
+impl ProcedureChartSource {
+    fn validate(&self) -> Result<()> {
+        let unique = self.sample_ids.iter().collect::<BTreeSet<_>>();
+        if self.sample_ids.is_empty()
+            || unique.len() != self.sample_ids.len()
+            || self.sample_ids.iter().any(String::is_empty)
+        {
+            return input("source.sample_ids must be unique nonempty sample IDs");
+        }
+        if self.cols == 0 || Some(self.x.len()) != self.sample_ids.len().checked_mul(self.cols) {
+            return input(
+                "source.x must be a row-major binary64 matrix of sample_ids.len() x cols values",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The executing Methods runtime, as the chart controller signs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProcedureChartRuntime {
+    pub linkage: String,
+    pub library_path: String,
+    pub source_library_path: String,
+    pub library_sha256: String,
+    pub abi: String,
+    pub version: String,
+    pub revision: String,
+    pub controller_version: String,
+}
+
+/// The Methods runtime this process executes, in the signed chart form.
+pub fn procedure_chart_runtime() -> Result<ProcedureChartRuntime> {
+    let attested = crate::methods_runtime_attestation().map_err(owner)?;
+    let identity = attested.runtime;
+    let (major, minor, patch) = identity.abi_version;
+    let abi = format!("{major}.{minor}.{patch}");
+    let controller_version = format!(
+        "n4m-abi-{abi}+methods-{}+rev.{}+lib-sha256.{}",
+        identity.version, identity.git_revision, identity.library_sha256
+    );
+    Ok(ProcedureChartRuntime {
+        linkage: identity.linkage.to_string(),
+        library_path: identity.library_path.display().to_string(),
+        source_library_path: attested.source_library_path.display().to_string(),
+        library_sha256: identity.library_sha256,
+        abi,
+        version: identity.version,
+        revision: identity.git_revision,
+        controller_version,
+    })
+}
+
+/// DAG-ML's admission of the X-only generic procedures of the executing
+/// Methods manifest (`n4m:<method_id>` references).
+pub fn admitted_procedures() -> Result<Vec<String>> {
+    let manifest = roles::manifest_json().map_err(owner)?;
+    dag::n4m_terminal_procedure_refs(&manifest).map_err(owner)
+}
+
+/// Run one admitted Methods generic procedure directly (no DAG-ML) on row-major
+/// rows and return its typed entries in native order and kind. Only `X` is
+/// sent; parameters reach Methods typed by its manifest.
+pub fn run_n4m_procedure(
+    admitted: &[String],
+    operator: &str,
+    params: &BTreeMap<String, Value>,
+    x: &[f64],
+    rows: usize,
+    cols: usize,
+) -> Result<Vec<dag::ProcedureOutput>> {
+    if !admitted.iter().any(|reference| reference == operator) {
+        return input(format!(
+            "`{operator}` is not an admitted X-only Methods generic procedure"
+        ));
+    }
+    let method_id = dag::terminal_procedure_method_id(operator).map_err(owner)?;
+    let info = roles::method_info(method_id).map_err(owner)?;
+    if info.kind != MethodKind::Procedure {
+        return input(format!("`{method_id}` is not a Methods procedure"));
+    }
+    let ctx = Context::new().map_err(owner)?;
+    let values = params
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    let params = crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?;
+    let matrix = MatrixRef::row_major(x, rows, cols).map_err(owner)?;
+    let result = roles::run_procedure(&ctx, method_id, Some(&params), &FitInputs::new(matrix))
+        .map_err(owner)?;
+    result
+        .entries()
+        .map_err(owner)?
+        .into_iter()
+        .map(|entry| {
+            let name = entry.name;
+            Ok(match entry.kind {
+                ResultEntryKind::DoubleMatrix => {
+                    let matrix = result.double_matrix(&name).map_err(owner)?;
+                    let values = if matrix.cols == 0 {
+                        vec![Vec::new(); matrix.rows]
+                    } else {
+                        matrix
+                            .data
+                            .chunks(matrix.cols)
+                            .map(|row| row.iter().copied().map(dag::ProcedureF64).collect())
+                            .collect()
+                    };
+                    dag::ProcedureOutput::DoubleMatrix {
+                        name,
+                        rows: matrix.rows as u64,
+                        cols: matrix.cols as u64,
+                        values,
+                    }
+                }
+                ResultEntryKind::Scalar => dag::ProcedureOutput::Scalar {
+                    value: dag::ProcedureF64(result.scalar(&name).map_err(owner)?),
+                    name,
+                },
+                ResultEntryKind::IntVector => dag::ProcedureOutput::IntVector {
+                    values: result.int_vector(&name).map_err(owner)?,
+                    name,
+                },
+                ResultEntryKind::Int64Vector => dag::ProcedureOutput::Int64Vector {
+                    values: result
+                        .int64_vector(&name)
+                        .map_err(owner)?
+                        .into_iter()
+                        .map(dag::ProcedureI64)
+                        .collect(),
+                    name,
+                },
+                ResultEntryKind::StringVector => dag::ProcedureOutput::StringVector {
+                    values: result.string_vector(&name).map_err(owner)?,
+                    name,
+                },
+            })
+        })
+        .collect()
+}
+
+/// One controller invocation: phase, node, ordered rows and procedures.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProcedureChartCall {
+    pub phase: String,
+    pub node_id: String,
+    pub sample_ids: Vec<String>,
+    pub procedures: Vec<String>,
+}
+
+/// The chart host: one raw source, the signed runtime and the admitted
+/// procedures. NodeTask in, NodeResult out, REFIT and PREDICT of a chart node.
+struct ChartController {
+    id: dag::ControllerId,
+    runtime: ProcedureChartRuntime,
+    admitted: Vec<String>,
+    source_id: String,
+    rows: HashMap<String, usize>,
+    source: ProcedureChartSource,
+    calls: Arc<Mutex<Vec<ProcedureChartCall>>>,
+    next_handle: Mutex<u64>,
+}
+
+impl ChartController {
+    fn new(
+        controller_id: &str,
+        source_id: &str,
+        source: &ProcedureChartSource,
+        signed_version: Option<&str>,
+    ) -> Result<Self> {
+        source.validate()?;
+        let id = dag::ControllerId::new(controller_id).map_err(owner)?;
+        let runtime = procedure_chart_runtime()?;
+        if let Some(signed) = signed_version {
+            if signed != runtime.controller_version {
+                return Err(ProcedureChartError::Owner(format!(
+                    "Loaded Methods runtime differs from the signed controller version: {} != {signed}",
+                    runtime.controller_version
+                )));
+            }
+        }
+        let rows = source
+            .sample_ids
+            .iter()
+            .enumerate()
+            .map(|(row, id)| (id.clone(), row))
+            .collect();
+        Ok(Self {
+            id,
+            runtime,
+            admitted: admitted_procedures()?,
+            source_id: source_id.to_owned(),
+            rows,
+            source: source.clone(),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            next_handle: Mutex::new(1),
+        })
+    }
+
+    /// The signed chart manifest: the X-only procedures DAG-ML admits from the
+    /// executing Methods manifest.
+    fn manifest(&self) -> Result<dag::ControllerManifest> {
+        let manifest: dag::ControllerManifest = serde_json::from_value(json!({
+            "controller_id": self.id, "controller_version": self.runtime.controller_version,
+            "operator_kind": "chart", "priority": 0, "supported_phases": ["REFIT", "PREDICT"],
+            "input_ports": [{"cardinality": "one", "description": "", "kind": "data", "name": INPUT_PORT,
+                "representation": "tabular_numeric"}],
+            "output_ports": [
+                {"cardinality": "one", "description": "", "kind": "data", "name": "x_out",
+                    "representation": "tabular_numeric"},
+                {"name": "procedures", "kind": "metric", "representation": PROCEDURE_REPRESENTATION,
+                    "cardinality": "many", "unit_level": null, "alignment_key": null, "target_level": null,
+                    "description": ""}],
+            "data_requirements": null, "capabilities": ["deterministic"], "fit_scope": "stateless",
+            "rng_policy": "ignores_seed", "artifact_policy": "host_only",
+            "terminal_procedures": self.admitted,
+        }))
+        .map_err(owner)?;
+        manifest.validate().map_err(owner)?;
+        Ok(manifest)
+    }
+
+    /// The shared invocation log, read after DAG-ML releases the controller.
+    fn call_log(&self) -> Arc<Mutex<Vec<ProcedureChartCall>>> {
+        Arc::clone(&self.calls)
+    }
+
+    fn check_task(&self, task: &dag::NodeTask) -> dag::Result<Vec<dag::SampleId>> {
+        let node = &task.node_plan;
+        if node.kind != dag::NodeKind::Chart || node.controller_id != self.id {
+            return Err(host("Foreign procedure chart node"));
+        }
+        if node.controller_version != self.runtime.controller_version {
+            return Err(host(format!(
+                "Loaded Methods runtime differs from the signed controller version: {} != {}",
+                self.runtime.controller_version, node.controller_version
+            )));
+        }
+        if !matches!(task.phase, dag::Phase::Refit | dag::Phase::Predict) {
+            return Err(host("A procedure chart runs in REFIT and PREDICT only"));
+        }
+        let raw_only = task
+            .input_handles
+            .values()
+            .all(|handle| handle.kind == dag::HandleKind::DataView)
+            && task.artifact_inputs.is_empty()
+            && task.prediction_inputs.is_empty()
+            && task.terminal_data_outputs.is_empty()
+            && task.data_view_receipts.is_empty()
+            && task.required_loss_attestations.is_empty()
+            && task.residual_targets.is_none();
+        if !raw_only {
+            return Err(host("A procedure chart reads its raw input only"));
+        }
+        let [view] = task.data_views.values().collect::<Vec<_>>()[..] else {
+            return Err(host("One raw input view required"));
+        };
+        if view.source_ids.as_deref() != Some(std::slice::from_ref(&self.source_id))
+            || view
+                .columns
+                .as_ref()
+                .is_some_and(|columns| !columns.is_empty())
+        {
+            return Err(host("Raw source view mismatch"));
+        }
+        let ids = view.sample_ids.clone().unwrap_or_default();
+        if ids.is_empty() || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+            return Err(host("Raw input view needs unique nonempty sample IDs"));
+        }
+        for request in &task.terminal_procedures {
+            if request.input_port != INPUT_PORT
+                || !request.role_inputs.is_empty()
+                || !self.admitted.contains(&request.operator)
+            {
+                return Err(host("Undeclared procedure, port or input"));
+            }
+        }
+        Ok(ids)
+    }
+
+    fn lineage_id(parts: &[&str]) -> dag::Result<dag::LineageId> {
+        let id = parts.join(":");
+        if id.len() <= 128 {
+            return dag::LineageId::new(id);
+        }
+        let digest = Sha256::digest(serde_json::to_vec(parts)?);
+        dag::LineageId::new(format!("{}:{digest:x}", parts[0]))
+    }
+}
+
+impl dag::RuntimeController for ChartController {
+    fn controller_id(&self) -> &dag::ControllerId {
+        &self.id
+    }
+
+    fn invoke(&self, task: &dag::NodeTask) -> dag::Result<dag::NodeResult> {
+        let ids = self.check_task(task)?;
+        let width = self.source.cols;
+        let mut x = Vec::with_capacity(ids.len() * width);
+        for id in &ids {
+            let row = *self
+                .rows
+                .get(id.as_str())
+                .ok_or_else(|| host("Unknown raw sample ID"))?;
+            x.extend_from_slice(&self.source.x[row * width..(row + 1) * width]);
+        }
+        let procedure_results = task
+            .terminal_procedures
+            .iter()
+            .map(|request| {
+                let outputs = run_n4m_procedure(
+                    &self.admitted,
+                    &request.operator,
+                    &request.params,
+                    &x,
+                    ids.len(),
+                    width,
+                )
+                .map_err(|error| host(error.to_string()))?;
+                Ok(dag::TerminalProcedureResult {
+                    port_name: request.port_name.clone(),
+                    sample_ids: ids.clone(),
+                    outputs,
+                    role_sample_ids: BTreeMap::new(),
+                })
+            })
+            .collect::<dag::Result<Vec<_>>>()?;
+        let node = &task.node_plan;
+        let handle = {
+            let mut next = self
+                .next_handle
+                .lock()
+                .map_err(|_| host("chart controller lock poisoned"))?;
+            let handle = *next;
+            *next += 1;
+            handle
+        };
+        self.calls
+            .lock()
+            .map_err(|_| host("chart controller lock poisoned"))?
+            .push(ProcedureChartCall {
+                phase: serde_json::to_value(task.phase)?
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                node_id: node.node_id.to_string(),
+                sample_ids: ids.iter().map(|id| id.as_str().to_owned()).collect(),
+                procedures: task
+                    .terminal_procedures
+                    .iter()
+                    .map(|request| request.operator.clone())
+                    .collect(),
+            });
+        let phase = serde_json::to_value(task.phase)?;
+        let variant = task.variant_id.as_ref().map_or("base", |id| id.as_str());
+        let record_id = Self::lineage_id(&[
+            "lineage:methods-procedure-chart",
+            task.run_id.as_str(),
+            node.node_id.as_str(),
+            phase.as_str().unwrap_or_default(),
+            variant,
+        ])?;
+        Ok(dag::NodeResult {
+            schema_version: None,
+            node_id: node.node_id.clone(),
+            outputs: BTreeMap::from([(
+                "x_out".to_owned(),
+                dag::HandleRef {
+                    handle,
+                    kind: dag::HandleKind::Data,
+                    owner_controller: self.id.clone(),
+                },
+            )]),
+            predictions: Vec::new(),
+            classification_probabilities: Vec::new(),
+            observation_predictions: Vec::new(),
+            aggregated_predictions: Vec::new(),
+            explanations: Vec::new(),
+            shape_deltas: Vec::new(),
+            artifacts: Vec::new(),
+            artifact_handles: BTreeMap::new(),
+            consumed_data_views: BTreeMap::new(),
+            fit_influence_diagnostics: Vec::new(),
+            regression_targets: Vec::new(),
+            procedure_results,
+            lineage: dag::LineageRecord {
+                target_domain: None,
+                record_id,
+                run_id: task.run_id.clone(),
+                node_id: node.node_id.clone(),
+                phase: task.phase,
+                controller_id: self.id.clone(),
+                controller_version: self.runtime.controller_version.clone(),
+                variant_id: task.variant_id.clone(),
+                fold_id: task.fold_id.clone(),
+                branch_path: task.branch_path.clone(),
+                input_lineage: Vec::new(),
+                artifact_refs: Vec::new(),
+                params_fingerprint: node.params_fingerprint.clone(),
+                data_model_shape_fingerprint: None,
+                aggregation_policy_fingerprint: None,
+                seed: task.seed,
+                unsafe_flags: BTreeSet::new(),
+                metrics: BTreeMap::new(),
+                loss_attestations: Vec::new(),
+                early_stopping_records: Vec::new(),
+            },
+        })
+    }
+}
+
+/// Every step is a chart naming one controller; every data binding reads the
+/// one raw source. Returns `(source_id, controller_id)`.
+fn chart_recipe(dsl_json: &str) -> Result<(String, String)> {
+    let dsl: Value = serde_json::from_str(dsl_json)
+        .map_err(|error| ProcedureChartError::Input(format!("dsl is not JSON: {error}")))?;
+    let steps = match dsl.get("steps").and_then(Value::as_array) {
+        Some(steps) if dsl.get("id").is_some_and(Value::is_string) && !steps.is_empty() => steps,
+        _ => return input("dsl must be a DAG-ML pipeline DSL object with steps."),
+    };
+    if !steps
+        .iter()
+        .all(|step| step.get("kind") == Some(&json!("chart")))
+    {
+        return input(
+            "A procedure-chart recipe holds chart steps only; models and fitted transforms use the fitted workflows.",
+        );
+    }
+    let sources = dsl
+        .get("data_bindings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|binding| binding.get("source_ids").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>();
+    let [source] = sources.into_iter().collect::<Vec<_>>()[..] else {
+        return input("The chart data bindings must read exactly one raw source.");
+    };
+    let controllers = steps
+        .iter()
+        .map(|step| {
+            step.pointer("/metadata/controller_id")
+                .and_then(Value::as_str)
+        })
+        .collect::<BTreeSet<_>>();
+    let [Some(controller)] = controllers.into_iter().collect::<Vec<_>>()[..] else {
+        return input(
+            "Every chart step names the same Methods chart controller in metadata.controller_id.",
+        );
+    };
+    Ok((source.to_owned(), controller.to_owned()))
+}
+
+fn registry(manifests: &[dag::ControllerManifest]) -> Result<dag::ControllerRegistry> {
+    let mut registry = dag::ControllerRegistry::new();
+    for manifest in manifests {
+        registry.register(manifest.clone()).map_err(owner)?;
+    }
+    Ok(registry)
+}
+
+fn runtime_registry(controller: ChartController) -> Result<dag::RuntimeControllerRegistry> {
+    let mut controllers = dag::RuntimeControllerRegistry::new();
+    controllers.register(Box::new(controller)).map_err(owner)?;
+    Ok(controllers)
+}
+
+fn envelope(text: &str, label: &str) -> Result<dag::ExternalDataPlanEnvelope> {
+    let envelope: dag::ExternalDataPlanEnvelope =
+        dag::deserialize_external_contract(text, label, dag::DagMlError::CampaignValidation)
+            .map_err(owner)?;
+    envelope.validate().map_err(owner)?;
+    Ok(envelope)
+}
+
+fn data_provider_id() -> Result<dag::ControllerId> {
+    dag::ControllerId::new("controller:data.provider").map_err(owner)
+}
+
+/// A procedure-only chart recipe: the exact DSL and REFIT training envelope
+/// texts, the ordered training sample IDs and the package ID.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcedureChartRecipe<'a> {
+    pub dsl_json: &'a str,
+    pub training_envelope_json: &'a str,
+    pub training_sample_ids: &'a [String],
+    pub package_id: &'a str,
+}
+
+/// One REFIT run: the exact DAG-ML record and package texts (both validated),
+/// the recipe texts, the signed controller manifests, the executing Methods
+/// runtime and the controller invocations.
+#[derive(Clone, Debug)]
+pub struct ProcedureChartRun {
+    pub record_json: String,
+    pub package_json: String,
+    pub record: dag::InitialRefitProcedureRecord,
+    pub dsl_json: String,
+    pub controller_manifests_json: String,
+    pub training_envelope_json: String,
+    pub training_sample_ids_json: String,
+    pub runtime: ProcedureChartRuntime,
+    pub calls: Vec<ProcedureChartCall>,
+}
+
+/// Run a procedure-only chart recipe once (DAG-ML initial full refit, no
+/// splitter) on raw rows.
+pub fn run_procedure_charts(
+    recipe: ProcedureChartRecipe<'_>,
+    source: &ProcedureChartSource,
+) -> Result<ProcedureChartRun> {
+    let (source_id, controller_id) = chart_recipe(recipe.dsl_json)?;
+    let ids = recipe.training_sample_ids;
+    if ids.is_empty() {
+        return input("recipe.training_sample_ids must list the sample IDs of the run.");
+    }
+    if recipe.package_id.is_empty() {
+        return input("recipe.package_id is required.");
+    }
+    let controller = ChartController::new(&controller_id, &source_id, source, None)?;
+    let manifests = vec![controller.manifest()?];
+    let manifests_json = serde_json::to_string(&manifests).map_err(owner)?;
+    let training_envelope = envelope(
+        recipe.training_envelope_json,
+        "procedure chart training envelope",
+    )?;
+    let sample_ids = ids
+        .iter()
+        .map(|id| dag::SampleId::new(id.as_str()))
+        .collect::<dag::Result<Vec<_>>>()
+        .map_err(owner)?;
+    let spec = dag::parse_pipeline_dsl_json(recipe.dsl_json.as_bytes()).map_err(owner)?;
+    let plan = dag::build_explicit_phase_plan(
+        &spec,
+        &training_envelope,
+        &registry(&manifests)?,
+        dag::Phase::Refit,
+        Some(&sample_ids),
+    )
+    .map_err(owner)?;
+    let provider = dag::ExplicitPhaseDataProvider::new(
+        data_provider_id()?,
+        training_envelope.clone(),
+        Some(sample_ids.clone()),
+    )
+    .map_err(owner)?;
+    let runtime = controller.runtime.clone();
+    let calls = controller.call_log();
+    let root_seed = plan.campaign.root_seed.unwrap_or(0);
+    let controllers = runtime_registry(controller)?;
+    let run_id = dag::RunId::new(format!("run:{}:REFIT:in-process", spec.id)).map_err(owner)?;
+    let execution = dag::execute_initial_full_refit(dag::InitialFullRefitExecutionInput {
+        package_id: recipe.package_id.to_owned(),
+        run_id,
+        plan: &plan,
+        training_envelope: &training_envelope,
+        training_sample_ids: &sample_ids,
+        controllers: &controllers,
+        data_provider: &provider,
+        root_seed: Some(root_seed),
+        resource_limits: None,
+        scheduler: dag::InitialRefitScheduler::Sequential,
+    })
+    .map_err(owner)?;
+    let record = execution.procedure_record.ok_or_else(|| {
+        ProcedureChartError::Owner(
+            "DAG-ML returned no procedure record: the recipe binds no procedure".into(),
+        )
+    })?;
+    let record_json = serde_json::to_string(&record).map_err(owner)?;
+    let package_json = serde_json::to_string(&execution.package).map_err(owner)?;
+    dag::validate_initial_refit_procedure_record_json(&record_json, Some(&package_json), None)
+        .map_err(owner)?;
+    let calls = logged(&calls)?;
+    Ok(ProcedureChartRun {
+        record_json,
+        package_json,
+        record,
+        dsl_json: recipe.dsl_json.to_owned(),
+        controller_manifests_json: manifests_json,
+        training_envelope_json: recipe.training_envelope_json.to_owned(),
+        training_sample_ids_json: serde_json::to_string(ids).map_err(owner)?,
+        runtime,
+        calls,
+    })
+}
+
+fn logged(calls: &Mutex<Vec<ProcedureChartCall>>) -> Result<Vec<ProcedureChartCall>> {
+    calls
+        .lock()
+        .map(|calls| calls.clone())
+        .map_err(|_| ProcedureChartError::Owner("chart controller lock poisoned".into()))
+}
+
+/// The outcome of a self-referenced PREDICT replay.
+#[derive(Clone, Debug)]
+pub struct ProcedureChartReplay {
+    pub outcome: dag::InitialRefitReplayOutcome,
+    pub calls: Vec<ProcedureChartCall>,
+}
+
+/// Self-referenced PREDICT replay of a fit-free procedure-only package on a new
+/// cohort: no hydration, the procedures re-estimate everything from the cohort
+/// rows. `cohort_json` is DAG-ML's predict-cohort construction request.
+pub fn replay_procedure_charts(
+    package_json: &str,
+    cohort_json: &str,
+    source: &ProcedureChartSource,
+    run_id: Option<&str>,
+) -> Result<ProcedureChartReplay> {
+    let package = dag::InitialFullRefitPackage::from_json(package_json).map_err(owner)?;
+    let raw: Value = serde_json::from_str(package_json).map_err(owner)?;
+    let manifests = raw
+        .pointer("/effective_plan/controller_manifests")
+        .and_then(Value::as_object)
+        .map(|manifests| manifests.values().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let outputs = raw
+        .get("procedure_outputs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let [manifest] = manifests[..] else {
+        return input("Only a procedure-only chart package replays here.");
+    };
+    if manifest.get("operator_kind") != Some(&json!("chart")) || outputs.is_empty() {
+        return input("Only a procedure-only chart package replays here.");
+    }
+    let sources = raw
+        .pointer("/effective_plan/node_plans")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|nodes| nodes.values())
+        .filter_map(|node| node.get("data_bindings").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|binding| binding.get("source_ids").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>();
+    let [source_id] = sources.into_iter().collect::<Vec<_>>()[..] else {
+        return input("The chart data bindings must read exactly one raw source.");
+    };
+    let controller_id = manifest
+        .get("controller_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let controller = ChartController::new(
+        &controller_id,
+        source_id,
+        source,
+        manifest.get("controller_version").and_then(Value::as_str),
+    )?;
+    let request: dag::PredictCohortConstructionRequest = dag::deserialize_external_contract(
+        cohort_json,
+        "procedure chart predict cohort",
+        dag::DagMlError::CampaignValidation,
+    )
+    .map_err(owner)?;
+    let predict_envelope = package
+        .predict_envelope(request.derive().map_err(owner)?)
+        .map_err(owner)?;
+    let provider =
+        dag::ExplicitPhaseDataProvider::new(data_provider_id()?, predict_envelope.clone(), None)
+            .map_err(owner)?;
+    let output_ids = outputs
+        .iter()
+        .filter_map(|output| output.get("output_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let calls = controller.call_log();
+    let controllers = runtime_registry(controller)?;
+    let store = dag::InMemoryArtifactStore::new();
+    let run_id = run_id.map_or_else(
+        || format!("run:{}:PREDICT", package.package_id),
+        str::to_owned,
+    );
+    let replay = dag::execute_initial_full_refit_prediction(dag::InitialRefitReplayInput {
+        package: &package,
+        envelope: &predict_envelope,
+        output_ids: &output_ids,
+        run_id: dag::RunId::new(run_id).map_err(owner)?,
+        controllers: &controllers,
+        data_provider: &provider,
+        artifact_store: &store,
+    })
+    .map_err(owner)?;
+    Ok(ProcedureChartReplay {
+        outcome: replay.outcome,
+        calls: logged(&calls)?,
+    })
+}
+
+/// DAG-ML validation of a stored record alone, against its package, or against
+/// the record of a cold re-fit.
+pub fn validate_procedure_chart_record(
+    record_json: &str,
+    package_json: Option<&str>,
+    reproduction_json: Option<&str>,
+) -> Result<()> {
+    dag::validate_initial_refit_procedure_record_json(record_json, package_json, reproduction_json)
+        .map(|_| ())
+        .map_err(owner)
+}
+
+/// A raw input referenced by a results-only archive: `id` and the input's
+/// `sha256.raw.v1` owner identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcedureChartInput {
+    pub id: String,
+    pub identity: OwnerIdentity,
+}
+
+/// The archive member texts, in the DAG-ML member order of
+/// `PROCEDURE_RESULTS_CONTENT_TYPES` (record, dsl, controller manifests,
+/// training envelope, training sample IDs), with Core's artifact IDs and paths.
+const MEMBERS: [(&str, &str, &str); 5] = [
+    ("record", "result", "dagml/procedure_record.json"),
+    ("dsl", "dsl", "recipe/dsl.json"),
+    (
+        "controller_manifests",
+        "controllers",
+        "recipe/controller_manifests.json",
+    ),
+    (
+        "training_envelope",
+        "envelope",
+        "recipe/training_envelope.json",
+    ),
+    (
+        "training_sample_ids",
+        "training_sample_ids",
+        "recipe/training_sample_ids.json",
+    ),
+];
+
+fn content_type(member: &str) -> Result<&'static dag::ProcedureResultsContentType> {
+    dag::PROCEDURE_RESULTS_CONTENT_TYPES
+        .iter()
+        .find(|declared| declared.member == member)
+        .ok_or_else(|| {
+            ProcedureChartError::Owner(format!(
+                "DAG-ML declares no results-only content type for member `{member}`"
+            ))
+        })
+}
+
+fn facet_kind(kind: dag::ArtifactFacetKind) -> Result<ArtifactKind> {
+    match kind {
+        dag::ArtifactFacetKind::Result => Ok(ArtifactKind::Result),
+        dag::ArtifactFacetKind::Recipe => Ok(ArtifactKind::Recipe),
+        other => Err(ProcedureChartError::Owner(format!(
+            "DAG-ML declares an unsupported results-only facet kind {other:?}"
+        ))),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_input_id(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+impl ProcedureChartRun {
+    fn member_text(&self, member: &str) -> &str {
+        match member {
+            "record" => &self.record_json,
+            "dsl" => &self.dsl_json,
+            "controller_manifests" => &self.controller_manifests_json,
+            "training_envelope" => &self.training_envelope_json,
+            _ => &self.training_sample_ids_json,
+        }
+    }
+}
+
+/// Seal a results-only `.n4a`: the exact record and the recipe that reproduces
+/// it (DSL, signed controller manifests, training envelope, training sample
+/// IDs), plus a reference to every raw input by its owner identity. No package,
+/// state, artifact or input value is stored. The inputs must cover every
+/// `data_content_fingerprint` the record binds. Returns the archive bytes.
+pub fn seal_procedure_chart_results(
+    run: &ProcedureChartRun,
+    inputs: &[ProcedureChartInput],
+    budget: N4aMemoryBudget,
+) -> Result<Vec<u8>> {
+    let envelope_type = content_type("training_envelope")?;
+    let envelope_version = serde_json::from_str::<Value>(&run.training_envelope_json)
+        .map_err(owner)?
+        .get("schema_version")
+        .map_or(Some(1), Value::as_u64);
+    if envelope_version != Some(u64::from(envelope_type.version)) {
+        return input(format!(
+            "The training envelope declares schema_version {envelope_version:?}; a results-only archive stores the {} version {} REFIT training envelope.",
+            envelope_type.id, envelope_type.version
+        ));
+    }
+    let record = dag::validate_initial_refit_procedure_record_json(&run.record_json, None, None)
+        .map_err(owner)?;
+    if inputs.is_empty()
+        || inputs.iter().any(|input| {
+            !is_input_id(&input.id)
+                || input.identity.fingerprint_profile != RAW_PROFILE
+                || !is_sha256(&input.identity.fingerprint)
+        })
+    {
+        return input("inputs must be [{ id, identity }] with a sha256.raw.v1 owner identity.");
+    }
+    let declared = inputs
+        .iter()
+        .map(|input| input.identity.fingerprint.as_str())
+        .collect::<BTreeSet<_>>();
+    let bound = serde_json::to_value(&record.input_data_identities).map_err(owner)?;
+    let bound = bound
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|identity| {
+            identity
+                .get("data_content_fingerprint")
+                .and_then(Value::as_str)
+        })
+        .collect::<Vec<_>>();
+    if bound.is_empty()
+        || !bound
+            .iter()
+            .all(|fp| fp.is_some_and(|fp| declared.contains(fp)))
+    {
+        return input("The inputs must reference every raw input content the record binds.");
+    }
+    let mut members = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut links = Vec::new();
+    for (member, artifact_id, path) in MEMBERS {
+        let declared = content_type(member)?;
+        let bytes = run.member_text(member).as_bytes();
+        if bytes.is_empty() {
+            return input(format!("run.{member} must be exact JSON text."));
+        }
+        let kind = facet_kind(declared.kind)?;
+        members.push(N4aMember {
+            path: path.to_owned(),
+            byte_length: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+        });
+        if kind == ArtifactKind::Recipe {
+            links.push(N4aLink {
+                id: format!("link:{artifact_id}"),
+                owner: "dag-ml".into(),
+                relation: "recipe_of".into(),
+                source_artifact: artifact_id.into(),
+                target_artifact: MEMBERS[0].1.into(),
+            });
+        }
+        artifacts.push(N4aArtifact {
+            id: artifact_id.into(),
+            kind: kind.clone(),
+            owner: "dag-ml".into(),
+            content_type: ContentType {
+                id: declared.id.into(),
+                version: declared.version,
+            },
+            identity: OwnerIdentity {
+                owner: "dag-ml".into(),
+                schema: declared.id.into(),
+                schema_version: declared.version,
+                fingerprint_profile: declared.fingerprint_profile.into(),
+                fingerprint: if kind == ArtifactKind::Result {
+                    record.record_fingerprint.clone()
+                } else {
+                    sha256_hex(bytes)
+                },
+            },
+            storage: N4aStorage::Embedded {
+                root_member: path.into(),
+                member_paths: vec![path.into()],
+            },
+            requirements: None,
+        });
+    }
+    for item in inputs {
+        artifacts.push(N4aArtifact {
+            id: format!("input.{}", item.id),
+            kind: ArtifactKind::Dataset,
+            owner: item.identity.owner.clone(),
+            content_type: ContentType {
+                id: item.identity.schema.clone(),
+                version: item.identity.schema_version,
+            },
+            identity: item.identity.clone(),
+            storage: N4aStorage::Reference {
+                root_sha256: Some(item.identity.fingerprint.clone()),
+            },
+            requirements: None,
+        });
+        links.push(N4aLink {
+            id: format!("link:input.{}", item.id),
+            owner: "dag-ml".into(),
+            relation: "dataset_of".into(),
+            source_artifact: format!("input.{}", item.id),
+            target_artifact: MEMBERS[0].1.into(),
+        });
+    }
+    let manifest = N4aManifest {
+        schema: "nirs4all.n4a.container.v1".into(),
+        schema_version: 1,
+        minimum_reader_version: 1,
+        container_id: format!("container:{}.procedure-results", record.package_id),
+        required_features: Vec::new(),
+        physical_profile: "zip-stored.v1".into(),
+        members,
+        artifacts,
+        links,
+        entrypoints: Vec::new(),
+    };
+    let member_inputs = MEMBERS
+        .iter()
+        .map(|(member, _, path)| N4aMemberInput {
+            path,
+            bytes: run.member_text(member).as_bytes(),
+        })
+        .collect();
+    write_n4a_bytes(
+        N4aWriteRequest {
+            manifest,
+            members: member_inputs,
+        },
+        budget,
+    )
+    .map(|(_, bytes)| bytes)
+    .map_err(owner)
+}
+
+/// The texts and input references of a results-only `.n4a`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcedureChartArchive {
+    pub record_json: String,
+    pub dsl_json: String,
+    pub controller_manifests_json: String,
+    pub training_envelope_json: String,
+    pub training_sample_ids_json: String,
+    pub inputs: Vec<ProcedureChartInput>,
+}
+
+/// Read a results-only `.n4a`. Each member is found by its DAG-ML content type,
+/// never by path, and must carry the declared kind and identity; DAG-ML then
+/// validates the record alone. Readable is not executable: only
+/// [`reproduce_procedure_chart_results`] establishes the recipe.
+pub fn open_procedure_chart_results(
+    bytes: &[u8],
+    budget: N4aMemoryBudget,
+) -> Result<ProcedureChartArchive> {
+    let container = open_n4a_bytes(bytes, budget).map_err(owner)?;
+    let manifest: N4aManifest =
+        serde_json::from_slice(container.manifest_bytes()).map_err(owner)?;
+    let mut texts = BTreeMap::new();
+    for (member, _, _) in MEMBERS {
+        let declared = content_type(member)?;
+        let found = manifest
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.content_type.id == declared.id)
+            .collect::<Vec<_>>();
+        let [artifact] = found[..] else {
+            return Err(ProcedureChartError::Owner(
+                if found.is_empty() && member == "record" {
+                    "This .n4a holds no DAG-ML procedure record.".into()
+                } else {
+                    format!(
+                        "This .n4a must hold exactly one {} artifact; it holds {}.",
+                        declared.id,
+                        found.len()
+                    )
+                },
+            ));
+        };
+        let id = &artifact.id;
+        if artifact.owner != "dag-ml" || artifact.content_type.version != declared.version {
+            return Err(ProcedureChartError::Owner(format!(
+                "Artifact `{id}` declares {} version {} of owner {}; DAG-ML declares dag-ml version {}.",
+                declared.id, artifact.content_type.version, artifact.owner, declared.version
+            )));
+        }
+        if artifact.kind != facet_kind(declared.kind)? {
+            return Err(ProcedureChartError::Owner(format!(
+                "Artifact `{id}` ({}) is stored as {:?}; DAG-ML declares it a {:?}.",
+                declared.id, artifact.kind, declared.kind
+            )));
+        }
+        let identity = &artifact.identity;
+        if identity.owner != "dag-ml"
+            || identity.schema != declared.id
+            || identity.schema_version != declared.version
+            || identity.fingerprint_profile != declared.fingerprint_profile
+        {
+            return Err(ProcedureChartError::Owner(format!(
+                "Artifact `{id}` does not carry the DAG-ML {} identity ({}).",
+                declared.id, declared.fingerprint_profile
+            )));
+        }
+        let root = match &artifact.storage {
+            N4aStorage::Embedded {
+                root_member,
+                member_paths,
+            } if member_paths.len() == 1 && member_paths[0] == *root_member => root_member,
+            _ => {
+                return Err(ProcedureChartError::Owner(format!(
+                    "Artifact `{id}` ({}) must embed exactly its root member.",
+                    declared.id
+                )))
+            }
+        };
+        let member_bytes = container
+            .member(root)
+            .ok_or_else(|| ProcedureChartError::Owner(format!("member `{root}` is absent")))?
+            .bytes;
+        if declared.fingerprint_profile == RAW_PROFILE
+            && sha256_hex(member_bytes) != identity.fingerprint
+        {
+            return Err(ProcedureChartError::Owner(format!(
+                "Artifact `{id}` bytes differ from its {RAW_PROFILE} identity."
+            )));
+        }
+        let text = std::str::from_utf8(member_bytes).map_err(owner)?;
+        texts.insert(member, (text.to_owned(), identity.fingerprint.clone()));
+    }
+    let (record_json, record_identity) = texts.remove("record").unwrap_or_default();
+    let record = dag::validate_initial_refit_procedure_record_json(&record_json, None, None)
+        .map_err(owner)?;
+    if record.record_fingerprint != record_identity {
+        return Err(ProcedureChartError::Owner(
+            "The record artifact declares another record identity than its record_fingerprint."
+                .into(),
+        ));
+    }
+    let mut text = |member: &str| {
+        texts
+            .remove(member)
+            .map(|(text, _)| text)
+            .unwrap_or_default()
+    };
+    Ok(ProcedureChartArchive {
+        record_json,
+        dsl_json: text("dsl"),
+        controller_manifests_json: text("controller_manifests"),
+        training_envelope_json: text("training_envelope"),
+        training_sample_ids_json: text("training_sample_ids"),
+        inputs: manifest
+            .artifacts
+            .iter()
+            .filter(|artifact| {
+                artifact.kind == ArtifactKind::Dataset
+                    && matches!(artifact.storage, N4aStorage::Reference { .. })
+            })
+            .map(|artifact| ProcedureChartInput {
+                id: artifact
+                    .id
+                    .strip_prefix("input.")
+                    .unwrap_or(&artifact.id)
+                    .to_owned(),
+                identity: artifact.identity.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// Cold re-fit of a sealed results-only `.n4a` on its stored raw input: the
+/// archived recipe runs again with a fresh chart host, which must sign the same
+/// Methods runtime, and DAG-ML validates the archived record against the fresh
+/// record as a reproduction. Returns the archived texts and the fresh run.
+pub fn reproduce_procedure_chart_results(
+    bytes: &[u8],
+    source: &ProcedureChartSource,
+    budget: N4aMemoryBudget,
+) -> Result<(ProcedureChartArchive, ProcedureChartRun)> {
+    let archived = open_procedure_chart_results(bytes, budget)?;
+    let record =
+        dag::InitialRefitProcedureRecord::from_json(&archived.record_json).map_err(owner)?;
+    let ids: Vec<String> =
+        serde_json::from_str(&archived.training_sample_ids_json).map_err(owner)?;
+    let run = run_procedure_charts(
+        ProcedureChartRecipe {
+            dsl_json: &archived.dsl_json,
+            training_envelope_json: &archived.training_envelope_json,
+            training_sample_ids: &ids,
+            package_id: &format!("{}.reproduction", record.package_id),
+        },
+        source,
+    )?;
+    let fresh: Value = serde_json::from_str(&run.controller_manifests_json).map_err(owner)?;
+    let stored: Value = serde_json::from_str(&archived.controller_manifests_json).map_err(owner)?;
+    if fresh != stored {
+        return Err(ProcedureChartError::Owner(format!(
+            "This process signs another Methods runtime or admits other procedures ({}); its re-fit is another recipe, not a reproduction.",
+            run.runtime.controller_version
+        )));
+    }
+    validate_procedure_chart_record(&archived.record_json, None, Some(&run.record_json))?;
+    Ok((archived, run))
+}
