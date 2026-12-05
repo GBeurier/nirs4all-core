@@ -46,9 +46,22 @@
 //! Any other step is refused by name: its output columns have no axis that
 //! Methods states (for example a discretizer, whose outputs are bin codes).
 //! Sample filters are identity at transform time.
+//!
+//! Projections. [`N4mRolePipeline::component_scores`] returns the output of
+//! a recipe whose last transformer projects the spectra onto components
+//! (for example the LVSE / GCU spectral encoding role): the typed
+//! `component_scores` result, one row per input sample ID and one column per
+//! component in the output order of Methods, numbered from 1. That number is
+//! the output order, not a spectral coordinate.
+//!
+//! Row inputs. [`RowInputs`] carries the named per-sample inputs of the
+//! Methods fit-input contract that a typed fit or transform routes to the
+//! steps declaring them: `external_parameter` (Methods ABI 2.28, the
+//! measured d of EPO). Its sample IDs must be the spectra sample IDs in the
+//! same order; any other alignment is refused, never reordered.
 
 use super::{matrix, native, recipe_step, roles, Context, N4mRolePipeline, RoleTarget, Value};
-use n4m::roles::{Estimator, FitInput, InputRequirement, MethodResult, RoleStepInfo};
+use n4m::roles::{Estimator, FitInput, FitInputs, InputRequirement, MethodResult, RoleStepInfo};
 
 /// `N4M_CAP_COLUMN_ALIGNED` (Methods ABI 2.24): output column j of the
 /// fitted transformer or selector is input axis position j.
@@ -102,6 +115,68 @@ impl Spectra {
         }
         Ok(())
     }
+}
+
+/// One value per sample, keyed by sample ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowValues {
+    pub sample_ids: Vec<String>,
+    pub values: Vec<f64>,
+}
+
+/// Named per-sample inputs of a typed fit or transform (see the module
+/// documentation). Methods validates the values and refuses an input that
+/// no step of the recipe declares.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RowInputs {
+    /// The Methods `external_parameter` input (ABI 2.28): the measured value
+    /// of each sample, the external d of EPO.
+    pub external_parameter: Option<RowValues>,
+}
+
+impl RowInputs {
+    /// The external parameter values in the row order of `spectra`.
+    fn external_parameter_of<'a>(&'a self, spectra: &Spectra) -> Result<Option<&'a [f64]>, String> {
+        let Some(input) = &self.external_parameter else {
+            return Ok(None);
+        };
+        if input.sample_ids != spectra.sample_ids {
+            return Err(
+                "external_parameter is not aligned to the spectra: its sample IDs must be \
+                        the spectra sample IDs, in the same order"
+                    .into(),
+            );
+        }
+        if input.values.len() != input.sample_ids.len() {
+            return Err(format!(
+                "external_parameter has {} values for {} sample IDs",
+                input.values.len(),
+                input.sample_ids.len()
+            ));
+        }
+        Ok(Some(&input.values))
+    }
+}
+
+/// The typed `component_scores` result of a projection (see
+/// [`N4mRolePipeline::component_scores`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentScores {
+    /// The input sample IDs, in order.
+    pub sample_ids: Vec<String>,
+    /// Row-major scores, `sample_ids.len()` x `components.len()`.
+    pub values: Vec<f64>,
+    /// The output order of each column, from 1.
+    pub components: Vec<i64>,
+}
+
+impl ComponentScores {
+    /// Result name of the wire record.
+    pub const NAME: &'static str = "component_scores";
+    /// Unit of [`Self::components`].
+    pub const AXIS_UNIT: &'static str = "component index";
+    /// Provenance of [`Self::components`]: the Methods output order.
+    pub const AXIS_PROVENANCE: &'static str = "One-based output order";
 }
 
 /// The typed `calibration-keep-mask` result of a fit (input partition
@@ -235,7 +310,22 @@ impl N4mRolePipeline {
         y: &RoleTarget,
         feature_names: Option<&[&str]>,
     ) -> Result<Self, String> {
+        Self::fit_spectra_with_rows(recipe, spectra, y, feature_names, &RowInputs::default())
+    }
+
+    /// [`Self::fit_spectra`] with named per-sample inputs, aligned by sample
+    /// ID and routed to the steps that declare them (Methods validates them).
+    /// Refused with `sample_augmentation`: generated rows have no measured
+    /// row inputs.
+    pub fn fit_spectra_with_rows(
+        recipe: &Value,
+        spectra: &Spectra,
+        y: &RoleTarget,
+        feature_names: Option<&[&str]>,
+        rows: &RowInputs,
+    ) -> Result<Self, String> {
         spectra.check()?;
+        let external_parameter = rows.external_parameter_of(spectra)?;
         let ctx = Context::new().map_err(native)?;
         let mut uses_axis = false;
         for token in recipe
@@ -249,6 +339,13 @@ impl N4mRolePipeline {
             uses_axis |= info.input(FitInput::Axis) != InputRequirement::None;
         }
         let augmented = super::augmentation::augment(&ctx, recipe, spectra, y)?;
+        if augmented.is_some() && external_parameter.is_some() {
+            return Err(
+                "external_parameter is unsupported with sample_augmentation: the generated \
+                        rows have no measured value"
+                    .into(),
+            );
+        }
         let (values, rows, target) = match &augmented {
             Some(training) => (&training.values, training.rows, &training.target),
             None => (&spectra.values, spectra.rows(), y),
@@ -261,6 +358,7 @@ impl N4mRolePipeline {
             feature_names,
             target,
             uses_axis.then_some(spectra.axis.as_slice()),
+            external_parameter,
         )?;
         fitted.fit_axis = Some((spectra.axis.clone(), spectra.axis_unit.clone()));
         fitted.sample_augmentation = augmented.map(|training| training.record);
@@ -349,7 +447,21 @@ impl N4mRolePipeline {
         spectra: &Spectra,
         feature_names: Option<&[&str]>,
     ) -> Result<TransformedSpectra, String> {
+        self.transform_spectra_with_rows(spectra, feature_names, &RowInputs::default())
+    }
+
+    /// [`Self::transform_spectra`] with the named per-sample inputs of the
+    /// held-out rows (aligned by sample ID). The steps that declare one
+    /// transform with it (EPO with the measured d of each row); without it
+    /// they apply their calibration-only transform.
+    pub fn transform_spectra_with_rows(
+        &self,
+        spectra: &Spectra,
+        feature_names: Option<&[&str]>,
+        rows: &RowInputs,
+    ) -> Result<TransformedSpectra, String> {
         spectra.check()?;
+        let external_parameter = rows.external_parameter_of(spectra)?;
         if let Some((axis, unit)) = &self.fit_axis {
             if *axis != spectra.axis || *unit != spectra.axis_unit {
                 return Err("held-out spectra must be on the fitted axis and unit".into());
@@ -467,11 +579,7 @@ impl N4mRolePipeline {
                 fit_axis_verified,
             });
         }
-        let x = matrix(&spectra.values, spectra.rows(), spectra.cols())?;
-        let out = self
-            .pipeline
-            .transform(&ctx, x, feature_names)
-            .map_err(native)?;
+        let out = self.transform_rows(&ctx, spectra, feature_names, external_parameter)?;
         if out.rows != spectra.rows() || out.cols != axis.len() {
             return Err(format!(
                 "transform returned {} x {} values for {} rows on {} axis values",
@@ -489,6 +597,85 @@ impl N4mRolePipeline {
                 axis_unit: unit,
             },
             axis_steps,
+        })
+    }
+
+    fn transform_rows(
+        &self,
+        ctx: &Context,
+        spectra: &Spectra,
+        feature_names: Option<&[&str]>,
+        external_parameter: Option<&[f64]>,
+    ) -> Result<n4m::Matrix, String> {
+        let x = matrix(&spectra.values, spectra.rows(), spectra.cols())?;
+        match external_parameter {
+            None => self.pipeline.transform(ctx, x, feature_names),
+            Some(values) => self.pipeline.transform_with_inputs(
+                ctx,
+                &FitInputs::new(x).external_parameter(values),
+                feature_names,
+            ),
+        }
+        .map_err(native)
+    }
+
+    /// The `component_scores` of held-out `spectra`: the output of the
+    /// transformers and selectors when the last of them projects onto
+    /// components (its manifest does not declare `column_aligned`, as the
+    /// LVSE / GCU spectral encoding role). One row per input sample ID, in
+    /// order; the columns are numbered from 1 in the Methods output order.
+    /// The spectra must be on the axis and unit recorded by
+    /// [`Self::fit_spectra`] (refused after an untyped fit or a restore,
+    /// where the input axis cannot be verified). Column-aligned outputs are
+    /// spectra: use [`Self::transform_spectra`].
+    pub fn component_scores(
+        &self,
+        spectra: &Spectra,
+        feature_names: Option<&[&str]>,
+        rows: &RowInputs,
+    ) -> Result<ComponentScores, String> {
+        spectra.check()?;
+        let external_parameter = rows.external_parameter_of(spectra)?;
+        let Some((axis, unit)) = &self.fit_axis else {
+            return Err(
+                "component scores need the axis and unit recorded by fit_spectra; this \
+                        pipeline was fitted untyped or restored from an envelope"
+                    .into(),
+            );
+        };
+        if *axis != spectra.axis || *unit != spectra.axis_unit {
+            return Err("held-out spectra must be on the fitted axis and unit".into());
+        }
+        let steps = self.pipeline.steps().map_err(native)?;
+        let last = steps
+            .iter()
+            .take(steps.len().saturating_sub(1))
+            .rev()
+            .find(|step| step.role != roles::ROLE_SAMPLE_FILTER)
+            .ok_or("the recipe has no transformer: it produces no component scores")?;
+        let info = roles::method_info(&last.method_id).map_err(native)?;
+        if info.capabilities & CAP_COLUMN_ALIGNED != 0 {
+            return Err(format!(
+                "{} is column-aligned: its output is spectra on the input axis, not component \
+                 scores; use transform_spectra",
+                last.method_id
+            ));
+        }
+        let ctx = Context::new().map_err(native)?;
+        let out = self.transform_rows(&ctx, spectra, feature_names, external_parameter)?;
+        if out.rows != spectra.rows() || out.cols != last.n_features_out {
+            return Err(format!(
+                "transform returned {} x {} values for {} rows and {} components",
+                out.rows,
+                out.cols,
+                spectra.rows(),
+                last.n_features_out
+            ));
+        }
+        Ok(ComponentScores {
+            sample_ids: spectra.sample_ids.clone(),
+            values: out.data,
+            components: (1..=out.cols as i64).collect(),
         })
     }
 }
@@ -883,5 +1070,193 @@ mod tests {
             .calibration_retention()
             .unwrap_err()
             .contains("fit sample IDs"));
+    }
+
+    // Methods ABI 2.28: the measured d of each row (by sample ID) reaches EPO
+    // at fit and at transform, and a projection gives component scores.
+    fn by_id(ids: &[String], values: &[f64], cols: usize) -> Vec<(String, Vec<f64>)> {
+        let mut rows: Vec<(String, Vec<f64>)> = ids
+            .iter()
+            .cloned()
+            .zip(values.chunks(cols).map(<[f64]>::to_vec))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+
+    fn measured(spectra: &Spectra) -> RowInputs {
+        RowInputs {
+            external_parameter: Some(RowValues {
+                sample_ids: spectra.sample_ids.clone(),
+                values: spectra
+                    .sample_ids
+                    .iter()
+                    .map(|id| {
+                        let k: f64 = id.rsplit('-').next().unwrap().parse().unwrap();
+                        0.2 + 0.03 * k - 0.001 * k * k
+                    })
+                    .collect(),
+            }),
+        }
+    }
+
+    #[test]
+    fn external_parameter_reaches_epo_by_sample_id_and_projections_give_component_scores() {
+        if !configured() {
+            return;
+        }
+        let epo = recipe(json!({"class": "n4m:preprocessing.orthogonalization.epo",
+                                "params": {"scale": true}}));
+        let (fit, y) = retention_fit(&|k| k);
+        let (evaluate, _) = retention_fit(&|k| (k * 7) % 30);
+        let evaluate = Spectra {
+            sample_ids: evaluate
+                .sample_ids
+                .iter()
+                .map(|id| id.replace("cal", "ev"))
+                .collect(),
+            ..evaluate
+        };
+        let fitted =
+            N4mRolePipeline::fit_spectra_with_rows(&epo, &fit, &y, None, &measured(&fit)).unwrap();
+        let out = fitted
+            .transform_spectra_with_rows(&evaluate, None, &measured(&evaluate))
+            .unwrap();
+        assert_eq!(out.spectra.sample_ids, evaluate.sample_ids);
+        assert_eq!(out.spectra.axis, evaluate.axis);
+
+        // The same Methods pipeline called directly, with the same d.
+        let ctx = Context::new().unwrap();
+        let d = measured(&fit).external_parameter.unwrap().values;
+        let d_new = measured(&evaluate).external_parameter.unwrap().values;
+        let x = matrix(&fit.values, fit.rows(), fit.cols()).unwrap();
+        let RoleTarget::Values { data, .. } = &y else {
+            unreachable!()
+        };
+        let mut params = roles::Params::new(&ctx, "preprocessing.orthogonalization.epo").unwrap();
+        params.set("scale", &roles::ParamValue::Bool(true)).unwrap();
+        let mut ridge = roles::Params::new(&ctx, "models.regularized.ridge").unwrap();
+        ridge
+            .set("alpha", &roles::ParamValue::Double(0.125))
+            .unwrap();
+        let mut direct = roles::RolePipeline::new(
+            &ctx,
+            &[
+                ("preprocessing.orthogonalization.epo", Some(&params)),
+                ("models.regularized.ridge", Some(&ridge)),
+            ],
+        )
+        .unwrap();
+        direct
+            .fit(
+                &ctx,
+                &FitInputs::new(x)
+                    .y(matrix(data, fit.rows(), 1).unwrap())
+                    .external_parameter(&d),
+            )
+            .unwrap();
+        let expected = direct
+            .transform_with_inputs(
+                &ctx,
+                &FitInputs::new(matrix(&evaluate.values, evaluate.rows(), 3).unwrap())
+                    .external_parameter(&d_new),
+                None,
+            )
+            .unwrap();
+        assert_eq!(out.spectra.values, expected.data);
+        // Without the held-out d: EPO's calibration-only transform, not the same rows.
+        let calibration_only = fitted.transform_spectra(&evaluate, None).unwrap();
+        assert_ne!(calibration_only.spectra.values, out.spectra.values);
+
+        // Held-out alignment: reversed rows (and their d) give the same values by ID.
+        let reversed = Spectra {
+            sample_ids: evaluate.sample_ids.iter().rev().cloned().collect(),
+            values: evaluate.values.chunks(3).rev().flatten().copied().collect(),
+            ..evaluate.clone()
+        };
+        let again = fitted
+            .transform_spectra_with_rows(&reversed, None, &measured(&reversed))
+            .unwrap();
+        assert_eq!(
+            by_id(&again.spectra.sample_ids, &again.spectra.values, 3),
+            by_id(&out.spectra.sample_ids, &out.spectra.values, 3)
+        );
+        // A d keyed by other IDs, or in another order, is refused, never reordered.
+        let mut misaligned = measured(&evaluate);
+        misaligned
+            .external_parameter
+            .as_mut()
+            .unwrap()
+            .sample_ids
+            .reverse();
+        assert!(fitted
+            .transform_spectra_with_rows(&evaluate, None, &misaligned)
+            .unwrap_err()
+            .contains("not aligned"));
+        assert!(
+            N4mRolePipeline::fit_spectra_with_rows(&epo, &fit, &y, None, &measured(&evaluate))
+                .err()
+                .unwrap()
+                .contains("not aligned")
+        );
+        // A recipe without a step that takes it: Methods refuses the input.
+        let snv = recipe(json!({"class": "n4m:preprocessing.scatter.snv", "params": {}}));
+        assert!(
+            N4mRolePipeline::fit_spectra_with_rows(&snv, &fit, &y, None, &measured(&fit))
+                .err()
+                .unwrap()
+                .contains("not used by any step")
+        );
+        // EPO is column-aligned: its output is spectra, not component scores.
+        assert!(fitted
+            .component_scores(&evaluate, None, &measured(&evaluate))
+            .unwrap_err()
+            .contains("column-aligned"));
+
+        use n4m::decomposition::{SpectralEncoder, SpectralEncodingKind, SpectralEncodingOptions};
+        for (params, kind) in [
+            (
+                json!({"kind": "lvse", "width": 3, "rank": 2}),
+                SpectralEncodingKind::Lvse,
+            ),
+            (
+                json!({"kind": "gcu", "rank": 1, "max_iter": 100, "tol": 1e-8}),
+                SpectralEncodingKind::Gcu,
+            ),
+        ] {
+            let encoding = recipe(json!({
+                "class": "n4m:preprocessing.feature_selection.spectral_encoding", "params": params}));
+            let fitted = N4mRolePipeline::fit_spectra(&encoding, &fit, &y, None).unwrap();
+            let scores = fitted
+                .component_scores(&evaluate, None, &RowInputs::default())
+                .unwrap();
+            let mut options = SpectralEncodingOptions::new(kind);
+            match kind {
+                SpectralEncodingKind::Lvse => (options.width, options.rank) = (3, 2),
+                SpectralEncodingKind::Gcu => {
+                    (options.rank, options.iterations, options.tolerance) = (1, 100, 1e-8)
+                }
+            }
+            let mut encoder = SpectralEncoder::new(options).unwrap();
+            encoder
+                .fit(matrix(&fit.values, fit.rows(), 3).unwrap())
+                .unwrap();
+            let standalone = encoder
+                .transform(matrix(&evaluate.values, evaluate.rows(), 3).unwrap())
+                .unwrap();
+            assert_eq!(scores.values, standalone.data);
+            assert_eq!(scores.sample_ids, evaluate.sample_ids);
+            assert_eq!(
+                scores.components,
+                (1..=standalone.cols as i64).collect::<Vec<_>>()
+            );
+            // Not spectra: transform_spectra refuses the projection by name.
+            assert!(fitted.transform_spectra(&evaluate, None).is_err());
+            // After a restore the input axis cannot be verified.
+            assert!(restored(&fitted)
+                .component_scores(&evaluate, None, &RowInputs::default())
+                .unwrap_err()
+                .contains("recorded by fit_spectra"));
+        }
     }
 }

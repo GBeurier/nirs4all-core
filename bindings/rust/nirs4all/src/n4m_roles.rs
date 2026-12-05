@@ -48,7 +48,8 @@ pub use augmentation::{
     SAMPLE_AUGMENTATION_KEY,
 };
 pub use spectra::{
-    CalibrationRetention, Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra,
+    CalibrationRetention, ComponentScores, RowInputs, RowValues, Spectra, SpectralAxisBasis,
+    SpectralAxisStep, TransformedSpectra,
 };
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
@@ -363,7 +364,7 @@ impl N4mRolePipeline {
         y: &RoleTarget,
     ) -> Result<Self, String> {
         augmentation::refuse_declared(recipe, "fit_recipe")?;
-        Self::fit_target(recipe, x, rows, cols, feature_names, y, None)
+        Self::fit_target(recipe, x, rows, cols, feature_names, y, None, None)
     }
 
     /// [`Self::fit_recipe`], with `axis` (one value per column) as the
@@ -376,19 +377,31 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
         axis: Option<&[f64]>,
+        external_parameter: Option<&[f64]>,
     ) -> Result<Self, String> {
         let x_view = matrix(x, rows, cols)?;
-        fn with_axis<'a>(inputs: FitInputs<'a>, axis: Option<&'a [f64]>) -> FitInputs<'a> {
-            match axis {
+        fn with_rows<'a>(
+            inputs: FitInputs<'a>,
+            axis: Option<&'a [f64]>,
+            external_parameter: Option<&'a [f64]>,
+        ) -> FitInputs<'a> {
+            let inputs = match axis {
                 Some(axis) => inputs.axis(axis),
+                None => inputs,
+            };
+            match external_parameter {
+                Some(values) => inputs.external_parameter(values),
                 None => inputs,
             }
         }
         let (ids, class_names) = match y {
             RoleTarget::Values { data, cols } => {
                 let y_rows = data.len().checked_div(*cols).unwrap_or(0);
-                let inputs =
-                    with_axis(FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?), axis);
+                let inputs = with_rows(
+                    FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?),
+                    axis,
+                    external_parameter,
+                );
                 return Self::fit_prepared(recipe, &inputs, feature_names, None);
             }
             RoleTarget::ClassIds(ids) => (ids.clone(), None),
@@ -406,7 +419,11 @@ impl N4mRolePipeline {
         };
         Self::fit_prepared(
             recipe,
-            &with_axis(FitInputs::new(x_view).labels(&ids), axis),
+            &with_rows(
+                FitInputs::new(x_view).labels(&ids),
+                axis,
+                external_parameter,
+            ),
             feature_names,
             class_names,
         )

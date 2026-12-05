@@ -12,6 +12,23 @@
   linked builds are unchanged. Windows cannot delete a loaded DLL: there the
   snapshot remains and a supervising parent (as `nirs4all-core-archive` does)
   removes its private temporary root.
+- Add per-sample row inputs and component scores to typed role recipes
+  (Methods ABI 2.28). JavaScript `fitSpectra` / `transformSpectra` and Rust
+  `fit_spectra_with_rows` / `transform_spectra_with_rows` accept
+  `rowInputs.externalParameter` / `RowInputs::external_parameter`: the
+  measured D of EPO as `{sampleIds, values}` / `RowValues`. Its sample IDs
+  must equal the spectra sample IDs in order; any other order, a missing ID
+  or a Methods build older than ABI 2.28 is refused, never reordered or
+  ignored. Methods receives the fit rows' D at fit and the transformed rows'
+  D at transform. JavaScript `componentScores(spectra)` and Rust
+  `N4mRolePipeline::component_scores()` (`ComponentScores`) return the
+  output of a last non-column-aligned transformer (LVSE, GCU) as the
+  `component_scores` result: the sample IDs, one row per sample and the
+  one-based component axis (`component index`). In JavaScript such a fit
+  declares `fitSpectra(..., {output: 'component_scores'})`, which skips the
+  spectral axis plan; the spectra output keeps its plan and refusals.
+  Augmentation with row inputs is refused. Existing fits, the derived-D EPO
+  and the standalone encoders are unchanged.
 - Add calibration retention to typed role recipes: JavaScript
   `N4mRolePipeline.calibrationRetention()` and Rust
   `N4mRolePipeline::calibration_retention()` (`CalibrationRetention`) return

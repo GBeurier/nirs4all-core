@@ -130,17 +130,32 @@ export class N4mRolePipeline {
    * Fits `recipe` on typed spectra `{sampleIds, X, axis, axisUnit, y, featureNames?, fitInputs?}`.
    * X and axis are binary64 (Float64Array or JS numbers). The axis reaches, as the `axis` fit
    * input, the steps whose Methods manifest declares it. The fit axis and unit are kept in memory
-   * (not in the envelope) and every step's Methods axis fact is checked against them now.
+   * (not in the envelope) and every step's Methods axis fact is checked against them now, unless
+   * `options.output` is 'component_scores': the recipe then ends in a projection and its typed
+   * result is componentScores. `spectra.rowInputs` holds named per-sample inputs keyed by sample
+   * ID (externalParameter, Methods ABI 2.28).
    */
   static async fitSpectra(recipe, spectra, options = {}) {
+    if (options.output !== undefined && options.output !== 'spectra' && options.output !== 'component_scores') {
+      throw new TypeError("fitSpectra options.output is 'spectra' (default) or 'component_scores'.");
+    }
     const methods = await readyMethods(options);
     const typed = checkSpectra(spectra);
     if (spectra.fitInputs?.axis !== undefined) {
       throw new TypeError('fitSpectra passes spectra.axis to the steps that take it; fitInputs.axis is refused.');
     }
+    if (spectra.fitInputs?.externalParameter !== undefined) {
+      throw new TypeError('fitSpectra takes the external parameter by sample ID in spectra.rowInputs.externalParameter; '
+        + 'fitInputs.externalParameter is refused.');
+    }
+    const externalParameter = alignedRowInput(methods, spectra, typed.sampleIds);
+    if (externalParameter !== undefined && declaresSampleAugmentation(recipe)) {
+      throw new Error('externalParameter is unsupported with sample_augmentation: the generated rows have no measured value.');
+    }
     const manifest = manifestOf(methods);
     const usesAxis = recipeSteps(recipe).some((token) => declaresAxisInput(manifest, stepMethodId(token)));
-    const fitInputs = usesAxis ? { ...spectra.fitInputs, axis: typed.axis } : spectra.fitInputs;
+    let fitInputs = usesAxis ? { ...spectra.fitInputs, axis: typed.axis } : spectra.fitInputs;
+    if (externalParameter !== undefined) fitInputs = { ...fitInputs, externalParameter };
     let X = { data: typed.X, rows: typed.rows, cols: typed.cols };
     let dataset = spectra;
     let augmented;
@@ -157,7 +172,16 @@ export class N4mRolePipeline {
       if (augmented !== undefined) {
         fitted.#augmentation = { ...augmented, axis: typed.axis, axisUnit: typed.axisUnit, featureNames: spectra.featureNames };
       }
-      fitted.#spectralAxis(typed.axis, typed.axisUnit);
+      if (options.output === 'component_scores') {
+        // The typed result is componentScores, not spectra on an axis: the last transformer must
+        // project (not column-aligned), and the held-out input is checked against this fit axis.
+        if (projectionStep(fitted.pipeline) === undefined) {
+          throw new Error('output component_scores needs a recipe whose last transformer projects onto components '
+            + '(not column-aligned).');
+        }
+      } else {
+        fitted.#spectralAxis(typed.axis, typed.axisUnit);
+      }
       return fitted;
     } catch (error) {
       fitted.dispose();
@@ -298,6 +322,9 @@ export class N4mRolePipeline {
    * equal the fit ones. A pipeline restored from an envelope (or fitted untyped) has no recorded
    * fit axis: its output is labelled only when Methods state proves every output axis value and
    * the output unit, and is refused otherwise (use the untyped transform).
+   * `spectra.rowInputs.externalParameter` ({sampleIds, values}, the same IDs in the same order)
+   * gives the measured value of each held-out row to the steps that declare it (EPO, Methods ABI
+   * 2.28); without it they apply their calibration-only transform.
    */
   transformSpectra(spectra) {
     const typed = checkSpectra(spectra);
@@ -313,7 +340,7 @@ export class N4mRolePipeline {
       throw new Error(`no recorded fit axis, and the fitted Methods states do not prove ${missing}; a restored pipeline `
         + 'does not relabel its output with the caller\'s axis or unit. Use transform() for untyped output, or fitSpectra.');
     }
-    const out = this.pipeline.transform({ data: typed.X, rows: typed.rows, cols: typed.cols }, spectra.featureNames);
+    const out = this.#transformRows(typed, spectra);
     if (out.rows !== typed.rows || out.cols !== plan.axis.length) {
       throw new RangeError(`transform returned ${out.rows} x ${out.cols} values for ${typed.rows} rows on ${plan.axis.length} axis values.`);
     }
@@ -326,6 +353,58 @@ export class N4mRolePipeline {
       axisUnit: plan.unit,
       axisSteps: plan.axisSteps,
     };
+  }
+
+  /**
+   * The typed `component_scores` result of held-out spectra `{sampleIds, X, axis, axisUnit,
+   * rowInputs?}` when the last transformer of the recipe projects onto components (Methods does
+   * not report its fitted step as columnAligned, as the LVSE / GCU spectral encoding role):
+   * `{name, sampleIds, values, rows, cols, axis, axisUnit, axisProvenance}` with one row per input
+   * sample ID in order and the columns numbered from 1 in the Methods output order (`axis`), which
+   * is that order and not a spectral coordinate. The spectra must be on the axis and unit recorded
+   * by fitSpectra (refused after an untyped fit or an envelope restore). Column-aligned outputs
+   * are spectra: use transformSpectra.
+   */
+  componentScores(spectra) {
+    const typed = checkSpectra(spectra);
+    checkColumnNames(spectra.featureNames);
+    const fit = this.#spectralFit;
+    if (fit === undefined) {
+      throw new Error('component scores need the axis and unit recorded by fitSpectra; this pipeline was fitted untyped '
+        + 'or restored from an envelope.');
+    }
+    if (!(sameAxis(fit.axis, typed.axis) && fit.axisUnit === typed.axisUnit)) {
+      throw new RangeError(`held-out spectra must be on the fitted axis and unit (${fit.axis.length} values in ${fit.axisUnit}).`);
+    }
+    const last = lastTransformer(this.pipeline);
+    if (last === undefined) throw new Error('the recipe has no transformer: it produces no component scores.');
+    if (projectionStep(this.pipeline) === undefined) {
+      throw new Error(`${last.methodId} is column-aligned: its output is spectra on the input axis, not component `
+        + 'scores; use transformSpectra.');
+    }
+    const out = this.#transformRows(typed, spectra);
+    if (out.rows !== typed.rows || out.cols !== last.nFeaturesOut) {
+      throw new RangeError(`transform returned ${out.rows} x ${out.cols} values for ${typed.rows} rows and `
+        + `${last.nFeaturesOut} components.`);
+    }
+    return {
+      name: 'component_scores',
+      sampleIds: typed.sampleIds,
+      values: Float64Array.from(out.data),
+      rows: out.rows,
+      cols: out.cols,
+      axis: Float64Array.from({ length: out.cols }, (_, j) => j + 1),
+      axisUnit: 'component index',
+      axisProvenance: 'One-based output order',
+    };
+  }
+
+  // The transformers and selectors over typed rows, with their aligned row inputs.
+  #transformRows(typed, spectra) {
+    const X = { data: typed.X, rows: typed.rows, cols: typed.cols };
+    const externalParameter = alignedRowInput(this.#methods, spectra, typed.sampleIds);
+    if (externalParameter === undefined) return this.pipeline.transform(X, spectra.featureNames);
+    return this.pipeline.transform(X, spectra.featureNames, { externalParameter });
   }
 
   #spectralAxis(axis, unit) {
@@ -462,6 +541,47 @@ async function readyMethods(options) {
     await methods.loadModule();
   }
   return methods;
+}
+
+// The last transformer or selector of a fitted recipe (undefined: none).
+function lastTransformer(pipeline) {
+  return pipeline.stepsInfo().slice(0, -1).filter((step) => step.role !== 'sample_filter').at(-1);
+}
+
+// That step when it projects onto components: Methods does not report it columnAligned.
+function projectionStep(pipeline) {
+  const last = lastTransformer(pipeline);
+  return last !== undefined && last.columnAligned !== true ? last : undefined;
+}
+
+// `spectra.rowInputs.externalParameter` ({sampleIds, values}) as binary64 values in row order. Its
+// IDs must be the spectra IDs in the same order: a misaligned input is refused, never reordered.
+// The Methods build must route it (ABI 2.28): an older one would ignore the key and fit EPO on y.
+function alignedRowInput(methods, spectra, sampleIds) {
+  const rowInputs = spectra.rowInputs;
+  if (rowInputs === undefined) return undefined;
+  if (rowInputs === null || typeof rowInputs !== 'object' || Array.isArray(rowInputs)) {
+    throw new TypeError('rowInputs must be an object of named row inputs.');
+  }
+  const unknown = Object.keys(rowInputs).filter((name) => name !== 'externalParameter');
+  if (unknown.length > 0) throw new TypeError(`unknown row input ${unknown.join(', ')} (only externalParameter).`);
+  const input = rowInputs.externalParameter;
+  if (input === undefined) return undefined;
+  const abi = typeof methods.abiVersion === 'function' ? methods.abiVersion() : [0, 0, 0];
+  if (!(abi[0] === 2 && abi[1] >= 28)) {
+    throw new Error(`externalParameter needs Methods ABI 2.28 or later (this build is ABI ${abi.join('.')}).`);
+  }
+  if (!Array.isArray(input?.sampleIds) || input.sampleIds.length !== sampleIds.length
+      || input.sampleIds.some((id, row) => id !== sampleIds[row])) {
+    throw new RangeError('externalParameter is not aligned to the spectra: its sampleIds must be the spectra '
+      + 'sampleIds, in the same order.');
+  }
+  const values = input.values;
+  if (!(values instanceof Float64Array || Array.isArray(values)) || values.length !== sampleIds.length
+      || !Array.from(values).every((value) => typeof value === 'number')) {
+    throw new TypeError(`externalParameter needs one number per sample ID (${sampleIds.length}).`);
+  }
+  return Float64Array.from(values);
 }
 
 function stepMethodId(token) {

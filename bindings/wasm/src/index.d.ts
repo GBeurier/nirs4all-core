@@ -515,6 +515,8 @@ export interface N4mRoleTrainingDataset extends N4mRoleDataset {
     axis?: Float64Array | number[];
     XTarget?: { data: Float64Array; rows: number; cols: number };
     foldIds?: number[];
+    /** Methods ABI 2.28: the measured value of each training row (the external d of EPO), in row order. */
+    externalParameter?: Float64Array | number[];
   };
 }
 
@@ -530,12 +532,46 @@ export interface N4mSpectra {
   axisUnit: string;
   /** Column names, as in N4mRoleDataset. */
   featureNames?: string[];
+  /** Named per-sample inputs, routed by Methods to the steps that declare them. */
+  rowInputs?: N4mRowInputs;
+}
+
+/** One value per sample, keyed by sample ID: the spectra sampleIds, in the same order. */
+export interface N4mRowValues {
+  sampleIds: readonly string[];
+  values: Float64Array | readonly number[];
+}
+
+export interface N4mRowInputs {
+  /**
+   * The Methods `external_parameter` input (ABI 2.28): the measured value of each sample, the
+   * external d of EPO, at fit and at transform. A misaligned input is refused, never reordered.
+   */
+  externalParameter?: N4mRowValues;
+}
+
+/** The `component_scores` result of a projection (N4mRolePipeline.componentScores). */
+export interface N4mComponentScores {
+  name: 'component_scores';
+  /** The input sample IDs, in input order. */
+  sampleIds: string[];
+  /** Row-major scores, rows x cols. */
+  values: Float64Array;
+  rows: number;
+  cols: number;
+  /** The Methods output order of each column, from 1 (not a spectral coordinate). */
+  axis: Float64Array;
+  axisUnit: 'component index';
+  axisProvenance: 'One-based output order';
 }
 
 export interface N4mTrainingSpectra extends N4mSpectra {
   y: N4mRoleTrainingDataset['y'];
-  /** Other named fit inputs; the axis comes from `axis`, so `fitInputs.axis` is refused. */
-  fitInputs?: Omit<NonNullable<N4mRoleTrainingDataset['fitInputs']>, 'axis'>;
+  /**
+   * Other named fit inputs; the axis comes from `axis` and the external parameter from
+   * `rowInputs`, so `fitInputs.axis` and `fitInputs.externalParameter` are refused.
+   */
+  fitInputs?: Omit<NonNullable<N4mRoleTrainingDataset['fitInputs']>, 'axis' | 'externalParameter'>;
 }
 
 /** The Methods fact that gives one transformer or selector its output axis. */
@@ -598,7 +634,11 @@ export class N4mRolePipeline {
    * Fits on typed spectra. The axis reaches the steps whose Methods manifest declares the `axis`
    * fit input; the fit axis and unit are kept in memory only (not in the envelope).
    */
-  static fitSpectra(recipe: N4mRoleRecipe, spectra: N4mTrainingSpectra, options?: { methods?: unknown }): Promise<N4mRolePipeline>;
+  static fitSpectra(
+    recipe: N4mRoleRecipe,
+    spectra: N4mTrainingSpectra,
+    options?: { methods?: unknown; output?: 'spectra' | 'component_scores' },
+  ): Promise<N4mRolePipeline>;
   /**
    * Transforms typed spectra and labels the output with the axis and unit that Methods states.
    * After fitSpectra the input must be on the fit axis and unit. A restored (or untyped-fitted)
@@ -607,6 +647,12 @@ export class N4mRolePipeline {
    * Methods runtime (checked at run time) and a state that publishes `fit_axis`.
    */
   transformSpectra(spectra: N4mSpectra): N4mTransformedSpectra;
+  /**
+   * Component scores of held-out spectra when the last transformer projects onto components
+   * (for example the LVSE / GCU spectral encoding role), after
+   * `fitSpectra(..., { output: 'component_scores' })` (it records the fit axis).
+   */
+  componentScores(spectra: N4mSpectra): N4mComponentScores;
   /** After `fitSpectra` with `sample_augmentation`: copies of the training rows and their lineage (memory only); else undefined. */
   augmentedTraining(): N4mAugmentedTraining | undefined;
   retrain(dataset: N4mRoleTrainingDataset, options?: { methods?: unknown }): Promise<N4mRolePipeline>;
