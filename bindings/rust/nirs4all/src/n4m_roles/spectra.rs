@@ -229,16 +229,22 @@ impl N4mRolePipeline {
             let info = roles::method_info(&method_id).map_err(native)?;
             uses_axis |= info.input(FitInput::Axis) != InputRequirement::None;
         }
+        let augmented = super::augmentation::augment(&ctx, recipe, spectra, y)?;
+        let (values, rows, target) = match &augmented {
+            Some(training) => (&training.values, training.rows, &training.target),
+            None => (&spectra.values, spectra.rows(), y),
+        };
         let mut fitted = Self::fit_target(
             recipe,
-            &spectra.values,
-            spectra.rows(),
+            values,
+            rows,
             spectra.cols(),
             feature_names,
-            y,
+            target,
             uses_axis.then_some(spectra.axis.as_slice()),
         )?;
         fitted.fit_axis = Some((spectra.axis.clone(), spectra.axis_unit.clone()));
+        fitted.sample_augmentation = augmented.map(|training| training.record);
         Ok(fitted)
     }
 

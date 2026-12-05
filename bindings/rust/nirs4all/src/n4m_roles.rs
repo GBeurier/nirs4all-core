@@ -41,7 +41,11 @@ use n4m::{Context, MatrixRef};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod augmentation;
 mod spectra;
+pub use augmentation::{
+    GeneratedSample, SampleAugmentation, VariationScope, SAMPLE_AUGMENTATION_KEY,
+};
 pub use spectra::{Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra};
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
@@ -303,6 +307,9 @@ pub struct N4mRolePipeline {
     /// Axis and unit of the spectra given to [`Self::fit_spectra`]; `None`
     /// for other fits and for envelopes (the v8 envelope does not record it).
     fit_axis: Option<(Vec<f64>, String)>,
+    /// Rows the recipe's `sample_augmentation` step appended to the
+    /// calibration rows of [`Self::fit_spectra`].
+    sample_augmentation: Option<SampleAugmentation>,
 }
 
 impl N4mRolePipeline {
@@ -323,6 +330,7 @@ impl N4mRolePipeline {
             class_names,
             pipeline,
             fit_axis: None,
+            sample_augmentation: None,
         })
     }
 
@@ -337,6 +345,7 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
     ) -> Result<Self, String> {
+        augmentation::refuse_declared(recipe, "fit_recipe")?;
         Self::fit_target(recipe, x, rows, cols, feature_names, y, None)
     }
 
@@ -363,7 +372,7 @@ impl N4mRolePipeline {
                 let y_rows = data.len().checked_div(*cols).unwrap_or(0);
                 let inputs =
                     with_axis(FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?), axis);
-                return Self::fit_recipe_with_inputs(recipe, &inputs, feature_names);
+                return Self::fit_prepared(recipe, &inputs, feature_names, None);
             }
             RoleTarget::ClassIds(ids) => (ids.clone(), None),
             RoleTarget::Labels(labels) => {
@@ -394,6 +403,7 @@ impl N4mRolePipeline {
         inputs: &FitInputs<'_>,
         feature_names: Option<&[&str]>,
     ) -> Result<Self, String> {
+        augmentation::refuse_declared(recipe, "fit_recipe_with_inputs")?;
         Self::fit_prepared(recipe, inputs, feature_names, None)
     }
 
@@ -422,6 +432,7 @@ impl N4mRolePipeline {
         let recipe = document
             .get("recipe")
             .ok_or_else(|| "envelope has no recipe".to_string())?;
+        augmentation::refuse_declared(recipe, "a trained n4m pipeline envelope")?;
         let n_features = document.get("n_features").unwrap_or(&Value::Null);
         let n_features = n_features.as_u64().filter(|&n| n > 0).ok_or_else(|| {
             format!("n_features must be a positive JSON integer, got {n_features}")
@@ -514,6 +525,12 @@ impl N4mRolePipeline {
     /// The version 8 envelope. A state that embeds training rows (kernel
     /// PLS, LW-PLS, ...) is refused unless `allow_training_rows` is set.
     pub fn to_json(&self, allow_training_rows: bool) -> Result<String, String> {
+        if self.sample_augmentation.is_some() {
+            return Err(format!(
+                "a pipeline fitted with '{SAMPLE_AUGMENTATION_KEY}' has no version 8 envelope: \
+                 the envelope cannot carry the generated rows' lineage"
+            ));
+        }
         let ctx = Context::new().map_err(native)?;
         let payloads = self
             .pipeline
@@ -601,6 +618,12 @@ impl N4mRolePipeline {
     /// Fitted input column names, in order (`None`: positional input).
     pub fn feature_names(&self) -> Option<&[String]> {
         self.feature_names.as_deref()
+    }
+
+    /// What the recipe's `sample_augmentation` step appended to the
+    /// calibration rows (`None` without such a step).
+    pub fn sample_augmentation(&self) -> Option<&SampleAugmentation> {
+        self.sample_augmentation.as_ref()
     }
 
     /// The fitted native pipeline (transform, decision function, class

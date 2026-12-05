@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add training-only sample augmentation to Rust typed spectral role recipes:
+  a recipe's single `sample_augmentation` step (`n4m:<augmenter>`, `count` 1,
+  `selection` `all`, `variation_scope` `batch` or `sample`, explicit seed)
+  makes `N4mRolePipeline::fit_spectra` append one Methods-generated row per
+  calibration row (`<origin>::augmentation:1`, inherited target) before the
+  role pipeline is fitted. Methods computes the rows
+  (`n4m::roles::run_procedure`); admission comes from its manifest, so joint
+  X/y augmenters (Mixup, LocalMixup) are refused, and axis-taking augmenters
+  need an `nm` axis. `N4mRolePipeline::sample_augmentation` returns the
+  lineage; untyped fits, version 8 envelopes and their export refuse such
+  recipes. Prediction never augments.
 - Add model-free Methods procedures on raw input for JavaScript/WASM:
   `runProcedureCharts`, `replayProcedureCharts`, `validateProcedureChartRecord`,
   `sealProcedureChartResults`, `openProcedureChartResults`,
