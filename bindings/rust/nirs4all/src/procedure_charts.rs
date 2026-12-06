@@ -25,7 +25,7 @@
 //!
 //! A chart procedure may also bind Methods input roles
 //! ([`run_procedure_charts_with_roles`]): the target `y` of its own rows and
-//! the row-paired signed int64 `labels`/`groups` operands, each from a
+//! the row-paired signed int64 `labels`, `groups` and `fold_ids` operands, each from a
 //! `sample_metadata` port whose rows DAG-ML requires to equal the procedure
 //! rows in order. The host joins the caller's targets and int64 values by
 //! sample ID and passes them to the same typed call; DAG-ML binds the role
@@ -155,8 +155,7 @@ impl ProcedureChartSource {
 }
 
 /// The input roles this host routes: the target and the row-paired operands.
-const ROUTED_ROLES: [&str; 3] = ["y", "labels", "groups"];
-const PAIRED_ROLES: [&str; 2] = ["labels", "groups"];
+const PAIRED_ROLES: [&str; 3] = ["labels", "groups", "fold_ids"];
 
 fn unique_ids(ids: &[String], what: &str) -> Result<HashMap<String, usize>> {
     let rows = ids
@@ -324,6 +323,7 @@ struct MethodRoles {
     y: Option<(Vec<f64>, usize)>,
     labels: Option<Vec<i64>>,
     groups: Option<Vec<i64>>,
+    fold_ids: Option<Vec<i64>>,
 }
 
 fn run_typed_procedure(
@@ -355,6 +355,9 @@ fn run_typed_procedure(
     }
     if let Some(groups) = &operands.groups {
         inputs = inputs.groups(groups);
+    }
+    if let Some(folds) = &operands.fold_ids {
+        inputs = inputs.fold_ids(folds);
     }
     let result = roles::run_procedure(&ctx, method_id, Some(&params), &inputs).map_err(owner)?;
     result
@@ -489,7 +492,7 @@ impl ChartController {
             .filter(|(_, usage)| {
                 usage
                     .keys()
-                    .all(|role| ROUTED_ROLES.contains(&role.as_str()))
+                    .all(|role| role == "y" || PAIRED_ROLES.contains(&role.as_str()))
             })
             .collect();
         self.input_ports = Some(input_ports);
@@ -661,10 +664,15 @@ impl ChartController {
                             .ok_or_else(|| host("No row-paired value for a procedure row"))
                     })
                     .collect::<dag::Result<Vec<_>>>()?;
-                if role == "labels" {
-                    operands.labels = Some(paired);
-                } else {
-                    operands.groups = Some(paired);
+                match role.as_str() {
+                    "labels" => operands.labels = Some(paired),
+                    "groups" => operands.groups = Some(paired),
+                    "fold_ids" => operands.fold_ids = Some(paired),
+                    _ => {
+                        return Err(host(format!(
+                            "Procedure role {role} is not routed by this host"
+                        )))
+                    }
                 }
             } else {
                 return Err(host(format!(
@@ -939,7 +947,7 @@ pub fn run_procedure_charts(
 }
 
 /// Run a procedure-only chart recipe whose procedures bind the target `y`
-/// and the row-paired `labels`/`groups` roles. `roles.procedure_references_json`
+/// and the row-paired `labels`, `groups` and `fold_ids` roles. `roles.procedure_references_json`
 /// supplies each row-paired port's DAG-ML role input by requirement key: its
 /// attested envelope (the identity of the exact int64 values) and its rows,
 /// which must be exactly the training rows in order. The host passes the
