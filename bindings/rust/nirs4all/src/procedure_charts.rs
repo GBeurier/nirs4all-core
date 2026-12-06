@@ -200,15 +200,29 @@ pub struct ProcedureChartRoleInputs<'a> {
     pub paired: &'a BTreeMap<String, ProcedureChartPairedSource>,
 }
 
+/// Separate binary64 populations by chart input port and the Methods
+/// operators whose domain operand uses independent rows.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcedureChartReferenceInputs<'a> {
+    pub sources: &'a BTreeMap<String, ProcedureChartSource>,
+    pub operators: &'a BTreeSet<String>,
+}
+
 /// Routed role sources joined by sample ID.
 #[derive(Default)]
 struct RoleSources {
     targets: Option<(HashMap<String, usize>, ProcedureChartTargets)>,
     paired: BTreeMap<String, (HashMap<String, usize>, Vec<i64>)>,
+    references: BTreeMap<String, (HashMap<String, usize>, ProcedureChartSource)>,
+    reference_operators: BTreeSet<String>,
 }
 
 impl RoleSources {
-    fn new(roles: &ProcedureChartRoleInputs<'_>) -> Result<Self> {
+    fn new(
+        roles: &ProcedureChartRoleInputs<'_>,
+        reference_inputs: Option<ProcedureChartReferenceInputs<'_>>,
+        source_width: usize,
+    ) -> Result<Self> {
         let targets = match roles.targets {
             Some(targets) => {
                 let rows = unique_ids(&targets.sample_ids, "targets")?;
@@ -233,7 +247,31 @@ impl RoleSources {
             }
             paired.insert(port.clone(), (rows, source.values.clone()));
         }
-        Ok(Self { targets, paired })
+        let mut sources = Self {
+            targets,
+            paired,
+            ..Self::default()
+        };
+        if let Some(references) = reference_inputs {
+            for (port, source) in references.sources {
+                source.validate()?;
+                if port == INPUT_PORT
+                    || sources.paired.contains_key(port)
+                    || source.cols != source_width
+                {
+                    return input(format!("Reference source `{port}` must use a separate port at the procedure feature width"));
+                }
+                let rows = unique_ids(&source.sample_ids, &format!("references.{port}"))?;
+                sources
+                    .references
+                    .insert(port.clone(), (rows, source.clone()));
+            }
+            for operator in references.operators {
+                dag::terminal_procedure_method_id(operator).map_err(owner)?;
+            }
+            sources.reference_operators = references.operators.clone();
+        }
+        Ok(sources)
     }
 }
 
@@ -321,6 +359,7 @@ pub fn run_n4m_procedure(
 #[derive(Default)]
 struct MethodRoles {
     y: Option<(Vec<f64>, usize)>,
+    target_domain: Option<(Vec<f64>, usize)>,
     labels: Option<Vec<i64>>,
     groups: Option<Vec<i64>>,
     fold_ids: Option<Vec<i64>>,
@@ -349,6 +388,10 @@ fn run_typed_procedure(
     let mut inputs = FitInputs::new(matrix);
     if let Some((y, y_cols)) = &operands.y {
         inputs = inputs.y(MatrixRef::row_major(y, rows, *y_cols).map_err(owner)?);
+    }
+    if let Some((reference, reference_rows)) = &operands.target_domain {
+        inputs =
+            inputs.x_target(MatrixRef::row_major(reference, *reference_rows, cols).map_err(owner)?);
     }
     if let Some(labels) = &operands.labels {
         inputs = inputs.labels(labels);
@@ -489,10 +532,14 @@ impl ChartController {
         self.admitted_roles = dag::n4m_terminal_procedure_role_refs(&manifest)
             .map_err(owner)?
             .into_iter()
-            .filter(|(_, usage)| {
-                usage
-                    .keys()
-                    .all(|role| role == "y" || PAIRED_ROLES.contains(&role.as_str()))
+            .filter(|(operator, usage)| {
+                usage.keys().all(|role| {
+                    role == "y"
+                        || PAIRED_ROLES.contains(&role.as_str())
+                        || role == "target_domain"
+                            && !roles.references.is_empty()
+                            && roles.reference_operators.contains(operator)
+                })
             })
             .collect();
         self.input_ports = Some(input_ports);
@@ -637,6 +684,39 @@ impl ChartController {
                     y.extend_from_slice(&targets.y[row * targets.cols..(row + 1) * targets.cols]);
                 }
                 operands.y = Some((y, targets.cols));
+            } else if role == "target_domain" {
+                let Some((rows, source)) = self.roles.references.get(port) else {
+                    return Err(host("The reference role port has no host binary64 source"));
+                };
+                let view = &task.data_views[&format!("data:{port}")];
+                if view.source_ids.as_deref() != Some(std::slice::from_ref(port))
+                    || view
+                        .columns
+                        .as_ref()
+                        .is_some_and(|columns| !columns.is_empty())
+                {
+                    return Err(host("Reference role view mismatch"));
+                }
+                let reference_ids = view.sample_ids.as_deref().unwrap_or_default();
+                let procedure_ids = ids.iter().collect::<BTreeSet<_>>();
+                if reference_ids.is_empty()
+                    || reference_ids.iter().collect::<BTreeSet<_>>().len() != reference_ids.len()
+                    || reference_ids.iter().any(|id| procedure_ids.contains(id))
+                {
+                    return Err(host(
+                        "Reference rows must be unique and separate from the procedure rows",
+                    ));
+                }
+                let mut values = Vec::with_capacity(reference_ids.len() * source.cols);
+                for id in reference_ids {
+                    let row = *rows
+                        .get(id.as_str())
+                        .ok_or_else(|| host("Unknown reference row"))?;
+                    values.extend_from_slice(&source.x[row * source.cols..(row + 1) * source.cols]);
+                }
+                operands.target_domain = Some((values, reference_ids.len()));
+                used.insert(role.clone(), reference_ids.to_vec());
+                continue;
             } else if PAIRED_ROLES.contains(&role.as_str()) {
                 // One exact int64 value per procedure row, joined by sample ID.
                 let Some((rows, values)) =
@@ -943,7 +1023,7 @@ pub fn run_procedure_charts(
     recipe: ProcedureChartRecipe<'_>,
     source: &ProcedureChartSource,
 ) -> Result<ProcedureChartRun> {
-    run_charts(recipe, source, None)
+    run_charts(recipe, source, None, None)
 }
 
 /// Run a procedure-only chart recipe whose procedures bind the target `y`
@@ -957,13 +1037,24 @@ pub fn run_procedure_charts_with_roles(
     source: &ProcedureChartSource,
     roles: ProcedureChartRoleInputs<'_>,
 ) -> Result<ProcedureChartRun> {
-    run_charts(recipe, source, Some(roles))
+    run_charts(recipe, source, Some(roles), None)
+}
+
+/// Run a chart whose signed role inputs include independent reference populations.
+pub fn run_procedure_charts_with_references(
+    recipe: ProcedureChartRecipe<'_>,
+    source: &ProcedureChartSource,
+    roles: ProcedureChartRoleInputs<'_>,
+    references: ProcedureChartReferenceInputs<'_>,
+) -> Result<ProcedureChartRun> {
+    run_charts(recipe, source, Some(roles), Some(references))
 }
 
 fn run_charts(
     recipe: ProcedureChartRecipe<'_>,
     source: &ProcedureChartSource,
     roles: Option<ProcedureChartRoleInputs<'_>>,
+    reference_inputs: Option<ProcedureChartReferenceInputs<'_>>,
 ) -> Result<ProcedureChartRun> {
     let (source_id, controller_id) = chart_recipe(recipe.dsl_json)?;
     let ids = recipe.training_sample_ids;
@@ -982,7 +1073,10 @@ fn run_charts(
         let [node] = &graph.nodes[..] else {
             return input("A procedure-chart recipe with role inputs holds one chart step.");
         };
-        controller = controller.with_roles(node.ports.inputs.clone(), RoleSources::new(roles)?)?;
+        controller = controller.with_roles(
+            node.ports.inputs.clone(),
+            RoleSources::new(roles, reference_inputs, source.cols)?,
+        )?;
         references = dag::deserialize_external_contract::<
             BTreeMap<String, dag::ProcedureReferenceInput>,
             _,

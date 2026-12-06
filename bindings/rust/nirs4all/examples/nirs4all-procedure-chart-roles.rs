@@ -25,6 +25,8 @@
 //!   procedure_references_text, x: { sample_ids, cols, f64le_file, sha256 },
 //!   targets?: { sample_ids, cols, f64le_file, sha256 },
 //!   paired: { <port>: { sample_ids, i64le_file, sha256 } },
+//!   references?: { <port>: { sample_ids, cols, f64le_file, sha256 } },
+//!   reference_procedures?: string[],
 //!   reproduce?: { record_text, package_text } }`.
 //!   With `reproduce`, the fresh record must validate as an exact reproduction
 //!   of the stored record against its package (DAG-ML), else the case is refused.
@@ -33,13 +35,14 @@
 //! `n4m.core-rust-procedure-chart-roles-result.v1`. Exit status: 0 the run
 //! completed (cases may be refused), 2 invalid request, 3 runtime refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use nirs4all::procedure_charts::{
-    procedure_chart_runtime, run_procedure_charts_with_roles, validate_procedure_chart_record,
-    ProcedureChartPairedSource, ProcedureChartRecipe, ProcedureChartRoleInputs,
-    ProcedureChartSource, ProcedureChartTargets, METHODS_PROCEDURE_CHART_CONTROLLER_ID,
+    procedure_chart_runtime, run_procedure_charts_with_references, run_procedure_charts_with_roles,
+    validate_procedure_chart_record, ProcedureChartPairedSource, ProcedureChartRecipe,
+    ProcedureChartReferenceInputs, ProcedureChartRoleInputs, ProcedureChartSource,
+    ProcedureChartTargets, METHODS_PROCEDURE_CHART_CONTROLLER_ID,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -160,20 +163,48 @@ fn run_case(base: &Path, case: &Value) -> Result<Value, String> {
         );
     }
     let training_sample_ids = ids(case, "training_sample_ids")?;
-    let run = run_procedure_charts_with_roles(
-        ProcedureChartRecipe {
-            dsl_json: text(case, "dsl_text")?,
-            training_envelope_json: text(case, "envelope_text")?,
-            training_sample_ids: &training_sample_ids,
-            package_id: text(case, "package_id")?,
-        },
-        &source,
-        ProcedureChartRoleInputs {
-            procedure_references_json: text(case, "procedure_references_text")?,
-            targets: targets.as_ref(),
-            paired: &paired,
-        },
-    )
+    let recipe = ProcedureChartRecipe {
+        dsl_json: text(case, "dsl_text")?,
+        training_envelope_json: text(case, "envelope_text")?,
+        training_sample_ids: &training_sample_ids,
+        package_id: text(case, "package_id")?,
+    };
+    let roles = ProcedureChartRoleInputs {
+        procedure_references_json: text(case, "procedure_references_text")?,
+        targets: targets.as_ref(),
+        paired: &paired,
+    };
+    let run = if let Some(references) = case.get("references") {
+        let mut sources = BTreeMap::new();
+        for (port, value) in references
+            .as_object()
+            .ok_or("`references` must be an object")?
+        {
+            let (sample_ids, x, cols) = f64_rows(base, value)?;
+            sources.insert(
+                port.clone(),
+                ProcedureChartSource {
+                    sample_ids,
+                    x,
+                    cols,
+                },
+            );
+        }
+        let operators = ids(case, "reference_procedures")?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        run_procedure_charts_with_references(
+            recipe,
+            &source,
+            roles,
+            ProcedureChartReferenceInputs {
+                sources: &sources,
+                operators: &operators,
+            },
+        )
+    } else {
+        run_procedure_charts_with_roles(recipe, &source, roles)
+    }
     .map_err(|error| error.to_string())?;
     let mut out = json!({
         "record_json": run.record_json, "package_json": run.package_json,
