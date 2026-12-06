@@ -117,6 +117,7 @@ fn cases() -> Vec<Case> {
                     sample_ids: serde_json::from_value(value["sample_ids"].clone()).unwrap(),
                     x,
                     cols: value["x_shape"][1].as_u64().unwrap() as usize,
+                    axis: None,
                 },
                 dsl: text.replace(
                     &reference,
@@ -434,6 +435,7 @@ impl PairedCase {
             sample_ids: serde_json::from_value(value["sample_ids"].clone()).unwrap(),
             x,
             cols: value["x_shape"][1].as_u64().unwrap() as usize,
+            axis: None,
         };
         let paired = value["paired"]
             .as_object()

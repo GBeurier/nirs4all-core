@@ -5,6 +5,8 @@ export interface ProcedureChartSource {
   sampleIds: string[];
   X: Float64Array;
   cols: number;
+  /** One finite binary64 coordinate per column when a procedure binds `axis`. */
+  axis?: Float64Array;
 }
 
 /**

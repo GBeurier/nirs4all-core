@@ -67,7 +67,8 @@ const INPUT_PORT: &str = "x";
 /// profile and a NUL byte, the little-endian `u64` row and column counts, each
 /// sample ID in row order as a little-endian `u64` byte length and its UTF-8
 /// bytes, then every binary64 bit pattern (NaN payloads and signed zeros kept)
-/// row-major in little-endian order; the SHA-256 is written in lowercase hex.
+/// row-major in little-endian order. When present, the feature axis follows as
+/// one little-endian binary64 coordinate per column. The SHA-256 is lowercase.
 pub const EFFECTIVE_INPUT_PROFILE: &str = "n4a.procedure-chart.effective-input.v1";
 const EFFECTIVE_INPUT_SCHEMA: &str = "nirs4all.procedure-chart.effective-input";
 const EFFECTIVE_INPUT_OWNER: &str = "nirs4all-core";
@@ -114,6 +115,8 @@ pub struct ProcedureChartSource {
     pub sample_ids: Vec<String>,
     pub x: Vec<f64>,
     pub cols: usize,
+    /// Optional finite feature coordinates, in the column order of `x`.
+    pub axis: Option<Vec<f64>>,
 }
 
 impl ProcedureChartSource {
@@ -129,6 +132,11 @@ impl ProcedureChartSource {
             return input(
                 "source.x must be a row-major binary64 matrix of sample_ids.len() x cols values",
             );
+        }
+        if self.axis.as_ref().is_some_and(|axis| {
+            axis.len() != self.cols || axis.iter().any(|coordinate| !coordinate.is_finite())
+        }) {
+            return input("source.axis needs one finite binary64 coordinate per column");
         }
         Ok(())
     }
@@ -150,7 +158,12 @@ impl ProcedureChartSource {
             })?;
             x.extend_from_slice(&self.x[row * self.cols..(row + 1) * self.cols]);
         }
-        Ok(effective_input_digest(sample_ids, &x, self.cols))
+        Ok(effective_input_digest(
+            sample_ids,
+            &x,
+            self.cols,
+            self.axis.as_deref(),
+        ))
     }
 }
 
@@ -275,7 +288,12 @@ impl RoleSources {
     }
 }
 
-fn effective_input_digest<S: AsRef<str>>(sample_ids: &[S], x: &[f64], cols: usize) -> String {
+fn effective_input_digest<S: AsRef<str>>(
+    sample_ids: &[S],
+    x: &[f64],
+    cols: usize,
+    axis: Option<&[f64]>,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(EFFECTIVE_INPUT_PROFILE.as_bytes());
     hasher.update([0]);
@@ -286,7 +304,7 @@ fn effective_input_digest<S: AsRef<str>>(sample_ids: &[S], x: &[f64], cols: usiz
         hasher.update((id.len() as u64).to_le_bytes());
         hasher.update(id);
     }
-    for value in x {
+    for value in x.iter().chain(axis.into_iter().flatten()) {
         hasher.update(value.to_bits().to_le_bytes());
     }
     format!("{:x}", hasher.finalize())
@@ -357,7 +375,8 @@ pub fn run_n4m_procedure(
 /// row-major) and the exact int64 row-paired operands, each of the procedure
 /// rows in order.
 #[derive(Default)]
-struct MethodRoles {
+struct MethodRoles<'a> {
+    axis: Option<&'a [f64]>,
     y: Option<(Vec<f64>, usize)>,
     target_domain: Option<(Vec<f64>, usize)>,
     labels: Option<Vec<i64>>,
@@ -371,7 +390,7 @@ fn run_typed_procedure(
     x: &[f64],
     rows: usize,
     cols: usize,
-    operands: &MethodRoles,
+    operands: &MethodRoles<'_>,
 ) -> Result<Vec<dag::ProcedureOutput>> {
     let method_id = dag::terminal_procedure_method_id(operator).map_err(owner)?;
     let info = roles::method_info(method_id).map_err(owner)?;
@@ -386,6 +405,9 @@ fn run_typed_procedure(
     let params = crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?;
     let matrix = MatrixRef::row_major(x, rows, cols).map_err(owner)?;
     let mut inputs = FitInputs::new(matrix);
+    if let Some(axis) = operands.axis {
+        inputs = inputs.axis(axis);
+    }
     if let Some((y, y_cols)) = &operands.y {
         inputs = inputs.y(MatrixRef::row_major(y, rows, *y_cols).map_err(owner)?);
     }
@@ -509,6 +531,18 @@ impl ChartController {
             .enumerate()
             .map(|(row, id)| (id.clone(), row))
             .collect();
+        let admitted_roles = if source.axis.is_some() {
+            let manifest = roles::manifest_json().map_err(owner)?;
+            dag::n4m_terminal_procedure_role_refs(&manifest)
+                .map_err(owner)?
+                .into_iter()
+                .filter(|(_, usage)| {
+                    usage.len() == 1 && usage.contains_key(dag::PROCEDURE_AXIS_ROLE)
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         Ok(Self {
             id,
             runtime,
@@ -518,7 +552,7 @@ impl ChartController {
             source: source.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
             next_handle: Mutex::new(1),
-            admitted_roles: BTreeMap::new(),
+            admitted_roles,
             input_ports: None,
             roles: RoleSources::default(),
         })
@@ -535,6 +569,7 @@ impl ChartController {
             .filter(|(operator, usage)| {
                 usage.keys().all(|role| {
                     role == "y"
+                        || role == dag::PROCEDURE_AXIS_ROLE && self.source.axis.is_some()
                         || PAIRED_ROLES.contains(&role.as_str())
                         || role == "paired_target_domain" && !roles.references.is_empty()
                         || role == "target_domain"
@@ -570,8 +605,8 @@ impl ChartController {
         let mut manifest = manifest;
         if let Some(ports) = &self.input_ports {
             manifest.input_ports = ports.clone();
-            manifest.terminal_procedure_roles = self.admitted_roles.clone();
         }
+        manifest.terminal_procedure_roles = self.admitted_roles.clone();
         manifest.validate().map_err(owner)?;
         Ok(manifest)
     }
@@ -666,11 +701,17 @@ impl ChartController {
         task: &dag::NodeTask,
         request: &dag::TerminalProcedureRequest,
         ids: &[dag::SampleId],
-    ) -> dag::Result<(MethodRoles, BTreeMap<String, Vec<dag::SampleId>>)> {
+    ) -> dag::Result<(MethodRoles<'_>, BTreeMap<String, Vec<dag::SampleId>>)> {
         let mut operands = MethodRoles::default();
         let mut used = BTreeMap::new();
         for (role, port) in &request.role_inputs {
-            if role == "y" {
+            if role == dag::PROCEDURE_AXIS_ROLE {
+                let axis = self.source.axis.as_deref().filter(|_| port == INPUT_PORT);
+                operands.axis = Some(axis.ok_or_else(|| {
+                    host("The axis role reads the feature coordinates of input x")
+                })?);
+                continue;
+            } else if role == "y" {
                 // The targets of exactly the procedure rows, in their order.
                 let Some((rows, targets)) =
                     self.roles.targets.as_ref().filter(|_| port == INPUT_PORT)
@@ -857,6 +898,7 @@ impl dag::RuntimeController for ChartController {
                     &ids.iter().map(dag::SampleId::as_str).collect::<Vec<_>>(),
                     &x,
                     width,
+                    self.source.axis.as_deref(),
                 ),
                 procedures: task
                     .terminal_procedures

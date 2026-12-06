@@ -110,13 +110,14 @@ function chartRecipe(source) {
   return { sourceId: [...sources][0], controllerId: [...controllers][0] };
 }
 
-// Dense raw rows by sample ID: `{ sampleIds, X, cols }` with a row-major binary64 X.
+// Dense raw rows by sample ID, with optional column coordinates.
 function rawSource(source, sourceId) {
   requireValue(isObject(source) && Array.isArray(source.sampleIds) && Number.isSafeInteger(source.cols) && source.cols > 0,
     'source must be { sampleIds, X: Float64Array (row-major), cols }.');
   requireValue(source.X instanceof Float64Array && source.X.length === source.sampleIds.length * source.cols,
     'source.X must be a row-major Float64Array of sampleIds.length x cols values (any binary64, non-finite included).');
-  return { sourceId, sampleIds: [...source.sampleIds], matrix: { data: source.X, rows: source.sampleIds.length, cols: source.cols } };
+  return { sourceId, sampleIds: [...source.sampleIds], matrix: { data: source.X, rows: source.sampleIds.length, cols: source.cols },
+    ...(source.axis === undefined ? {} : { axis: source.axis }) };
 }
 
 function textOf(value, name) {
@@ -128,7 +129,7 @@ function textOf(value, name) {
 /**
  * Run a procedure-only chart recipe once (DAG-ML initial full refit, no
  * splitter) on raw rows. `recipe` is `{ dsl, trainingEnvelope, trainingSampleIds,
- * packageId }`; `source` is `{ sampleIds, X, cols }`. Returns the exact DAG-ML
+ * packageId }`; `source` is `{ sampleIds, X, cols, axis? }`. Returns the exact DAG-ML
  * `recordJson` and `packageJson` (both validated), the recipe texts, the signed
  * controller manifests, the loaded Methods runtime and the host invocations.
  */

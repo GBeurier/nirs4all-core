@@ -130,10 +130,22 @@ fn pin_runtime(runtime: &Value, base: &Path) -> Result<Value, String> {
 
 fn run_case(base: &Path, case: &Value) -> Result<Value, String> {
     let (sample_ids, x, cols) = f64_rows(base, &case["x"])?;
+    let axis = case
+        .get("axis")
+        .map(|value| {
+            sidecar(base, value, "f64le_file", cols).map(|bytes| {
+                bytes
+                    .chunks_exact(8)
+                    .map(|chunk| f64::from_le_bytes(chunk.try_into().expect("8 bytes")))
+                    .collect()
+            })
+        })
+        .transpose()?;
     let source = ProcedureChartSource {
         sample_ids,
         x,
         cols,
+        axis,
     };
     let targets = match case.get("targets") {
         Some(value) if !value.is_null() => {
@@ -187,6 +199,7 @@ fn run_case(base: &Path, case: &Value) -> Result<Value, String> {
                     sample_ids,
                     x,
                     cols,
+                    axis: None,
                 },
             );
         }

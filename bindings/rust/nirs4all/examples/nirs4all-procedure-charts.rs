@@ -289,6 +289,7 @@ impl Case<'_> {
                 .map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap()))
                 .collect(),
             cols,
+            axis: None,
         })
     }
 
