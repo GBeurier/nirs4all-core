@@ -215,6 +215,15 @@ Both roles require the procedure's feature width. The controller joins by
 sample ID. DAG-ML refuses a reproduction with a different input identity
 even when the outputs agree.
 
+Use `run_procedure_charts_with_host` for a specialized, stateless Methods
+procedure outside the generic registry. A `ProcedureChartHost` supplies the
+adapter's SHA-256 and one synchronous handler per `n4m:` operator. Each handler
+receives row-major feature values, their width and the ordered sample IDs. It
+returns the typed DAG-ML output fields. Core refuses operator IDs already
+registered by Methods and records the adapter digest in the controller version.
+Supply the same adapter to `replay_procedure_charts_with_host` or
+`reproduce_procedure_chart_results_with_host`.
+
 The Rust `seal_procedure_chart_results` function currently accepts only
 charts without procedure roles. The
 `nirs4all-procedure-chart-roles` example is its qualification driver.

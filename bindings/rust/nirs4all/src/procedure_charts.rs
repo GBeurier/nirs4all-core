@@ -488,6 +488,24 @@ pub struct ProcedureChartCall {
     pub procedures: Vec<String>,
 }
 
+/// A stateless host procedure on the chart's sample-aligned raw rows.
+/// The handler receives row-major values, the feature width and the ordered sample IDs.
+pub type ProcedureChartHandler = fn(
+    &BTreeMap<String, Value>,
+    &[f64],
+    usize,
+    &[dag::SampleId],
+) -> Result<Vec<dag::ProcedureOutput>>;
+
+/// Explicit host procedures for public Methods APIs outside the generic registry.
+#[derive(Clone, Debug)]
+pub struct ProcedureChartHost {
+    /// SHA-256 of the executing adapter. It is included in the signed controller version.
+    pub sha256: String,
+    /// Fully qualified `n4m:` operator IDs and their synchronous handlers.
+    pub procedures: BTreeMap<String, ProcedureChartHandler>,
+}
+
 /// The chart host: one raw source, the signed runtime and the admitted
 /// procedures. NodeTask in, NodeResult out, REFIT and PREDICT of a chart node.
 struct ChartController {
@@ -497,6 +515,7 @@ struct ChartController {
     source_id: String,
     rows: HashMap<String, usize>,
     source: ProcedureChartSource,
+    host_procedures: BTreeMap<String, ProcedureChartHandler>,
     calls: Arc<Mutex<Vec<ProcedureChartCall>>>,
     next_handle: Mutex<u64>,
     /// Role admission (operator -> role -> usage) and the chart input ports,
@@ -513,10 +532,38 @@ impl ChartController {
         source_id: &str,
         source: &ProcedureChartSource,
         signed_version: Option<&str>,
+        host_procedures: Option<&ProcedureChartHost>,
     ) -> Result<Self> {
         source.validate()?;
         let id = dag::ControllerId::new(controller_id).map_err(owner)?;
-        let runtime = procedure_chart_runtime()?;
+        let mut runtime = procedure_chart_runtime()?;
+        let mut admitted = admitted_procedures()?;
+        if let Some(adapter) = host_procedures {
+            if !is_sha256(&adapter.sha256) || adapter.procedures.is_empty() {
+                return input("Host procedures require an adapter digest and at least one handler");
+            }
+            let manifest: Value =
+                serde_json::from_str(&roles::manifest_json().map_err(owner)?).map_err(owner)?;
+            let registered = manifest["methods"]
+                .as_array()
+                .ok_or_else(|| host("Invalid Methods registry"))
+                .map_err(owner)?;
+            for operator in adapter.procedures.keys() {
+                let id = dag::terminal_procedure_method_id(operator).map_err(owner)?;
+                if registered
+                    .iter()
+                    .any(|entry| entry["method_id"].as_str() == Some(id))
+                {
+                    return input(format!(
+                        "A host cannot replace registered Methods operator `{operator}`"
+                    ));
+                }
+                admitted.push(operator.clone());
+            }
+            runtime
+                .controller_version
+                .push_str(&format!("+host-procedures-sha256.{}", adapter.sha256));
+        }
         if let Some(signed) = signed_version {
             if signed != runtime.controller_version {
                 return Err(ProcedureChartError::Owner(format!(
@@ -546,10 +593,12 @@ impl ChartController {
         Ok(Self {
             id,
             runtime,
-            admitted: admitted_procedures()?,
+            admitted,
             source_id: source_id.to_owned(),
             rows,
             source: source.clone(),
+            host_procedures: host_procedures
+                .map_or_else(BTreeMap::new, |host| host.procedures.clone()),
             calls: Arc::new(Mutex::new(Vec::new())),
             next_handle: Mutex::new(1),
             admitted_roles,
@@ -847,14 +896,18 @@ impl dag::RuntimeController for ChartController {
             .map(|request| {
                 let (operands, role_sample_ids) = self.role_operands(task, request, &ids)?;
                 let outputs = if request.role_inputs.is_empty() {
-                    run_n4m_procedure(
-                        &self.admitted,
-                        &request.operator,
-                        &request.params,
-                        &x,
-                        ids.len(),
-                        width,
-                    )
+                    if let Some(handler) = self.host_procedures.get(&request.operator) {
+                        handler(&request.params, &x, width, &ids)
+                    } else {
+                        run_n4m_procedure(
+                            &self.admitted,
+                            &request.operator,
+                            &request.params,
+                            &x,
+                            ids.len(),
+                            width,
+                        )
+                    }
                 } else {
                     run_typed_procedure(
                         &request.operator,
@@ -1075,7 +1128,16 @@ pub fn run_procedure_charts(
     recipe: ProcedureChartRecipe<'_>,
     source: &ProcedureChartSource,
 ) -> Result<ProcedureChartRun> {
-    run_charts(recipe, source, None, None)
+    run_charts(recipe, source, None, None, None, None)
+}
+
+/// Run a chart whose signed manifest admits the supplied specialized raw-input procedures.
+pub fn run_procedure_charts_with_host(
+    recipe: ProcedureChartRecipe<'_>,
+    source: &ProcedureChartSource,
+    host: &ProcedureChartHost,
+) -> Result<ProcedureChartRun> {
+    run_charts(recipe, source, None, None, Some(host), None)
 }
 
 /// Run a procedure-only chart recipe whose procedures bind the target `y`
@@ -1089,7 +1151,7 @@ pub fn run_procedure_charts_with_roles(
     source: &ProcedureChartSource,
     roles: ProcedureChartRoleInputs<'_>,
 ) -> Result<ProcedureChartRun> {
-    run_charts(recipe, source, Some(roles), None)
+    run_charts(recipe, source, Some(roles), None, None, None)
 }
 
 /// Run a chart with a declared independent or identity-paired target domain.
@@ -1099,7 +1161,7 @@ pub fn run_procedure_charts_with_references(
     roles: ProcedureChartRoleInputs<'_>,
     references: ProcedureChartReferenceInputs<'_>,
 ) -> Result<ProcedureChartRun> {
-    run_charts(recipe, source, Some(roles), Some(references))
+    run_charts(recipe, source, Some(roles), Some(references), None, None)
 }
 
 fn run_charts(
@@ -1107,6 +1169,8 @@ fn run_charts(
     source: &ProcedureChartSource,
     roles: Option<ProcedureChartRoleInputs<'_>>,
     reference_inputs: Option<ProcedureChartReferenceInputs<'_>>,
+    host: Option<&ProcedureChartHost>,
+    signed_version: Option<&str>,
 ) -> Result<ProcedureChartRun> {
     let (source_id, controller_id) = chart_recipe(recipe.dsl_json)?;
     let ids = recipe.training_sample_ids;
@@ -1118,7 +1182,8 @@ fn run_charts(
     }
     let effective_input = source.effective_input_fingerprint(ids)?;
     let spec = dag::parse_pipeline_dsl_json(recipe.dsl_json.as_bytes()).map_err(owner)?;
-    let mut controller = ChartController::new(&controller_id, &source_id, source, None)?;
+    let mut controller =
+        ChartController::new(&controller_id, &source_id, source, signed_version, host)?;
     let mut references = BTreeMap::new();
     if let Some(roles) = &roles {
         let graph = dag::compile_pipeline_dsl(&spec).map_err(owner)?;
@@ -1251,6 +1316,27 @@ pub fn replay_procedure_charts(
     source: &ProcedureChartSource,
     run_id: Option<&str>,
 ) -> Result<ProcedureChartReplay> {
+    replay_charts(package_json, cohort_json, source, run_id, None)
+}
+
+/// Replay a fit-free chart on new rows with the same signed host procedures used in REFIT.
+pub fn replay_procedure_charts_with_host(
+    package_json: &str,
+    cohort_json: &str,
+    source: &ProcedureChartSource,
+    run_id: Option<&str>,
+    host: &ProcedureChartHost,
+) -> Result<ProcedureChartReplay> {
+    replay_charts(package_json, cohort_json, source, run_id, Some(host))
+}
+
+fn replay_charts(
+    package_json: &str,
+    cohort_json: &str,
+    source: &ProcedureChartSource,
+    run_id: Option<&str>,
+    host: Option<&ProcedureChartHost>,
+) -> Result<ProcedureChartReplay> {
     let package = dag::InitialFullRefitPackage::from_json(package_json).map_err(owner)?;
     let raw: Value = serde_json::from_str(package_json).map_err(owner)?;
     let manifests = raw
@@ -1293,6 +1379,7 @@ pub fn replay_procedure_charts(
         source_id,
         source,
         manifest.get("controller_version").and_then(Value::as_str),
+        host,
     )?;
     let request: dag::PredictCohortConstructionRequest = dag::deserialize_external_contract(
         cohort_json,
@@ -1802,6 +1889,25 @@ pub fn reproduce_procedure_chart_results(
     source: &ProcedureChartSource,
     budget: N4aMemoryBudget,
 ) -> Result<(ProcedureChartArchive, ProcedureChartRun)> {
+    reproduce_charts(bytes, source, budget, None)
+}
+
+/// Reproduce a sealed chart with the same host adapter, operator IDs and input bytes.
+pub fn reproduce_procedure_chart_results_with_host(
+    bytes: &[u8],
+    source: &ProcedureChartSource,
+    budget: N4aMemoryBudget,
+    host: &ProcedureChartHost,
+) -> Result<(ProcedureChartArchive, ProcedureChartRun)> {
+    reproduce_charts(bytes, source, budget, Some(host))
+}
+
+fn reproduce_charts(
+    bytes: &[u8],
+    source: &ProcedureChartSource,
+    budget: N4aMemoryBudget,
+    host: Option<&ProcedureChartHost>,
+) -> Result<(ProcedureChartArchive, ProcedureChartRun)> {
     let archived = open_procedure_chart_results(bytes, budget)?;
     let record =
         dag::InitialRefitProcedureRecord::from_json(&archived.record_json).map_err(owner)?;
@@ -1814,7 +1920,14 @@ pub fn reproduce_procedure_chart_results(
             archived.effective_input
         ));
     }
-    let run = run_procedure_charts(
+    let stored: Value = serde_json::from_str(&archived.controller_manifests_json).map_err(owner)?;
+    let signed = stored
+        .pointer("/0/controller_version")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ProcedureChartError::Input("The archived chart lacks a signed controller".into())
+        })?;
+    let run = run_charts(
         ProcedureChartRecipe {
             dsl_json: &archived.dsl_json,
             training_envelope_json: &archived.training_envelope_json,
@@ -1822,9 +1935,12 @@ pub fn reproduce_procedure_chart_results(
             package_id: &format!("{}.reproduction", record.package_id),
         },
         source,
+        None,
+        None,
+        host,
+        Some(signed),
     )?;
     let fresh: Value = serde_json::from_str(&run.controller_manifests_json).map_err(owner)?;
-    let stored: Value = serde_json::from_str(&archived.controller_manifests_json).map_err(owner)?;
     if fresh != stored {
         return Err(ProcedureChartError::Owner(format!(
             "This process signs another Methods runtime or admits other procedures ({}); its re-fit is another recipe, not a reproduction.",

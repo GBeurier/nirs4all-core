@@ -51,9 +51,11 @@ pub mod pipeline_workflow;
 pub mod portable_execution;
 pub mod procedure_charts;
 pub use procedure_charts::{
-    open_procedure_chart_results, replay_procedure_charts, reproduce_procedure_chart_results,
-    run_procedure_charts, seal_procedure_chart_results, validate_procedure_chart_record,
-    ProcedureChartArchive, ProcedureChartError, ProcedureChartInput, ProcedureChartRecipe,
+    open_procedure_chart_results, replay_procedure_charts, replay_procedure_charts_with_host,
+    reproduce_procedure_chart_results, reproduce_procedure_chart_results_with_host,
+    run_procedure_charts, run_procedure_charts_with_host, seal_procedure_chart_results,
+    validate_procedure_chart_record, ProcedureChartArchive, ProcedureChartError,
+    ProcedureChartHandler, ProcedureChartHost, ProcedureChartInput, ProcedureChartRecipe,
     ProcedureChartRun, ProcedureChartSource, EFFECTIVE_INPUT_PROFILE,
 };
 mod portable_session;
