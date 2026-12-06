@@ -206,14 +206,14 @@ row-paired values by sample ID and passes them to Methods unchanged.
 DAG-ML records the input identities and refuses PREDICT replay of row-paired
 values.
 
-Use `run_procedure_charts_with_references` when a procedure also compares
-independent populations through `target_domain`. Supply the reference
-matrix and sample IDs for each input port in `ProcedureChartReferenceInputs`,
-with the operator IDs whose contract allows independent rows. The
-reference matrices must match the procedure's feature width. The
-controller uses the signed reference row order and rejects unknown or
-overlapping rows. DAG-ML refuses a reproduction with a different input
-identity even when the outputs agree.
+Use `run_procedure_charts_with_references` for a second feature matrix.
+Supply the matrices and sample IDs by port in `ProcedureChartReferenceInputs`.
+An independent `target_domain` requires the operator ID in `operators`
+and a population disjoint from the procedure rows. Transfer Metrics uses
+`paired_target_domain` and requires the same sample IDs in procedure order.
+Both roles require the procedure's feature width. The controller joins by
+sample ID. DAG-ML refuses a reproduction with a different input identity
+even when the outputs agree.
 
 The Rust `seal_procedure_chart_results` function currently accepts only
 charts without procedure roles. The

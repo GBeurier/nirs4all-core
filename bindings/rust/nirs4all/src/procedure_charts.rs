@@ -200,8 +200,8 @@ pub struct ProcedureChartRoleInputs<'a> {
     pub paired: &'a BTreeMap<String, ProcedureChartPairedSource>,
 }
 
-/// Separate binary64 populations by chart input port and the Methods
-/// operators whose domain operand uses independent rows.
+/// Binary64 target domains by chart input port and the Methods operators
+/// whose domain operand uses independent rows.
 #[derive(Clone, Copy, Debug)]
 pub struct ProcedureChartReferenceInputs<'a> {
     pub sources: &'a BTreeMap<String, ProcedureChartSource>,
@@ -536,6 +536,7 @@ impl ChartController {
                 usage.keys().all(|role| {
                     role == "y"
                         || PAIRED_ROLES.contains(&role.as_str())
+                        || role == "paired_target_domain" && !roles.references.is_empty()
                         || role == "target_domain"
                             && !roles.references.is_empty()
                             && roles.reference_operators.contains(operator)
@@ -684,7 +685,7 @@ impl ChartController {
                     y.extend_from_slice(&targets.y[row * targets.cols..(row + 1) * targets.cols]);
                 }
                 operands.y = Some((y, targets.cols));
-            } else if role == "target_domain" {
+            } else if role == "target_domain" || role == "paired_target_domain" {
                 let Some((rows, source)) = self.roles.references.get(port) else {
                     return Err(host("The reference role port has no host binary64 source"));
                 };
@@ -698,14 +699,23 @@ impl ChartController {
                     return Err(host("Reference role view mismatch"));
                 }
                 let reference_ids = view.sample_ids.as_deref().unwrap_or_default();
-                let procedure_ids = ids.iter().collect::<BTreeSet<_>>();
-                if reference_ids.is_empty()
-                    || reference_ids.iter().collect::<BTreeSet<_>>().len() != reference_ids.len()
-                    || reference_ids.iter().any(|id| procedure_ids.contains(id))
-                {
-                    return Err(host(
-                        "Reference rows must be unique and separate from the procedure rows",
-                    ));
+                if role == "paired_target_domain" {
+                    if reference_ids != ids {
+                        return Err(host(
+                            "Paired target-domain rows must equal the procedure rows in order",
+                        ));
+                    }
+                } else {
+                    let procedure_ids = ids.iter().collect::<BTreeSet<_>>();
+                    if reference_ids.is_empty()
+                        || reference_ids.iter().collect::<BTreeSet<_>>().len()
+                            != reference_ids.len()
+                        || reference_ids.iter().any(|id| procedure_ids.contains(id))
+                    {
+                        return Err(host(
+                            "Reference rows must be unique and separate from the procedure rows",
+                        ));
+                    }
                 }
                 let mut values = Vec::with_capacity(reference_ids.len() * source.cols);
                 for id in reference_ids {
@@ -1040,7 +1050,7 @@ pub fn run_procedure_charts_with_roles(
     run_charts(recipe, source, Some(roles), None)
 }
 
-/// Run a chart whose signed role inputs include independent reference populations.
+/// Run a chart with a declared independent or identity-paired target domain.
 pub fn run_procedure_charts_with_references(
     recipe: ProcedureChartRecipe<'_>,
     source: &ProcedureChartSource,
