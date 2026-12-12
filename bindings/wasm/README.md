@@ -340,17 +340,16 @@ typed route then reads coordinates from one state at a time: it exports only tha
 step's state through `RolePipeline.exportState`, imports it as a Methods
 estimator, and caches the result. It never exports every state again.
 
-Support is checked at run time, because the version number cannot tell builds
-apart: builds with and without the coordinate contract both report Methods
-1.6.0. A step whose coordinates come from its fitted state is refused when the
-Methods runtime has no `RolePipeline.exportState`. It is also refused when the
-state publishes no `fit_axis`, which is the case for Methods builds older than
-the coordinate contract. Recipes made only of column-aligned steps need neither.
+Support is checked at run time. A step whose coordinates come from its fitted
+state is refused when the Methods runtime has no `RolePipeline.exportState`. It
+is also refused when the state publishes no `fit_axis`, which is the case for
+Methods builds older than the coordinate contract. Recipes made only of
+column-aligned steps need neither.
 
-The published `@nirs4all/methods` peer floor stays `~1.5.0` until a matching
-Methods package exists. Steps that take or change the axis need a Methods release
-that contains both the fitted-coordinate contract (Methods commit `a8d2f675`,
-unreleased after 1.6.0) and `RolePipeline.exportState` (unreleased).
+Steps that take or change the axis need Methods 1.6.1 or later, which carries
+both the fitted-coordinate contract and `RolePipeline.exportState`. The
+`@nirs4all/methods` peer range of this package still names the previous series;
+it moves to Methods 1.6 with the Core 0.8.0 release.
 
 With `featureNames`, renamed or reordered columns are refused. Nested `X` and
 `y` rows must match the declared `rows`/`cols` (every row is checked before

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+These changes require the Core 0.8.0 release: the Rust crates already require
+the published `n4m` 0.6 (Methods ABI 2.28, Methods 1.6.1) and DAG-ML 0.8
+series, while the package version, Python extras, npm peers and
+`compat/upstreams.toml` refs move with that release.
+
+- Rust: select the Methods runtime with one of two exclusive features,
+  `methods-dynamic` (default) or `methods-linked` (libn4m mapped by the loader;
+  Core opens and copies no library file). `methods_runtime_attestation()` and
+  `METHODS_RUNTIME_LINKAGE` report the runtime. A linked build refuses by name
+  the three exported-model portable PLS routes. See `docs/METHODS_RUNTIME.md`.
+  A dynamic process removes its private libn4m snapshot at exit.
+- Role recipes: named Methods fit inputs in Rust (`fit_recipe_with_inputs`) and
+  JS (`fitInputs`); typed spectra keep their fitted axis across replay; typed
+  calibration retention (the Methods fit keep mask by sample ID); sample-ID row
+  inputs (`external_parameter`) and typed `component_scores` of projections.
+- Procedure charts: `nirs4all::procedure_charts` (Rust), `runProcedureCharts`
+  and its companions (JS/WASM) and `nirs4all.runProcedureCharts` (Octave, via
+  `procedure-charts-run`) run DAG-ML procedure-only chart recipes on raw input,
+  with target, row-paired int64, fold-ID and reference-population roles and
+  feature coordinates. A results-only `.n4a` stores the record and recipe under
+  the content types DAG-ML declares; a chart with role inputs is not sealed.
+  The effective-input digest covers the rows, the axis and every routed role
+  operand.
+- `procedure-results-content-types` prints the DAG-ML content types of
+  results-only archives; `require_upstream(name, submodule=)` resolves an owner
+  submodule.
+- `run_staged_selection_pipeline` (Rust) and `runStagedSelectionPipeline`
+  (JS/WASM) pass a ranked selection recipe to the DAG-ML staged coordinator.
+
 ## 0.7.0
 
 - Admit Formats 0.3, IO 0.4 and the optional Datasets 0.4 integration. The reader treats zero-coded WinISI and ISIscan constituents as missing and correctly rounds numbers in supported JSON readers (Siware API and Allotrope ASM). The container schema and the Methods ABI retain their current versions.

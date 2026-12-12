@@ -62,6 +62,22 @@ Because these gates need no Node/Octave/`cargo` toolchain, surface drift in any
 core-owned binding is caught in the required Python suite even on machines where the other
 runtimes are unavailable. They run in `make test-python-v1-surfaces`.
 
+## Runtime-mode parity (Rust role pipeline)
+
+The Rust crate's two exclusive Methods runtime modes (`methods-dynamic`,
+`methods-linked`) were compared for the generic n4m role pipeline over the
+Python SDK's matched regression, predictive-registry and classification
+operands (216 operands) with one pre-release Methods build (native 1.6.0
+candidate, ABI 2.25.0, portable profile) and unreleased owner checkouts. It has
+not been repeated with the published Methods 1.6.1, `n4m` 0.6.0 and DAG-ML
+0.8.3. Recipe, outputs, fitted-envelope SHA-256, effective input
+hashes and shapes, library SHA-256, revision and ABI are identical in both
+modes. Outputs are byte-identical. The claim covers that pipeline, those
+operands, Linux x86-64 and one library build; it is not a statement about
+other profiles, platforms or the retained portable PLS runner. Commands, the
+three further native builds and limits are in
+[`METHODS_RUNTIME.md`](METHODS_RUNTIME.md#pre-release-qualification-record).
+
 ## Fixture policy
 
 Fixtures must record:
