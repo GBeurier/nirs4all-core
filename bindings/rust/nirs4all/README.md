@@ -78,6 +78,45 @@ and pass it to `N4mRolePipeline::fit_recipe_with_inputs`. Methods validates
 weights, axes, blocks and target-domain spectra against the recipe. A
 classifier takes integer IDs on this path.
 
+For spectra, `N4mRolePipeline::fit_spectra` takes a `Spectra` value (ordered
+sample IDs, row-major values, axis and axis unit) and passes the axis to the
+steps that declare it. `transform_spectra` returns `TransformedSpectra`: the
+held-out sample IDs in order, the values, and the output axis and unit. Core
+reads the output axis from Methods and does not compute it. A step either
+keeps its input axis because its manifest declares `column_aligned` (for
+example SNV, splice correction or the alignments), or its fitted state
+publishes the `axis` fit result (the resampler grid, the converted axis), in
+the unit `axis_unit` when it publishes one and otherwise in the input unit.
+A step that takes the axis fit input, or publishes an output `axis`, must
+also publish `fit_axis` and `fit_axis_columns`, and the held-out axis must
+match those values at those columns. Core reads that state alone, in memory.
+The same checks apply after `fit_spectra` and to a pipeline restored from an
+envelope, so a cold transform verifies the fitted coordinates from Methods
+state. A Methods library that does not publish `fit_axis` is refused for these
+steps, whether the pipeline was just fitted or restored. `axis_steps` records
+which fact gives each step its axis and whether its fit axis was verified.
+Core refuses any other step by name: for example, discretizers return bin
+codes, which have no axis. Spectra on another axis or unit than `fit_spectra`
+recorded are refused too.
+
+`fit_axis_columns` can name fewer columns than the step reads: under a
+resampler crop they are the kept source columns only. The fitted state proves
+the coordinates of those columns, not of the discarded ones, which the step
+does not use. In memory, `fit_spectra` also requires the whole held-out axis.
+
+A step that consumed the calibration axis also needs a recorded unit. When its
+fitted state publishes `fit_axis_unit`, the held-out unit must match it, in
+memory and after a restore. When it does not, only the unit that
+`fit_spectra` keeps in memory proves the unit. The envelope stores neither
+the axis nor the unit, so after a restore (or after an untyped fit) such a
+step is refused rather than relabelled with the caller's unit. Methods records
+`fit_axis_unit` for the unit conversion, so a restored conversion is
+accepted. It does not record one for the resampler or splice correction, so
+restored typed replay of those steps is refused until Methods publishes their
+source unit. Their untyped transform is unchanged. Column-aligned steps that
+do not take the axis fit input, such as SNV or the alignments, keep the
+caller's axis and unit after a restore, without a fit-unit check.
+
 ## Archive V1
 
 `load_archive_v1()` and `write_archive_v1()` implement only the stored-ZIP,

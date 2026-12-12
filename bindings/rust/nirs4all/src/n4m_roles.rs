@@ -41,6 +41,9 @@ use n4m::{Context, MatrixRef};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod spectra;
+pub use spectra::{Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra};
+
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
 pub const N4M_TRAINED_PIPELINE_SCHEMA: &str = "nirs4all.n4m.trained_pipeline.v8";
 
@@ -297,6 +300,9 @@ pub struct N4mRolePipeline {
     feature_names: Option<Vec<String>>,
     classifier: bool,
     class_names: Option<Vec<ClassLabel>>,
+    /// Axis and unit of the spectra given to [`Self::fit_spectra`]; `None`
+    /// for other fits and for envelopes (the v8 envelope does not record it).
+    fit_axis: Option<(Vec<f64>, String)>,
 }
 
 impl N4mRolePipeline {
@@ -316,6 +322,7 @@ impl N4mRolePipeline {
                 .is_some_and(|step| step.role == roles::ROLE_CLASSIFIER),
             class_names,
             pipeline,
+            fit_axis: None,
         })
     }
 
@@ -330,11 +337,32 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
     ) -> Result<Self, String> {
+        Self::fit_target(recipe, x, rows, cols, feature_names, y, None)
+    }
+
+    /// [`Self::fit_recipe`], with `axis` (one value per column) as the
+    /// `axis` fit input when given.
+    fn fit_target(
+        recipe: &Value,
+        x: &[f64],
+        rows: usize,
+        cols: usize,
+        feature_names: Option<&[&str]>,
+        y: &RoleTarget,
+        axis: Option<&[f64]>,
+    ) -> Result<Self, String> {
         let x_view = matrix(x, rows, cols)?;
+        fn with_axis<'a>(inputs: FitInputs<'a>, axis: Option<&'a [f64]>) -> FitInputs<'a> {
+            match axis {
+                Some(axis) => inputs.axis(axis),
+                None => inputs,
+            }
+        }
         let (ids, class_names) = match y {
             RoleTarget::Values { data, cols } => {
                 let y_rows = data.len().checked_div(*cols).unwrap_or(0);
-                let inputs = FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?);
+                let inputs =
+                    with_axis(FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?), axis);
                 return Self::fit_recipe_with_inputs(recipe, &inputs, feature_names);
             }
             RoleTarget::ClassIds(ids) => (ids.clone(), None),
@@ -352,7 +380,7 @@ impl N4mRolePipeline {
         };
         Self::fit_prepared(
             recipe,
-            &FitInputs::new(x_view).labels(&ids),
+            &with_axis(FitInputs::new(x_view).labels(&ids), axis),
             feature_names,
             class_names,
         )
@@ -593,7 +621,7 @@ mod tests {
 
     use super::*;
 
-    fn configured() -> bool {
+    pub(super) fn configured() -> bool {
         match std::env::var("NIRS4ALL_METHODS_LIB") {
             Ok(path) => {
                 // Share the attested process identity of the Archive V2 tests
