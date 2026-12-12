@@ -18,6 +18,7 @@ import {
   n4mRoleCapabilities,
   portableClassNames,
 } from '../src/index.js';
+import { checkSpectra, spectralAxis as walkSpectralAxis } from '../src/n4m-role-spectra.js';
 import { requireMethodsArtifact } from './methods-artifact.js';
 
 const fixtures = new URL('../../../tests/parity/', import.meta.url);
@@ -433,4 +434,235 @@ test('named fit inputs reach the Methods role through fit and retrain', async (t
     fitted.dispose();
     refitted.dispose();
   }
+});
+
+// Typed spectra: a synthetic 6 x 8 grid on 1000..1070 nm. The expected output axes are test
+// oracles only; Core reads them from Methods state.
+const spectralAxis = Array.from({ length: 8 }, (_, j) => 1000 + 10 * j);
+const spectra = (overrides = {}) => ({
+  sampleIds: Array.from({ length: 6 }, (_, i) => `s${i}`),
+  X: Array.from({ length: 6 }, (_, i) => spectralAxis.map((_, j) => Math.sin((i * 8 + j) * 0.37) + j / 10)),
+  axis: spectralAxis,
+  axisUnit: 'nm',
+  y: [0, 1, 2, 3, 4, 5],
+  ...overrides,
+});
+const ridgeStep = { class: 'n4m:models.regularized.ridge', params: { alpha: 0.125 } };
+const resampler = { class: 'n4m:preprocessing.resampling.resampler', params: { target_wavelengths: [1005, 1015, 1025, 1045] } };
+const toWavenumber = { class: 'n4m:preprocessing.resampling.axis_unit_conversion', params: { source_unit: 'nm', target_unit: 'cm-1' } };
+const splice = { class: 'n4m:preprocessing.signal_conversion.splice_correction', params: { splices: [1035], method: 'additive' } };
+
+// True when this Methods build publishes the spectral coordinate fit-result entries.
+function publishesFitAxis(methods) {
+  const pipeline = methods.RolePipeline.fromSteps([resampler, ridgeStep]);
+  try {
+    const { X, y } = spectra();
+    pipeline.fit({ data: Float64Array.from(X.flat()), rows: 6, cols: 8 }, y, { axis: Float64Array.from(spectralAxis) });
+    const estimator = methods.NativeEstimator.fromN4me(pipeline.exportStates()[0].n4me);
+    try {
+      return estimator.fitResult()?.fit_axis !== undefined;
+    } finally {
+      estimator.dispose();
+    }
+  } finally {
+    pipeline.dispose();
+  }
+}
+
+test('typed spectra refuse non-binary64 values and ambiguous sample identities', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const recipe = { pipeline: ['n4m:preprocessing.scatter.snv', ridgeStep] };
+  const base = spectra();
+  const fit = (overrides) => N4mRolePipeline.fitSpectra(recipe, { ...base, ...overrides }, { methods });
+  await assert.rejects(fit({ sampleIds: ['a', 'a', 'b', 'c', 'd', 'e'] }), /sample ID "a" is duplicated/);
+  await assert.rejects(fit({ sampleIds: base.sampleIds.slice(1) }), /spectra X has 6 rows for 5 sample IDs/);
+  await assert.rejects(fit({ sampleIds: ['', ...base.sampleIds.slice(1)] }), /not a non-empty string/);
+  await assert.rejects(fit({ X: base.X.map((row, i) => (i === 2 ? row.map(String) : row)) }), /spectra X\[2\]\[0\] is not a number/);
+  await assert.rejects(fit({ X: Float32Array.from(base.X.flat()) }), /Float64Array or an array of numbers/);
+  await assert.rejects(fit({ axis: spectralAxis.map((value, j) => (j === 3 ? Number.NaN : value)) }), /one finite axis value/);
+  await assert.rejects(fit({ axisUnit: '' }), /axisUnit/);
+  await assert.rejects(fit({ fitInputs: { axis: spectralAxis } }), /fitInputs\.axis is refused/);
+
+  const fitted = await fit({});
+  try {
+    // Column-aligned SNV keeps the fit axis and unit, and the rows keep their IDs in order.
+    const heldOut = { ...base, sampleIds: [...base.sampleIds].reverse() };
+    const out = fitted.transformSpectra(heldOut);
+    assert.deepEqual(out.sampleIds, heldOut.sampleIds);
+    assert.deepEqual(Array.from(out.axis), spectralAxis);
+    assert.equal(out.axisUnit, 'nm');
+    assert.deepEqual(out.axisSteps, [{ step: 0, methodId: 'preprocessing.scatter.snv', basis: 'column_aligned', fitAxisVerified: false, fitAxisCoverage: null }]);
+    const untyped = fitted.pipeline.transform({ data: Float64Array.from(base.X.flat()), rows: 6, cols: 8 });
+    assert.deepEqual(out.X, Float64Array.from(untyped.data));
+    assert.throws(() => fitted.transformSpectra({ ...base, axisUnit: 'cm-1' }), /fitted axis and unit/);
+    assert.throws(() => fitted.transformSpectra({ ...base, axis: spectralAxis.map((v) => v + 1) }), /fitted axis and unit/);
+    // A restored column-aligned recipe has no Methods axis fact: typed output is refused, untyped is kept.
+    const restored = await N4mRolePipeline.fromJSON(JSON.stringify(fitted), { methods });
+    try {
+      assert.throws(() => restored.transformSpectra(base), /no recorded fit axis.*do not prove every output axis value or the output axis unit/);
+      assert.deepEqual(restored.pipeline.transform({ data: Float64Array.from(base.X.flat()), rows: 6, cols: 8 }).data, untyped.data);
+    } finally {
+      restored.dispose();
+    }
+  } finally {
+    fitted.dispose();
+  }
+});
+
+test('typed spectra take their output axis and unit from Methods state', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const base = spectra();
+  // Runtime capability probes: one-state export (RolePipeline.exportState), then the fit-result contract.
+  if (typeof methods.RolePipeline.prototype.exportState !== 'function') {
+    for (const step of [resampler, toWavenumber, splice]) {
+      await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [step, ridgeStep] }, base, { methods }),
+        /this Methods build has no RolePipeline\.exportState/);
+    }
+    return;
+  }
+  if (!publishesFitAxis(methods)) {
+    for (const step of [resampler, toWavenumber, splice]) {
+      await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [step, ridgeStep] }, base, { methods }),
+        /takes the axis fit input but its fitted state publishes no fit_axis/);
+    }
+    return;
+  }
+  const cropped = { class: 'n4m:preprocessing.resampling.resampler',
+    params: { target_wavelengths: [1015, 1025, 1045], use_crop: true, crop_min: 1010, crop_max: 1050 } };
+  const fitted = {};
+  for (const [name, step] of Object.entries({ resampler, cropped, toWavenumber, splice })) {
+    fitted[name] = await N4mRolePipeline.fitSpectra({ pipeline: [step, ridgeStep] }, base, { methods });
+  }
+  const restored = {};
+  for (const [name, pipeline] of Object.entries(fitted)) {
+    restored[name] = await N4mRolePipeline.fromJSON(JSON.stringify(pipeline), { methods });
+  }
+  try {
+    const grid = fitted.resampler.transformSpectra(base);
+    assert.deepEqual(Array.from(grid.axis), [1005, 1015, 1025, 1045]);
+    assert.equal(grid.axisUnit, 'nm');
+    assert.deepEqual(grid.axisSteps.map((step) => [step.basis, step.fitAxisCoverage]), [['owner_fit_result', 'all_columns']]);
+    assert.equal(grid.cols, 4);
+    // A crop keeps a subset of the fit axis: only those columns are verified, the grid is the owner's.
+    const crop = fitted.cropped.transformSpectra(base);
+    assert.deepEqual(Array.from(crop.axis), [1015, 1025, 1045]);
+    assert.deepEqual(crop.axisSteps.map((step) => [step.basis, step.fitAxisCoverage]), [['owner_fit_result', 'partial']]);
+    const outsideCrop = { ...base, axis: spectralAxis.map((v, j) => (j === 0 ? v - 0.5 : v)) };
+    assert.deepEqual(restored.cropped.pipeline.transform({ data: Float64Array.from(base.X.flat()), rows: 6, cols: 8 }).data,
+      fitted.cropped.pipeline.transform({ data: Float64Array.from(base.X.flat()), rows: 6, cols: 8 }).data);
+    assert.throws(() => fitted.cropped.transformSpectra(outsideCrop), /fitted axis and unit/);
+
+    const wavenumbers = fitted.toWavenumber.transformSpectra(base);
+    assert.equal(wavenumbers.axisUnit, 'cm-1');
+    assert.deepEqual(Array.from(wavenumbers.axis), [...spectralAxis].reverse().map((nm) => 1e7 / nm));
+    const spliced = fitted.splice.transformSpectra(base);
+    assert.deepEqual(spliced.axisSteps, [{
+      step: 0, methodId: 'preprocessing.signal_conversion.splice_correction', basis: 'column_aligned',
+      fitAxisVerified: true, fitAxisCoverage: 'all_columns',
+    }]);
+
+    // Cold replay without retraining: the unit conversion states its fit unit and output unit.
+    const cold = restored.toWavenumber.transformSpectra(base);
+    assert.deepEqual(cold, wavenumbers);
+    assert.throws(() => restored.toWavenumber.transformSpectra({ ...base, axisUnit: 'cm-1' }), /requires axis unit nm, the axis is in cm-1/);
+    assert.throws(() => restored.toWavenumber.transformSpectra({ ...base, axis: spectralAxis.map((v, j) => (j === 0 ? v + 0.5 : v)) }),
+      /differs from the fit_axis/);
+    // The resampler and splice states keep their fit axis but no unit: the restored typed route refuses to relabel.
+    for (const name of ['resampler', 'cropped', 'splice']) {
+      assert.throws(() => restored[name].transformSpectra(base), /do not prove the output axis unit; .*does not relabel/);
+      const X = { data: Float64Array.from(base.X.flat()), rows: 6, cols: 8 };
+      assert.deepEqual(restored[name].pipeline.transform(X).data, fitted[name].pipeline.transform(X).data);
+    }
+    // Deliberately mismatched fit: the conversion requires nm.
+    await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [toWavenumber, ridgeStep] }, { ...base, axisUnit: 'cm-1' }, { methods }),
+      /requires axis unit nm, the axis is in cm-1/);
+    // A discretizer outputs bin codes: no axis.
+    await assert.rejects(N4mRolePipeline.fitSpectra({
+      pipeline: [{ class: 'n4m:preprocessing.resampling.kbins_discretizer', params: {} }, ridgeStep],
+    }, base, { methods }), /neither reports column_aligned nor publishes the output axis/);
+  } finally {
+    Object.values(fitted).forEach((pipeline) => pipeline.dispose());
+    Object.values(restored).forEach((pipeline) => pipeline.dispose());
+  }
+});
+
+test('typed spectra export only the state they read', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  if (typeof methods.RolePipeline.prototype.exportState !== 'function' || !publishesFitAxis(methods)) {
+    t.skip('this Methods build lacks RolePipeline.exportState or the spectral coordinate contract');
+    return;
+  }
+  const base = spectra();
+  const recipe = { pipeline: [resampler, { class: 'n4m:models.pls.kernel', params: { n_components: 1 } }] };
+  const fitted = await N4mRolePipeline.fitSpectra(recipe, base, { methods });
+  // The envelope transport predates typed spectra: fromJSON exports every state (training rows
+  // included) to digest them. The typed metadata read afterwards exports state 0 alone.
+  const restored = await N4mRolePipeline.fromJSON(JSON.stringify(fitted.toJSON({ allowTrainingRows: true })), { methods });
+  try {
+    const exported = [];
+    const exportState = restored.pipeline.exportState.bind(restored.pipeline);
+    restored.pipeline.exportState = (index, options) => {
+      exported.push([index, options.allowTrainingRows]);
+      return exportState(index, options);
+    };
+    restored.pipeline.exportStates = () => assert.fail('every state was exported');
+    assert.throws(() => restored.transformSpectra(base), /do not prove the output axis unit/);
+    assert.throws(() => restored.transformSpectra(base), /do not prove the output axis unit/);
+    assert.deepEqual(exported, [[0, false]]); // the resampler state, once (cached), without the training-row opt-in
+  } finally {
+    restored.dispose();
+    fitted.dispose();
+  }
+});
+
+test('typed spectra refuse the holes of sparse arrays', () => {
+  const base = { sampleIds: ['a', 'b'], axis: [1, 2, 3], axisUnit: 'nm' };
+  // eslint-disable-next-line no-sparse-arrays
+  const sparseRow = [1, , 3];
+  assert.throws(() => checkSpectra({ ...base, X: [[1, 2, 3], sparseRow] }), /X\[1\]\[1\] is not a number \(got a hole of a sparse array\)/);
+  assert.throws(() => checkSpectra({ ...base, X: [[1, 2, 3], [4, undefined, 6]] }), /X\[1\]\[1\] is not a number \(got undefined\)/);
+  // eslint-disable-next-line no-sparse-arrays
+  assert.throws(() => checkSpectra({ ...base, X: [, [1, 2, 3]] }), /X row 0 is not an array of numbers \(got a hole of a sparse array\)/);
+  // eslint-disable-next-line no-sparse-arrays
+  assert.throws(() => checkSpectra({ ...base, X: [1, 2, 3, 4, , 6] }), /X\[4\] is not a number \(got a hole of a sparse array\)/);
+  // eslint-disable-next-line no-sparse-arrays
+  assert.throws(() => checkSpectra({ ...base, X: [1, 2, 3, 4, 5, 6], axis: [1, , 3] }), /axis\[1\] is not a number \(got a hole/);
+  // eslint-disable-next-line no-sparse-arrays
+  assert.throws(() => checkSpectra({ ...base, X: [1, 2, 3, 4, 5, 6], sampleIds: ['a', , 'c'].slice(0, 2) }), /sample ID undefined/);
+  assert.throws(() => checkSpectra({ ...base, X: [[1, 2, 3], [4, null, 6]] }), /got null/);
+  const exact = checkSpectra({ ...base, X: [[0.1, -0, 2 ** -1074], [1e308, 5e-324, 3]] });
+  assert.deepEqual(Array.from(exact.X), [0.1, -0, 2 ** -1074, 1e308, 5e-324, 3]);
+  assert.ok(Object.is(exact.X[1], -0));
+});
+
+test('partial fit-axis columns prove only the coordinates Methods states', () => {
+  const manifest = new Map([
+    ['crop', { inputs: { axis: 'required' } }],
+    ['aligned', { inputs: { axis: 'required' } }],
+  ]);
+  const terminal = { methodId: 'terminal', role: 'regressor', stateIndex: 1, nFeaturesIn: 0, nFeaturesOut: 1 };
+  const axis = Float64Array.from([10, 20, 30, 40]);
+  const walk = (step, coordinates) => walkSpectralAxis([step, { ...terminal, nFeaturesIn: step.nFeaturesOut }], manifest,
+    () => coordinates, axis, 'nm');
+  // An aligned step that declares a unit on two of four columns: the unit is proven, the passed-through axis is not.
+  const partial = walk({ methodId: 'aligned', role: 'transformer', stateIndex: 0, nFeaturesIn: 4, nFeaturesOut: 4, columnAligned: true },
+    { fitAxis: { values: Float64Array.from([20, 30]), columns: [1, 2] }, fitAxisUnit: 'nm' });
+  assert.deepEqual([partial.axisProven, partial.unitProven, partial.axisSteps[0].fitAxisCoverage], [false, true, 'partial']);
+  const full = walk({ methodId: 'aligned', role: 'transformer', stateIndex: 0, nFeaturesIn: 4, nFeaturesOut: 4, columnAligned: true },
+    { fitAxis: { values: axis, columns: [0, 1, 2, 3] }, fitAxisUnit: 'nm' });
+  assert.deepEqual([full.axisProven, full.unitProven, full.axisSteps[0].fitAxisCoverage], [true, true, 'all_columns']);
+  // A crop that publishes its own output axis proves that axis; the unverified columns are dropped.
+  const crop = walk({ methodId: 'crop', role: 'transformer', stateIndex: 0, nFeaturesIn: 4, nFeaturesOut: 2, columnAligned: false },
+    { fitAxis: { values: Float64Array.from([20, 30]), columns: [1, 2] }, axis: Float64Array.from([25, 30]) });
+  assert.deepEqual([crop.axisProven, crop.unitProven, Array.from(crop.axis)], [true, false, [25, 30]]);
+  // The unverified columns are not checked (valid crop), the verified ones exactly.
+  assert.doesNotThrow(() => walkSpectralAxis([{ methodId: 'crop', role: 'transformer', stateIndex: 0, nFeaturesIn: 4, nFeaturesOut: 2 },
+    terminal], manifest, () => ({ fitAxis: { values: Float64Array.from([20, 30]), columns: [1, 2] }, axis: Float64Array.from([25, 30]) }),
+  Float64Array.from([-1, 20, 30, 99]), 'nm'));
+  assert.throws(() => walkSpectralAxis([{ methodId: 'crop', role: 'transformer', stateIndex: 0, nFeaturesIn: 4, nFeaturesOut: 2 },
+    terminal], manifest, () => ({ fitAxis: { values: Float64Array.from([20, 30]), columns: [1, 2] }, axis: Float64Array.from([25, 30]) }),
+  Float64Array.from([10, 20, 31, 40]), 'nm'), /differs from the fit_axis/);
 });

@@ -449,6 +449,54 @@ export interface N4mRoleTrainingDataset extends N4mRoleDataset {
   };
 }
 
+/** Spectra on a declared axis. X and axis are binary64: a Float64Array or JS numbers (nothing is coerced). */
+export interface N4mSpectra {
+  /** One unique, non-empty ID per row, in row order. */
+  sampleIds: string[];
+  /** Row-major values (sampleIds.length x axis.length), or one row per sample. */
+  X: Float64Array | readonly number[] | readonly (readonly number[])[];
+  /** One finite coordinate per column. */
+  axis: Float64Array | readonly number[];
+  /** Unit label of the axis, for example 'nm' or 'cm-1'. */
+  axisUnit: string;
+  /** Column names, as in N4mRoleDataset. */
+  featureNames?: string[];
+}
+
+export interface N4mTrainingSpectra extends N4mSpectra {
+  y: N4mRoleTrainingDataset['y'];
+  /** Other named fit inputs; the axis comes from `axis`, so `fitInputs.axis` is refused. */
+  fitInputs?: Omit<NonNullable<N4mRoleTrainingDataset['fitInputs']>, 'axis'>;
+}
+
+/** The Methods fact that gives one transformer or selector its output axis. */
+export interface N4mSpectralAxisStep {
+  /** Recipe step index. */
+  step: number;
+  methodId: string;
+  /** `column_aligned`: output column j keeps input position j; `owner_fit_result`: the state publishes `axis`. */
+  basis: 'column_aligned' | 'owner_fit_result';
+  /** The state's `fit_axis` (and `fit_axis_unit`, when published) matched the input axis. */
+  fitAxisVerified: boolean;
+  /**
+   * Input columns that `fit_axis_columns` names: every one, or a subset (for example a resampler
+   * crop). Unnamed columns are not checked; null when the step does not take the axis.
+   */
+  fitAxisCoverage: 'all_columns' | 'partial' | null;
+}
+
+export interface N4mTransformedSpectra {
+  /** The input sample IDs, in input order. */
+  sampleIds: string[];
+  X: Float64Array;
+  rows: number;
+  cols: number;
+  /** Output coordinates, read from Methods (never computed by Core). */
+  axis: Float64Array;
+  axisUnit: string;
+  axisSteps: N4mSpectralAxisStep[];
+}
+
 export type N4mRolePrediction =
   | { data: number[]; rows: number; cols: number }
   | { labels: (string | number)[]; rows: number };
@@ -477,6 +525,19 @@ export class N4mRolePipeline {
   /** The envelope; a state embedding training rows is refused unless `allowTrainingRows` is set. */
   toJSON(options?: { allowTrainingRows?: boolean } | string): N4mTrainedPipelineEnvelope;
   predict(dataset: N4mRoleDataset): N4mRolePrediction;
+  /**
+   * Fits on typed spectra. The axis reaches the steps whose Methods manifest declares the `axis`
+   * fit input; the fit axis and unit are kept in memory only (not in the envelope).
+   */
+  static fitSpectra(recipe: N4mRoleRecipe, spectra: N4mTrainingSpectra, options?: { methods?: unknown }): Promise<N4mRolePipeline>;
+  /**
+   * Transforms typed spectra and labels the output with the axis and unit that Methods states.
+   * After fitSpectra the input must be on the fit axis and unit. A restored (or untyped-fitted)
+   * pipeline is refused unless Methods state proves every output axis value and the output unit.
+   * Steps whose coordinates come from their fitted state need `RolePipeline.exportState` in the
+   * Methods runtime (checked at run time) and a state that publishes `fit_axis`.
+   */
+  transformSpectra(spectra: N4mSpectra): N4mTransformedSpectra;
   retrain(dataset: N4mRoleTrainingDataset, options?: { methods?: unknown }): Promise<N4mRolePipeline>;
   dispose(): void;
 }

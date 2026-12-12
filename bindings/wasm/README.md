@@ -291,6 +291,67 @@ Pass named training inputs in `fitInputs`. For example, a weighted regression
 can supply `fitInputs: { sampleWeight }` to `fit` or `retrain`. Methods validates
 the input shapes and refuses inputs that the recipe does not consume.
 
+For spectra, `N4mRolePipeline.fitSpectra(recipe, { sampleIds, X, axis, axisUnit, y })`
+passes `axis` as the `axis` fit input to the steps whose Methods manifest
+declares it. `transformSpectra({ sampleIds, X, axis, axisUnit })` returns
+`{ sampleIds, X, rows, cols, axis, axisUnit, axisSteps }`: the input sample IDs
+in order, plus the output axis and unit that Methods states. Core does not
+compute an axis.
+
+A step keeps its input axis when its fitted step info reports `columnAligned`.
+Otherwise its fitted state publishes the `axis` fit result (the resampler grid or
+the converted axis), in the `axis_unit` it publishes, if any. A step that takes
+the axis fit input must publish `fit_axis` and `fit_axis_columns`. The input axis
+must match those values exactly, and it must match `fit_axis_unit` when the state
+publishes one. Other steps, such as the discretizers, are refused by name.
+
+`X` and `axis` must be exact binary64 values: a `Float64Array` or JS numbers.
+Strings, `null`, other typed arrays and the holes of sparse nested or flat arrays
+are refused, never filled with 0 or NaN. Sample IDs must be unique, non-empty
+strings. The untyped `fit`, `predict` and `retrain` datasets keep their existing
+coercion.
+
+`fit_axis_columns` may name only some of the input columns. The resampler crop
+does this. `axisSteps[].fitAxisCoverage` is then `'partial'`: only those columns
+are verified exactly and the others are not checked, which keeps the crop valid.
+A step that publishes its output `axis` states every output coordinate itself,
+so it proves that axis even after a crop. A column-aligned step passes the
+caller's axis through. That axis counts as proven only with `'all_columns'`
+coverage. If a future owner declares a unit on a subset of columns, the unit
+counts as proven but the passed-through axis does not.
+
+`fitSpectra` keeps the fit axis and unit in memory, and held-out spectra must
+repeat them exactly. The envelope does not store them. A restored pipeline, or
+one fitted with `fit`, therefore labels its output only when Methods state proves
+two things:
+- every output axis value;
+- the output unit (`fit_axis_unit` or `axis_unit`, both published by the unit
+  conversion).
+
+Otherwise `transformSpectra` refuses instead of relabelling the output with the
+caller's axis or unit. A restored resampler, splice correction or recipe made
+only of column-aligned steps is refused for this reason. Untyped `predict` and
+`pipeline.transform` are unchanged.
+
+State transport and metadata reads are separate. When a pipeline is fitted or
+imported, the existing envelope transport exports every N4ME state, training
+rows included, to digest them for `toJSON`. This predates typed spectra. The
+typed route then reads coordinates from one state at a time: it exports only that
+step's state through `RolePipeline.exportState`, imports it as a Methods
+estimator, and caches the result. It never exports every state again.
+
+Support is checked at run time, because the version number cannot tell builds
+apart: builds with and without the coordinate contract both report Methods
+1.6.0. A step whose coordinates come from its fitted state is refused when the
+Methods runtime has no `RolePipeline.exportState`. It is also refused when the
+state publishes no `fit_axis`, which is the case for Methods builds older than
+the coordinate contract. Recipes made only of column-aligned steps need neither.
+
+The published `@nirs4all/methods` peer floor stays `~1.5.0` until a matching
+Methods package exists. Steps that take or change the axis need a Methods release
+that contains both the fitted-coordinate contract (Methods commit `a8d2f675`,
+unreleased after 1.6.0) and `RolePipeline.exportState` (unreleased).
+
 With `featureNames`, renamed or reordered columns are refused. Nested `X` and
 `y` rows must match the declared `rows`/`cols` (every row is checked before
 flattening). The import refuses an `n_features` that is not a positive
