@@ -86,9 +86,9 @@ export class N4mRolePipeline {
   }
 
   /**
-   * Fits `recipe` natively on `dataset` ({X, y, rows, cols, featureNames?}): y holds the
-   * responses of a final regressor (a vector, or one row of targets per sample) or the
-   * labels of a final classifier.
+   * Fits `recipe` natively on `dataset`. The target holds regression responses
+   * or classifier labels. Methods validates the optional named `fitInputs`
+   * against the steps in the recipe.
    */
   static async fit(recipe, dataset, options = {}) {
     const methods = await readyMethods(options);
@@ -98,7 +98,7 @@ export class N4mRolePipeline {
     const y = fitTarget(dataset.y, X.rows);
     const pipeline = methods.RolePipeline.fromSteps(recipeSteps(attested));
     try {
-      pipeline.fit(X, y, { featureNames: dataset.featureNames });
+      pipeline.fit(X, y, { ...dataset.fitInputs, featureNames: dataset.featureNames });
       return await N4mRolePipeline.#wrap(attested, pipeline);
     } catch (error) {
       pipeline.dispose();

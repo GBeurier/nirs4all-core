@@ -287,6 +287,10 @@ const trained = await N4mRolePipeline.fit(recipe, { X, rows, cols, y, featureNam
 const text = JSON.stringify(trained.toJSON({ allowTrainingRows: false }));
 ```
 
+Pass named training inputs in `fitInputs`. For example, a weighted regression
+can supply `fitInputs: { sampleWeight }` to `fit` or `retrain`. Methods validates
+the input shapes and refuses inputs that the recipe does not consume.
+
 With `featureNames`, renamed or reordered columns are refused. Nested `X` and
 `y` rows must match the declared `rows`/`cols` (every row is checked before
 flattening). The import refuses an `n_features` that is not a positive
