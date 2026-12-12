@@ -117,6 +117,27 @@ source unit. Their untyped transform is unchanged. Column-aligned steps that
 do not take the axis fit input, such as SNV or the alignments, keep the
 caller's axis and unit after a restore, without a fit-unit check.
 
+## Procedure charts (model-free Methods procedures on raw input)
+
+`nirs4all::procedure_charts` runs a DAG-ML recipe whose steps are all `chart`
+steps declaring X-only Methods generic procedures (`n4m:<method_id>`) on the
+raw input `x`. DAG-ML plans, schedules and records the run (fit-free package,
+results-only record); Methods computes every output through the public n4m
+typed procedure call. `run_procedure_charts`, `replay_procedure_charts`,
+`seal_procedure_chart_results`, `open_procedure_chart_results` and
+`reproduce_procedure_chart_results` mirror the Core JS/WASM functions. A
+`methods-dynamic` process first attests its library with
+`preflight_methods_archive_v2_library`; a `methods-linked` process uses the
+mapped image. Named `y`/`target_domain` roles are not routed by this host.
+
+A results-only archive binds the run's effective input
+(`EFFECTIVE_INPUT_PROFILE`, `n4a.procedure-chart.effective-input.v1`): the
+digest of the dimensions, the training sample IDs in declared order and the
+binary64 bytes of their rows as every chart sent them to Methods.
+`reproduce_procedure_chart_results` refuses rows with another digest before it
+runs, so identical outputs on other data are never reported as a
+reproduction; the same rows in another source order reproduce.
+
 ## Archive V1
 
 `load_archive_v1()` and `write_archive_v1()` implement only the stored-ZIP,

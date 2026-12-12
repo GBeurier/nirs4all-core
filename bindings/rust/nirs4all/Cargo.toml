@@ -28,6 +28,8 @@ include = [
     "tests/n4a_exchange.rs",
     "tests/n4a_cli.rs",
     "tests/n4a_unbounded.rs",
+    "tests/procedure_charts.rs",
+    "tests/fixtures/procedure_charts_v1/**",
     "tests/fixtures/n4a_native_actions_v1/**",
     "tests/parity/fixtures/n4a_v1/**",
     "tests/parity/fixtures/n4a_host_opaque_v1/**",
