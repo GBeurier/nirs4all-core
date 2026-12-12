@@ -526,6 +526,60 @@ fn write_attested_methods_snapshot(
     Ok((directory, snapshot_path))
 }
 
+/// Process that wrote the private snapshot and owns its removal at exit.
+#[cfg(all(feature = "methods-dynamic", unix))]
+static SNAPSHOT_OWNER_PROCESS: OnceLock<u32> = OnceLock::new();
+
+/// Remove the private snapshot when this process exits.
+///
+/// The snapshot must exist for the whole process: the owner runtime
+/// re-resolves and re-reads it by path before native calls and to report its
+/// identity, so it cannot be unlinked once loaded. Its directory is held by a
+/// process-wide static, which Rust never drops, so without this every dynamic
+/// process would leave one snapshot behind. On Unix an exiting process may
+/// unlink a file it still maps. A forked child inherits this handler but not
+/// ownership: it never removes its parent's snapshot. Windows cannot delete a
+/// loaded DLL; there the snapshot stays (a supervising parent, as in
+/// `nirs4all-core-archive`, removes its private temporary root).
+#[cfg(all(feature = "methods-dynamic", unix))]
+fn remove_private_snapshot_at_exit() {
+    extern "C" {
+        fn atexit(callback: extern "C" fn()) -> std::os::raw::c_int;
+    }
+    extern "C" fn remove() {
+        if SNAPSHOT_OWNER_PROCESS.get() != Some(&std::process::id()) {
+            return;
+        }
+        let Some(lock) = CONFIGURED_METHODS_LIBRARY.get() else {
+            return;
+        };
+        // Never wait at exit: a thread still holding the lock keeps the snapshot.
+        let mut configured = match lock.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let Some(configured) = configured.as_mut() else {
+            return;
+        };
+        if let Some(directory) = configured._snapshot_directory.take() {
+            // Only the exact snapshot file, then its now-empty private directory.
+            if std::fs::remove_file(&configured.snapshot_path).is_ok() {
+                let _ = std::fs::remove_dir(directory.path());
+            }
+            // The directory is removed above or deliberately kept; never recurse.
+            let _ = directory.keep();
+        }
+    }
+    if SNAPSHOT_OWNER_PROCESS.set(std::process::id()).is_ok() {
+        // SAFETY: `remove` is a plain `extern "C"` function with no arguments
+        // that never unwinds; registration failure only keeps the snapshot.
+        unsafe {
+            atexit(remove);
+        }
+    }
+}
+
 fn configure_attested_methods_library(
     path: &Path,
     expected_sha256: &str,
@@ -580,6 +634,8 @@ fn configure_methods_library_identity_typed(
     #[cfg(feature = "methods-dynamic")]
     let (snapshot_directory, snapshot_path) = {
         let (directory, path) = write_attested_methods_snapshot(&attested).map_err(unavailable)?;
+        #[cfg(unix)]
+        remove_private_snapshot_at_exit();
         (Some(directory), path)
     };
     let abi_error = MethodsRuntime::configure(&snapshot_path)
@@ -2504,5 +2560,102 @@ mod runtime_mode_tests {
         assert_ne!(attestation.runtime.library_path, source, "private snapshot");
         assert_eq!(attestation.runtime.library_sha256, sha256);
         assert!(!attestation.runtime.version.is_empty());
+    }
+
+    #[cfg(all(feature = "methods-dynamic", unix))]
+    const SNAPSHOT_EXIT_CHILD: &str = "NIRS4ALL_CORE_SNAPSHOT_EXIT_CHILD";
+
+    /// Child side of `dynamic_snapshot_is_removed_when_its_process_exits`; a
+    /// no-op unless the parent started this process with a mode.
+    #[cfg(all(feature = "methods-dynamic", unix))]
+    #[test]
+    fn snapshot_exit_child() {
+        let Some(mode) = std::env::var_os(SNAPSHOT_EXIT_CHILD) else {
+            return;
+        };
+        let source = std::fs::canonicalize(std::env::var_os("NIRS4ALL_METHODS_LIB").unwrap())
+            .expect("libn4m source");
+        let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&source).unwrap()));
+        if mode == "refuse" {
+            // The copy is written, then refused by the loader or the ABI check.
+            let error = preflight_methods_archive_v2_library(&source, &sha256).unwrap_err();
+            println!("refused: {error}");
+            return;
+        }
+        preflight_methods_archive_v2_library(&source, &sha256).expect("preflight");
+        let attestation = methods_runtime_attestation().expect("configured runtime");
+        let snapshot = attestation.runtime.library_path.clone();
+        assert_ne!(snapshot, source);
+        assert!(snapshot.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        assert_eq!(attestation.runtime.library_sha256, sha256);
+        assert!(!attestation.runtime.version.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(std::fs::read_to_string("/proc/self/maps")
+            .unwrap()
+            .lines()
+            .any(|line| line.ends_with(&*snapshot.to_string_lossy())));
+        // A second entry reuses the same snapshot: the process identity is fixed.
+        let runtime = configure_methods_runtime_for_source(&source).expect("same runtime");
+        assert_eq!(runtime.library_path(), snapshot);
+        println!(
+            "loaded: {} {}",
+            snapshot.display(),
+            attestation.runtime.version
+        );
+    }
+
+    /// Each dynamic process removes its private snapshot when it exits, after a
+    /// real load and after a refused load; the attested source is never touched.
+    #[cfg(all(feature = "methods-dynamic", unix))]
+    #[test]
+    fn dynamic_snapshot_is_removed_when_its_process_exits() {
+        let Ok(library) = std::env::var("NIRS4ALL_METHODS_LIB") else {
+            return;
+        };
+        if std::env::var_os(SNAPSHOT_EXIT_CHILD).is_some() {
+            return;
+        }
+        let library = std::fs::canonicalize(library).expect("libn4m");
+        let source_bytes = std::fs::read(&library).unwrap();
+        let not_a_library = tempfile::tempdir().expect("private source directory");
+        let refused_source = std::fs::canonicalize(not_a_library.path())
+            .unwrap()
+            .join("libn4m.so");
+        std::fs::write(&refused_source, b"not a shared library").unwrap();
+        let child = |mode: &str, source: &Path| {
+            let root = tempfile::tempdir().expect("private temporary root");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "native_methods_replay::runtime_mode_tests::snapshot_exit_child",
+                ])
+                .args(["--nocapture", "--test-threads=1"])
+                .env(SNAPSHOT_EXIT_CHILD, mode)
+                .env("NIRS4ALL_METHODS_LIB", source)
+                .env("TMPDIR", root.path())
+                .output()
+                .expect("child process");
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success(),
+                "{mode}: {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let residues = std::fs::read_dir(root.path()).unwrap().count();
+            (stdout, residues)
+        };
+        for _ in 0..3 {
+            let (stdout, residues) = child("load", &library);
+            assert!(stdout.contains("loaded: "), "{stdout}");
+            assert_eq!(residues, 0, "a loaded snapshot outlived its process");
+        }
+        let (stdout, residues) = child("refuse", &refused_source);
+        assert!(stdout.contains("refused: "), "{stdout}");
+        assert_eq!(residues, 0, "a refused snapshot outlived its process");
+        assert_eq!(std::fs::read(&library).unwrap(), source_bytes);
+        assert_eq!(
+            std::fs::read(&refused_source).unwrap(),
+            b"not a shared library"
+        );
     }
 }
