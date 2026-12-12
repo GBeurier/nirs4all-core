@@ -132,17 +132,24 @@ mapped image.
 
 `run_procedure_charts_with_roles` also routes the Methods input roles `y` (the
 targets of the procedure rows, `ProcedureChartTargets`) and the row-paired
-signed int64 `labels`/`groups` (`ProcedureChartPairedSource` per role port):
-the caller supplies each role port's DAG-ML role input by requirement key
-(`procedure_references_json`: its attested envelope, the identity of the exact
-values, and its rows, which must be the training rows in order). The host
-joins targets and values by sample ID and passes the int64 operands to
-Methods unchanged; DAG-ML records their identities, refuses an exact
-reproduction with other values even when the outputs are bit-identical, and
-refuses PREDICT replay of row-paired values. The reference role
-`target_domain` is not routed by this host, and a chart with role inputs has
-no results-only archive yet: DAG-ML declares no results-only content type for
-role inputs, so `seal_procedure_chart_results` refuses it.
+signed int64 `labels`, `groups` and `fold_ids` (`ProcedureChartPairedSource`
+per role port). The caller supplies the DAG-ML inputs for the referenced
+ports by requirement key through `procedure_references_json`. The host joins
+row-paired values by sample ID and passes them to Methods unchanged.
+DAG-ML records the input identities and refuses PREDICT replay of row-paired
+values.
+
+Use `run_procedure_charts_with_references` for a second feature matrix.
+Supply the matrices and sample IDs by port in `ProcedureChartReferenceInputs`.
+An independent `target_domain` requires the operator ID in `operators`
+and a population disjoint from the procedure rows. Transfer Metrics uses
+`paired_target_domain` and requires the same sample IDs in procedure order.
+Both roles require the procedure's feature width. The controller joins by
+sample ID. DAG-ML refuses a reproduction with a different input identity
+even when the outputs agree.
+
+The Rust `seal_procedure_chart_results` function currently accepts only
+charts without procedure roles.
 
 A results-only archive binds the run's effective input
 (`EFFECTIVE_INPUT_PROFILE`, `n4a.procedure-chart.effective-input.v1`): the
