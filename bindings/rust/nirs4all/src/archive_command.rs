@@ -74,6 +74,7 @@ fn options(
             | "workflow-load"
             | "training-result-view"
             | "procedure-results-content-types"
+            | "procedure-charts-run"
             | "experiment-open"
             | "experiment-save"
             | "publish-directory"
@@ -105,6 +106,15 @@ fn options(
         "publish-directory" => &["input", "destination", "output"],
         "workflow-load" | "training-result-view" => &["archive", "output"],
         "procedure-results-content-types" => &["output"],
+        "procedure-charts-run" => &[
+            "input",
+            "recipe",
+            "matrix",
+            "training-envelope",
+            "methods-library",
+            "methods-library-sha256",
+            "output",
+        ],
         "generate" | "conformal-metrics" => &["input", "output"],
         "robustness" => &["input", "archive", "methods-library", "run-id", "output"],
         "conformal-load" | "tuning-load" => &["archive", "output"],
@@ -636,6 +646,9 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
     if command == "training-result-view" {
         return training_result_view(values);
     }
+    if command == "procedure-charts-run" {
+        return procedure_charts_run(values);
+    }
     if command == "procedure-results-content-types" {
         let members: serde_json::Map<String, Value> = dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES
             .iter()
@@ -941,6 +954,67 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
         return Err(format!("native DAG-ML replay refused: {status}").into());
     }
     Ok(())
+}
+
+fn procedure_charts_run(values: &BTreeMap<String, OsString>) -> Result<()> {
+    use crate::{run_procedure_charts, ProcedureChartRecipe, ProcedureChartSource};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        sample_ids: Vec<String>,
+        cols: usize,
+        axis: Option<Vec<f64>>,
+        package_id: String,
+    }
+
+    let request: Request =
+        serde_json::from_str(&read_json_transport(Path::new(required(values, "input")?))?)?;
+    let dsl = read_json_transport(Path::new(required(values, "recipe")?))?;
+    let envelope = read_json_transport(Path::new(required(values, "training-envelope")?))?;
+    let matrix = std::fs::read(Path::new(required(values, "matrix")?))?;
+    if request
+        .sample_ids
+        .len()
+        .checked_mul(request.cols)
+        .and_then(|len| len.checked_mul(8))
+        != Some(matrix.len())
+    {
+        return Err("The procedure chart matrix must be row-major binary64 little-endian.".into());
+    }
+    let source = ProcedureChartSource {
+        sample_ids: request.sample_ids,
+        x: matrix
+            .chunks_exact(8)
+            .map(|bytes| f64::from_le_bytes(bytes.try_into().expect("binary64 width")))
+            .collect(),
+        cols: request.cols,
+        axis: request.axis,
+    };
+    let recipe = ProcedureChartRecipe {
+        dsl_json: &dsl,
+        training_envelope_json: &envelope,
+        training_sample_ids: &source.sample_ids,
+        package_id: &request.package_id,
+    };
+    let library = Path::new(required(values, "methods-library")?);
+    let sha = required(values, "methods-library-sha256")?
+        .to_str()
+        .ok_or("Methods library SHA-256 must be UTF-8")?;
+    preflight_methods_archive_v2_library(library, sha)?;
+    let result = run_procedure_charts(recipe, &source)?;
+    emit_json(
+        values,
+        &json!({
+            "record_json": result.record_json,
+            "package_json": result.package_json,
+            "recipe_sha256": format!("{:x}", Sha256::digest(result.dsl_json.as_bytes())),
+            "matrix_sha256": format!("{:x}", Sha256::digest(&matrix)),
+            "effective_input": result.effective_input,
+            "runtime": result.runtime,
+            "calls": result.calls,
+        }),
+    )
 }
 
 fn text_option<'a>(values: &'a BTreeMap<String, OsString>, key: &str) -> Result<&'a str> {

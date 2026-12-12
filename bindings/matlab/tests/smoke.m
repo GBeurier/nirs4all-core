@@ -206,4 +206,9 @@ mutated.schema = 'mutated';
 fresh = nirs4all.executionProfiles();
 assert(strcmp(fresh.schema, 'nirs4all-core.execution-profiles.v1'));
 
+% The native procedure-chart transport runs when the native runtime is given.
+if ~isempty(getenv('NIRS4ALL_CORE_CLI')) && ~isempty(getenv('N4M_LIBRARY_PATH'))
+    run(fullfile(fileparts(mfilename('fullpath')), 'procedure_charts_native.m'));
+end
+
 disp('nirs4all MATLAB/Octave smoke passed');

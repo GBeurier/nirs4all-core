@@ -155,6 +155,76 @@ fn rows_in_order(source: &ProcedureChartSource, ids: &[dag::SampleId]) -> Vec<f6
 }
 
 #[test]
+fn host_transport_preserves_recipe_bytes_and_typed_procedure_outputs() {
+    use std::{ffi::OsString, fs};
+
+    use nirs4all::archive_command::execute_archive_command;
+    use sha2::{Digest, Sha256};
+
+    if !select_runtime() {
+        return;
+    }
+    let runtime = procedure_chart_runtime().unwrap();
+    let case = cases().into_iter().next().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = |name| directory.path().join(name);
+    let request = json!({
+        "sample_ids": case.source.sample_ids,
+        "cols": case.source.cols,
+        "package_id": "package:chart-transport-test",
+    });
+    let matrix: Vec<u8> = case.source.x.iter().flat_map(|x| x.to_le_bytes()).collect();
+    fs::write(file("input.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    fs::write(file("recipe.json"), &case.dsl).unwrap();
+    fs::write(file("envelope.json"), case.envelope()).unwrap();
+    fs::write(file("matrix.f64le"), &matrix).unwrap();
+    let mut args = vec![OsString::from("procedure-charts-run")];
+    for (flag, name) in [
+        ("--input", "input.json"),
+        ("--recipe", "recipe.json"),
+        ("--matrix", "matrix.f64le"),
+        ("--training-envelope", "envelope.json"),
+        ("--output", "result.json"),
+    ] {
+        args.extend([flag.into(), file(name).into_os_string()]);
+    }
+    args.extend([
+        "--methods-library".into(),
+        runtime.source_library_path.into(),
+        "--methods-library-sha256".into(),
+        runtime.library_sha256.clone().into(),
+    ]);
+    execute_archive_command(args.clone()).unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(file("result.json")).unwrap()).unwrap();
+    assert_eq!(
+        report["recipe_sha256"],
+        format!("{:x}", Sha256::digest(&case.dsl))
+    );
+    assert_eq!(
+        report["matrix_sha256"],
+        format!("{:x}", Sha256::digest(&matrix))
+    );
+    assert_eq!(report["runtime"]["library_sha256"], runtime.library_sha256);
+    assert_eq!(report["calls"][0]["sample_ids"], request["sample_ids"]);
+    assert_eq!(
+        report["effective_input"],
+        case.source
+            .effective_input_fingerprint(&case.source.sample_ids)
+            .unwrap(),
+    );
+    let record: Value = serde_json::from_str(report["record_json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        record["procedure_results"][0]["outputs"],
+        serde_json::to_value(case.expected()).unwrap(),
+    );
+    fs::write(file("matrix.f64le"), &matrix[..matrix.len() - 1]).unwrap();
+    assert!(execute_archive_command(args)
+        .unwrap_err()
+        .to_string()
+        .contains("row-major binary64"));
+}
+
+#[test]
 fn typed_charts_match_archived_outputs_seal_replay_and_refit_cold() {
     if !select_runtime() {
         return;

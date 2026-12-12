@@ -207,6 +207,16 @@ paths. Every `n4a-*` command accepts `--memory-budget-bytes <decimal u64>`.
 
 ## MATLAB/Octave
 
+Run a raw-input procedure chart with
+`nirs4all.runProcedureCharts(recipePath, envelopePath, X, sampleIds)`.
+The recipe and training envelope are existing JSON files. Supply one sample
+ID per row of the dense double matrix. The binding preserves the recipe bytes
+and sends the matrix as little-endian binary64 to native Core, which executes
+the Rust `run_procedure_charts` entry point. The result includes the typed
+procedure record, the runtime identity and the input and recipe digests.
+Set `NIRS4ALL_CORE_CLI`, `N4M_LIBRARY_PATH` and
+`N4M_EXPECTED_LIBRARY_SHA256` to select the native runtime.
+
 - Namespace: `+nirs4all`.
 - Prefer matrices/tables and explicit options structs.
 - Future MATLAB/Octave controllers/adapters should use function handles or small
