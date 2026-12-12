@@ -42,7 +42,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 mod spectra;
-pub use spectra::{Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra};
+pub use spectra::{
+    CalibrationRetention, Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra,
+};
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
 pub const N4M_TRAINED_PIPELINE_SCHEMA: &str = "nirs4all.n4m.trained_pipeline.v8";
@@ -292,6 +294,9 @@ fn strings(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
+const RETENTION_ONLY: &str = "the recipe holds sample filters only (a retention recipe): it keeps \
+     no fitted state and has no version 8 envelope; its result is calibration_retention()";
+
 /// A fitted recipe of n4m role steps, portable as N4ME states.
 pub struct N4mRolePipeline {
     recipe: Value,
@@ -303,6 +308,9 @@ pub struct N4mRolePipeline {
     /// Axis and unit of the spectra given to [`Self::fit_spectra`]; `None`
     /// for other fits and for envelopes (the v8 envelope does not record it).
     fit_axis: Option<(Vec<f64>, String)>,
+    /// Sample IDs of the rows given to the Methods fit by
+    /// [`Self::fit_spectra`], in order; `None` for other fits and envelopes.
+    fit_sample_ids: Option<Vec<String>>,
 }
 
 impl N4mRolePipeline {
@@ -323,6 +331,7 @@ impl N4mRolePipeline {
             class_names,
             pipeline,
             fit_axis: None,
+            fit_sample_ids: None,
         })
     }
 
@@ -514,6 +523,9 @@ impl N4mRolePipeline {
     /// The version 8 envelope. A state that embeds training rows (kernel
     /// PLS, LW-PLS, ...) is refused unless `allow_training_rows` is set.
     pub fn to_json(&self, allow_training_rows: bool) -> Result<String, String> {
+        if self.is_retention_recipe()? {
+            return Err(RETENTION_ONLY.into());
+        }
         let ctx = Context::new().map_err(native)?;
         let payloads = self
             .pipeline
@@ -592,6 +604,16 @@ impl N4mRolePipeline {
 
     pub fn recipe(&self) -> &Value {
         &self.recipe
+    }
+
+    /// True for a recipe of sample filters only (Methods ABI 2.27): it has
+    /// no regressor or classifier, keeps no fitted state, and its result is
+    /// [`Self::calibration_retention`].
+    pub fn is_retention_recipe(&self) -> Result<bool, String> {
+        let steps = self.pipeline.steps().map_err(native)?;
+        Ok(steps
+            .iter()
+            .all(|step| step.role == roles::ROLE_SAMPLE_FILTER))
     }
 
     pub fn n_features(&self) -> usize {
