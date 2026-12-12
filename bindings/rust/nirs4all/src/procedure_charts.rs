@@ -17,11 +17,13 @@
 //! ([`dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES`]). It parses no result
 //! number, computes no scientific digest and has no other procedure route.
 //!
-//! The archive also binds the effective input: the digest
+//! Every run binds its effective input: the digest
 //! ([`EFFECTIVE_INPUT_PROFILE`]) of the dimensions, the training sample IDs in
-//! declared order and the IEEE-754 bytes of their rows, as every chart sent
-//! them to Methods. A cold reproduction refuses other rows before it runs, so
-//! an exact output reproduction is never taken for an exact input reproduction.
+//! declared order and the IEEE-754 bytes of their rows, plus every role operand
+//! (targets, row-paired int64 values, reference populations) exactly as the
+//! chart sent it to Methods. The archive stores it, and a cold reproduction
+//! refuses other rows before it runs, so an exact output reproduction is never
+//! taken for an exact input reproduction.
 //!
 //! A chart procedure may also bind Methods input roles
 //! ([`run_procedure_charts_with_roles`]): the target `y` of its own rows and
@@ -29,8 +31,11 @@
 //! `sample_metadata` port whose rows DAG-ML requires to equal the procedure
 //! rows in order. The host joins the caller's targets and int64 values by
 //! sample ID and passes them to the same typed call; DAG-ML binds the role
-//! inputs' identities in the record, refuses an exact reproduction with other
-//! values and refuses PREDICT replay of the row-paired values.
+//! inputs' declared identities in the record and refuses PREDICT replay of the
+//! row-paired values. Those identities come from the caller's role envelopes,
+//! which Core does not recompute from the values; the run's effective input
+//! ([`ProcedureChartRun::effective_input`]) digests the values themselves, so
+//! two runs are the same input only when their effective inputs are equal.
 //!
 //! The controller signs the Methods runtime this process executes (see
 //! [`crate::methods_runtime_attestation`]):
@@ -68,7 +73,14 @@ const INPUT_PORT: &str = "x";
 /// sample ID in row order as a little-endian `u64` byte length and its UTF-8
 /// bytes, then every binary64 bit pattern (NaN payloads and signed zeros kept)
 /// row-major in little-endian order. When present, the feature axis follows as
-/// one little-endian binary64 coordinate per column. The SHA-256 is lowercase.
+/// one little-endian binary64 coordinate per column. Then, for each terminal
+/// procedure of the call in task order and each of its routed role operands in
+/// role-name order, the operand: the role name as a little-endian `u64` byte
+/// length and its UTF-8 bytes, a one-byte kind (`f` for a binary64 matrix,
+/// `i` for an int64 vector), the little-endian `u64` row and column counts, the
+/// row sample IDs (length-prefixed as above) and the values row-major in
+/// little-endian order. An X-only call has no role section. The SHA-256 is
+/// lowercase.
 pub const EFFECTIVE_INPUT_PROFILE: &str = "n4a.procedure-chart.effective-input.v1";
 const EFFECTIVE_INPUT_SCHEMA: &str = "nirs4all.procedure-chart.effective-input";
 const EFFECTIVE_INPUT_OWNER: &str = "nirs4all-core";
@@ -163,6 +175,7 @@ impl ProcedureChartSource {
             &x,
             self.cols,
             self.axis.as_deref(),
+            &[],
         ))
     }
 }
@@ -293,21 +306,89 @@ fn effective_input_digest<S: AsRef<str>>(
     x: &[f64],
     cols: usize,
     axis: Option<&[f64]>,
+    role_section: &[u8],
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(EFFECTIVE_INPUT_PROFILE.as_bytes());
     hasher.update([0]);
     hasher.update((sample_ids.len() as u64).to_le_bytes());
     hasher.update((cols as u64).to_le_bytes());
+    hash_ids(&mut hasher, sample_ids);
+    for value in x.iter().chain(axis.into_iter().flatten()) {
+        hasher.update(value.to_bits().to_le_bytes());
+    }
+    hasher.update(role_section);
+    format!("{:x}", hasher.finalize())
+}
+
+fn hash_ids<S: AsRef<str>>(hasher: &mut impl Digest, sample_ids: &[S]) {
     for id in sample_ids {
         let id = id.as_ref().as_bytes();
         hasher.update((id.len() as u64).to_le_bytes());
         hasher.update(id);
     }
-    for value in x.iter().chain(axis.into_iter().flatten()) {
-        hasher.update(value.to_bits().to_le_bytes());
+}
+
+/// One routed role operand: role name, value kind, row IDs, columns and
+/// little-endian values.
+type RoutedOperand<'a> = (&'a str, u8, &'a [dag::SampleId], usize, Vec<u8>);
+
+/// Appends the [`EFFECTIVE_INPUT_PROFILE`] preimage of the routed role
+/// operands of one procedure, in role-name order. The axis role reads the
+/// source axis, which the digest already covers.
+fn role_section(
+    section: &mut Vec<u8>,
+    operands: &MethodRoles<'_>,
+    rows: &[dag::SampleId],
+    role_rows: &BTreeMap<String, Vec<dag::SampleId>>,
+) {
+    let mut operand = |role: &str, kind: u8, ids: &[dag::SampleId], cols: usize, bytes: Vec<u8>| {
+        section.extend_from_slice(&(role.len() as u64).to_le_bytes());
+        section.extend_from_slice(role.as_bytes());
+        section.push(kind);
+        section.extend_from_slice(&(ids.len() as u64).to_le_bytes());
+        section.extend_from_slice(&(cols as u64).to_le_bytes());
+        for id in ids {
+            section.extend_from_slice(&(id.as_str().len() as u64).to_le_bytes());
+            section.extend_from_slice(id.as_str().as_bytes());
+        }
+        section.extend_from_slice(&bytes);
+    };
+    let f64s = |values: &[f64]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_bits().to_le_bytes())
+            .collect()
+    };
+    let i64s = |values: &[i64]| values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut routed: Vec<RoutedOperand<'_>> = Vec::new();
+    if let Some((y, cols)) = &operands.y {
+        routed.push(("y", b'f', rows, *cols, f64s(y)));
     }
-    format!("{:x}", hasher.finalize())
+    if let Some((values, reference_rows)) = &operands.target_domain {
+        let (role, ids) = role_rows
+            .iter()
+            .find(|(role, _)| {
+                role.as_str() == "target_domain" || role.as_str() == "paired_target_domain"
+            })
+            .map(|(role, ids)| (role.as_str(), ids.as_slice()))
+            .unwrap_or(("target_domain", &[]));
+        let cols = values.len().checked_div(*reference_rows).unwrap_or(0);
+        routed.push((role, b'f', ids, cols, f64s(values)));
+    }
+    for (role, values) in [
+        ("fold_ids", &operands.fold_ids),
+        ("groups", &operands.groups),
+        ("labels", &operands.labels),
+    ] {
+        if let Some(values) = values {
+            routed.push((role, b'i', rows, 1, i64s(values)));
+        }
+    }
+    routed.sort_by(|a, b| a.0.cmp(b.0));
+    for (role, kind, ids, cols, bytes) in routed {
+        operand(role, kind, ids, cols, bytes);
+    }
 }
 
 /// The executing Methods runtime, as the chart controller signs it.
@@ -477,8 +558,8 @@ fn run_typed_procedure(
 }
 
 /// One controller invocation: phase, node, ordered rows, the
-/// [`EFFECTIVE_INPUT_PROFILE`] digest of the rows sent to Methods, and the
-/// procedures.
+/// [`EFFECTIVE_INPUT_PROFILE`] digest of the rows and role operands sent to
+/// Methods, and the procedures.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProcedureChartCall {
     pub phase: String,
@@ -841,11 +922,13 @@ impl dag::RuntimeController for ChartController {
                 .ok_or_else(|| host("Unknown raw sample ID"))?;
             x.extend_from_slice(&self.source.x[row * width..(row + 1) * width]);
         }
+        let mut roles_preimage = Vec::new();
         let procedure_results = task
             .terminal_procedures
             .iter()
             .map(|request| {
                 let (operands, role_sample_ids) = self.role_operands(task, request, &ids)?;
+                role_section(&mut roles_preimage, &operands, &ids, &role_sample_ids);
                 let outputs = if request.role_inputs.is_empty() {
                     run_n4m_procedure(
                         &self.admitted,
@@ -899,6 +982,7 @@ impl dag::RuntimeController for ChartController {
                     &x,
                     width,
                     self.source.axis.as_deref(),
+                    &roles_preimage,
                 ),
                 procedures: task
                     .terminal_procedures
@@ -1053,8 +1137,9 @@ pub struct ProcedureChartRecipe<'a> {
 
 /// One REFIT run: the exact DAG-ML record and package texts (both validated),
 /// the recipe texts, the signed controller manifests, the
-/// [`EFFECTIVE_INPUT_PROFILE`] digest of the training rows every chart sent to
-/// Methods, the executing Methods runtime and the controller invocations.
+/// [`EFFECTIVE_INPUT_PROFILE`] digest of the training rows and role operands
+/// every chart sent to Methods, the executing Methods runtime and the
+/// controller invocations.
 #[derive(Clone, Debug)]
 pub struct ProcedureChartRun {
     pub record_json: String,
@@ -1116,7 +1201,7 @@ fn run_charts(
     if recipe.package_id.is_empty() {
         return input("recipe.package_id is required.");
     }
-    let effective_input = source.effective_input_fingerprint(ids)?;
+    let rows_input = source.effective_input_fingerprint(ids)?;
     let spec = dag::parse_pipeline_dsl_json(recipe.dsl_json.as_bytes()).map_err(owner)?;
     let mut controller = ChartController::new(&controller_id, &source_id, source, None)?;
     let mut references = BTreeMap::new();
@@ -1208,12 +1293,35 @@ fn run_charts(
     if calls.is_empty()
         || calls
             .iter()
-            .any(|call| call.phase != "REFIT" || call.input_fingerprint != effective_input)
+            .any(|call| call.phase != "REFIT" || call.sample_ids != ids)
     {
         return Err(ProcedureChartError::Owner(
             "A REFIT chart read other rows than the declared training sample IDs in order.".into(),
         ));
     }
+    // X-only charts digest the training rows alone. A role recipe holds one
+    // chart step, whose call digest also binds every role operand it sent.
+    let effective_input = if roles.is_none() {
+        if calls
+            .iter()
+            .any(|call| call.input_fingerprint != rows_input)
+        {
+            return Err(ProcedureChartError::Owner(
+                "A REFIT chart read other rows than the declared training sample IDs in order."
+                    .into(),
+            ));
+        }
+        rows_input
+    } else {
+        match &calls[..] {
+            [call] => call.input_fingerprint.clone(),
+            _ => {
+                return Err(ProcedureChartError::Owner(
+                    "A procedure-chart recipe with role inputs runs one chart call.".into(),
+                ))
+            }
+        }
+    };
     Ok(ProcedureChartRun {
         record_json,
         package_json,

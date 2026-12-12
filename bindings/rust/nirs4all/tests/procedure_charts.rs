@@ -2,11 +2,13 @@
 //!
 //! Runs in either Methods runtime build. `methods-dynamic` needs
 //! `N4M_LIBRARY_PATH` (an exact, regular libn4m file); `methods-linked` uses
-//! the image the system loader mapped. The cases are real SDK qualification
+//! the image the system loader mapped. Without the library a dynamic build
+//! skips these tests, unless `NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1` (set by
+//! CI) makes them fail, as for the other Methods-backed Core tests. The cases are real SDK qualification
 //! scopes (`tests/fixtures/procedure_charts_v1/cases.json`, provenance there);
 //! their expected outputs are the archived Python DAG-ML chart results.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dag_ml_core as dag;
 use nirs4all::n4a::OwnerIdentity;
@@ -14,22 +16,31 @@ use nirs4all::n4a_physical::N4aMemoryBudget;
 use nirs4all::procedure_charts::{
     admitted_procedures, open_procedure_chart_results, procedure_chart_runtime,
     replay_procedure_charts, reproduce_procedure_chart_results, run_n4m_procedure,
-    run_procedure_charts, run_procedure_charts_with_roles, seal_procedure_chart_results,
-    validate_procedure_chart_record, ProcedureChartError, ProcedureChartInput,
-    ProcedureChartPairedSource, ProcedureChartRecipe, ProcedureChartRoleInputs, ProcedureChartRun,
+    run_procedure_charts, run_procedure_charts_with_references, run_procedure_charts_with_roles,
+    seal_procedure_chart_results, validate_procedure_chart_record, ProcedureChartError,
+    ProcedureChartInput, ProcedureChartPairedSource, ProcedureChartRecipe,
+    ProcedureChartReferenceInputs, ProcedureChartRoleInputs, ProcedureChartRun,
     ProcedureChartSource, EFFECTIVE_INPUT_PROFILE, METHODS_PROCEDURE_CHART_CONTROLLER_ID,
 };
 use serde_json::{json, Value};
 
 const BUDGET: N4aMemoryBudget = N4aMemoryBudget::host_allocator();
 
-fn select_runtime() {
+/// Selects the Methods runtime; false when a dynamic build has no library
+/// and the strict gate is off.
+#[must_use]
+fn select_runtime() -> bool {
     #[cfg(feature = "methods-dynamic")]
     {
         use sha2::{Digest, Sha256};
-        let library = std::path::PathBuf::from(
-            std::env::var_os("N4M_LIBRARY_PATH").expect("N4M_LIBRARY_PATH: exact Methods library"),
-        );
+        let Some(library) = std::env::var_os("N4M_LIBRARY_PATH") else {
+            if std::env::var("NIRS4ALL_CORE_REQUIRE_METHODS_PARITY").as_deref() == Ok("1") {
+                panic!("strict Methods procedure charts require N4M_LIBRARY_PATH");
+            }
+            eprintln!("skipping Methods procedure charts: N4M_LIBRARY_PATH is not set");
+            return false;
+        };
+        let library = std::path::PathBuf::from(library);
         let sha = format!("{:x}", Sha256::digest(std::fs::read(&library).unwrap()));
         nirs4all::preflight_methods_archive_v2_library(&library, &sha).unwrap();
     }
@@ -42,6 +53,7 @@ fn select_runtime() {
         "n4m-abi-{}+methods-{}+rev.{}+lib-sha256.{}",
         runtime.abi, runtime.version, runtime.revision, runtime.library_sha256
     )));
+    true
 }
 
 struct Case {
@@ -144,7 +156,9 @@ fn rows_in_order(source: &ProcedureChartSource, ids: &[dag::SampleId]) -> Vec<f6
 
 #[test]
 fn typed_charts_match_archived_outputs_seal_replay_and_refit_cold() {
-    select_runtime();
+    if !select_runtime() {
+        return;
+    }
     let admitted = admitted_procedures().unwrap();
     for case in cases() {
         let id = case.id().to_owned();
@@ -275,7 +289,9 @@ fn typed_charts_match_archived_outputs_seal_replay_and_refit_cold() {
 
 #[test]
 fn unsupported_inputs_tampered_archives_and_other_data_are_refused() {
-    select_runtime();
+    if !select_runtime() {
+        return;
+    }
     let cases = cases();
     let case = cases
         .iter()
@@ -375,7 +391,9 @@ fn unsupported_inputs_tampered_archives_and_other_data_are_refused() {
 /// cold re-fit of the archive on those rows is refused before it runs.
 #[test]
 fn output_invariant_input_change_is_not_a_reproduction() {
-    select_runtime();
+    if !select_runtime() {
+        return;
+    }
     let cases = cases();
     let case = cases
         .iter()
@@ -497,7 +515,9 @@ fn refusal(result: Result<ProcedureChartRun, ProcedureChartError>, needle: &str)
 
 #[test]
 fn row_paired_int64_roles_match_the_python_host_and_refuse_other_values() {
-    select_runtime();
+    if !select_runtime() {
+        return;
+    }
     let case = PairedCase::load();
     let references = case.text("procedure_references_text");
     let run = case.run(&case.paired, references).unwrap();
@@ -538,6 +558,16 @@ fn row_paired_int64_roles_match_the_python_host_and_refuse_other_values() {
     // A cold re-fit reproduces; relabeled partitions give bit-identical outputs
     // but are refused as a reproduction by the paired input identities.
     let cold = case.run(&case.paired, references).unwrap();
+    // The effective input digests the role operands sent to Methods, not only
+    // the rows: a cold run with the same values has the same digest.
+    assert_eq!(cold.effective_input, run.effective_input);
+    assert_eq!(run.calls[0].input_fingerprint, run.effective_input);
+    assert_ne!(
+        run.effective_input,
+        case.source
+            .effective_input_fingerprint(&case.source.sample_ids)
+            .unwrap()
+    );
     validate_procedure_chart_record(
         &run.record_json,
         Some(&run.package_json),
@@ -570,6 +600,15 @@ fn row_paired_int64_roles_match_the_python_host_and_refuse_other_values() {
         changed.record.procedure_results[0].outputs, result.outputs,
         "the Rand index is invariant under relabeling"
     );
+    assert_ne!(changed.effective_input, run.effective_input);
+    // Other values under the original role envelopes: the declared identities
+    // are the caller's, so only the effective input tells the runs apart.
+    let undeclared = case.run(&relabeled, references).unwrap();
+    assert_eq!(
+        undeclared.record.procedure_results[0].outputs,
+        result.outputs
+    );
+    assert_ne!(undeclared.effective_input, run.effective_input);
     let error = validate_procedure_chart_record(
         &run.record_json,
         Some(&run.package_json),
@@ -639,4 +678,45 @@ fn row_paired_int64_roles_match_the_python_host_and_refuse_other_values() {
     assert!(manifests[0].get("terminal_procedure_roles").is_none());
     assert_eq!(manifests[0]["input_ports"].as_array().unwrap().len(), 1);
     assert!(x_only.record.procedure_references.is_empty());
+}
+
+#[test]
+fn reference_populations_need_a_separate_port_at_the_feature_width() {
+    if !select_runtime() {
+        return;
+    }
+    let case = PairedCase::load();
+    let references = case.text("procedure_references_text");
+    let operators = BTreeSet::from(["n4m:diagnostics.adjusted_rand_index".to_owned()]);
+    let run = |port: &str, cols: usize| {
+        let rows = case.source.sample_ids.len();
+        let reference = ProcedureChartSource {
+            sample_ids: (0..rows).map(|row| format!("reference-{row}")).collect(),
+            x: vec![0.5; rows * cols],
+            cols,
+            axis: None,
+        };
+        run_procedure_charts_with_references(
+            ProcedureChartRecipe {
+                dsl_json: case.text("dsl_text"),
+                training_envelope_json: case.text("envelope_text"),
+                training_sample_ids: &case.source.sample_ids,
+                package_id: "package:core-rust-test.references",
+            },
+            &case.source,
+            ProcedureChartRoleInputs {
+                procedure_references_json: references,
+                targets: None,
+                paired: &case.paired,
+            },
+            ProcedureChartReferenceInputs {
+                sources: &BTreeMap::from([(port.to_owned(), reference)]),
+                operators: &operators,
+            },
+        )
+    };
+    let width = case.source.cols;
+    refusal(run("x", width), "must use a separate port");
+    refusal(run("x_labels", width), "must use a separate port");
+    refusal(run("x_reference", width + 1), "must use a separate port");
 }
