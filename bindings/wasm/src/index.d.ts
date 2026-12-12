@@ -1,4 +1,12 @@
 export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
+
+/** Run a DAG-ranked selection recipe with a registered host task controller. */
+export function runStagedSelectionPipeline(
+  recipe: string,
+  invoke: (taskJson: string) => string,
+  options?: { dagMl?: { execute_staged_selection_json(recipe: string, invoke: (taskJson: string) => string): string } }
+): Promise<string>;
+
 export { openExperiment } from './result-view.js';
 export type { ExperimentResult, NativePredictionRow, NativeResultReport } from './result-view.js';
 export { Workflow, run, predict, retrain, exportWorkflow, load } from './workflow.js';

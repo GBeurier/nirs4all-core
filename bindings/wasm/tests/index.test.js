@@ -73,6 +73,7 @@ test('public V1 WASM surface exports expected names', () => {
       'runProcedureCharts',
       'sealProcedureChartResults',
       'validateProcedureChartRecord',
+      'runStagedSelectionPipeline',
       'BrowserTuningResult',
       'CalibratedWorkflow',
       'MultimodalPredictor',
@@ -161,6 +162,22 @@ test('public V1 WASM surface exports expected names', () => {
   assert.equal(nirs4all.runtimeSurfaces, runtimeSurfaces);
   assert.equal(nirs4all.capabilityManifest, capabilityManifest);
   assert.equal(nirs4all.methodsWasm, methodsWasm);
+});
+
+test('staged selection pipelines delegate to the DAG-ML coordinator', async () => {
+  const calls = [];
+  const dagMl = {
+    execute_staged_selection_json(recipe, invoke) {
+      calls.push(recipe);
+      return invoke('{"task":"plan"}');
+    },
+  };
+  const invoke = (taskJson) => `handled ${taskJson}`;
+  assert.equal(await nirs4all.runStagedSelectionPipeline('{"schema_version":1}', invoke, { dagMl }),
+    'handled {"task":"plan"}');
+  assert.deepEqual(calls, ['{"schema_version":1}']);
+  await assert.rejects(nirs4all.runStagedSelectionPipeline({}, invoke, { dagMl }), /JSON recipe text/);
+  await assert.rejects(nirs4all.runStagedSelectionPipeline('{}', invoke, { dagMl: {} }), /lacks staged selection/);
 });
 
 test('expected upstreams are registered', () => {

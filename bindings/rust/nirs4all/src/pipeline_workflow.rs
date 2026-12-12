@@ -18,6 +18,19 @@ use crate::n4a_owner_portable::{
     canonical_export_training_request, check_training_retention, native_linear_facts,
 };
 
+/// Execute a ranked selection pipeline from its JSON recipe, using the
+/// registered host controller for the owner fits. DAG validates and schedules
+/// every stage against the recipe's calibration FoldSet.
+pub fn run_staged_selection_pipeline(
+    recipe: &str,
+    invoke: impl FnMut(
+        dag_ml_core::StagedSelectionTask<'_>,
+    ) -> dag_ml_core::Result<dag_ml_core::StagedSelectionResult>,
+) -> dag_ml_core::Result<dag_ml_core::StagedSelectionOutcome> {
+    let request = dag_ml_core::parse_staged_selection_request(recipe)?;
+    dag_ml_core::execute_staged_selection(&request, invoke)
+}
+
 /// Complete native producer output before container composition. DAG builds
 /// every scientific facet/link and retains the exact fitted-state payloads.
 pub struct NativePipelineTrainingExport {
@@ -235,3 +248,95 @@ pub fn predict_pipeline(record: &Value, library: &Path, run_id: &str) -> Result<
 #[cfg(test)]
 #[path = "../tests/fixtures/n4a_native_actions_v1/request_transition.rs"]
 mod request_transition;
+
+#[cfg(test)]
+mod staged_selection_tests {
+    use dag_ml_core::{
+        ControllerId, HandleKind, HandleRef, StagedScore, StagedSelectionResult,
+        StagedSelectionTask,
+    };
+    use serde_json::json;
+
+    fn recipe() -> String {
+        json!({
+            "schema_version": 1,
+            "fold_set": {
+                "id": "staged-calibration",
+                "sample_ids": ["sample:a", "sample:b"],
+                "folds": [
+                    {"fold_id": "fold:0", "train_sample_ids": ["sample:b"], "validation_sample_ids": ["sample:a"]},
+                    {"fold_id": "fold:1", "train_sample_ids": ["sample:a"], "validation_sample_ids": ["sample:b"]}
+                ]
+            },
+            "bank": [
+                {"id": "r0", "group": "ridge", "params": {"alpha": 0.125}},
+                {"id": "r1", "group": "ridge", "params": {"alpha": 1}}
+            ],
+            "screens": [
+                {"id": "a", "candidates": ["r0", "r1"], "batch_size": 2, "top_k": 2, "per_group_top_k": 2, "policy": {}}
+            ],
+            "refit_top_k": 1, "refit_per_group_top_k": 1, "exact_batch_size": 2
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn the_recipe_runs_through_the_dag_staged_coordinator() {
+        let mut refits = Vec::new();
+        let outcome = super::run_staged_selection_pipeline(&recipe(), |task| match task {
+            StagedSelectionTask::Plan {
+                fold_set_fingerprint,
+                ..
+            } => Ok(StagedSelectionResult::Ready {
+                fold_set_fingerprint: fold_set_fingerprint.into(),
+            }),
+            StagedSelectionTask::Screen {
+                fold_set_fingerprint,
+                candidates,
+                ..
+            }
+            | StagedSelectionTask::ExactScore {
+                fold_set_fingerprint,
+                candidates,
+            } => Ok(StagedSelectionResult::Scores {
+                fold_set_fingerprint: fold_set_fingerprint.into(),
+                scores: candidates
+                    .iter()
+                    .map(|candidate| StagedScore {
+                        candidate_id: candidate.id.clone(),
+                        loss: if candidate.id == "r1" { 0.5 } else { 1.0 },
+                    })
+                    .collect(),
+            }),
+            StagedSelectionTask::Refit {
+                fold_set_fingerprint,
+                candidate,
+            } => {
+                refits.push(candidate.id.clone());
+                Ok(StagedSelectionResult::Fitted {
+                    fold_set_fingerprint: fold_set_fingerprint.into(),
+                    candidate_id: candidate.id.clone(),
+                    model: HandleRef {
+                        handle: 1,
+                        kind: HandleKind::Model,
+                        owner_controller: ControllerId::new("controller:core.test").unwrap(),
+                    },
+                })
+            }
+        })
+        .unwrap();
+        assert_eq!(outcome.winner.candidate_id, "r1");
+        assert_eq!(refits, ["r1"]);
+    }
+
+    #[test]
+    fn dag_refuses_an_invalid_recipe_before_any_task() {
+        let mut recipe: serde_json::Value = serde_json::from_str(&recipe()).unwrap();
+        recipe["screens"][0]["candidates"] = json!(["r0", "unknown"]);
+        let error = super::run_staged_selection_pipeline(&recipe.to_string(), |_| {
+            panic!("no task may run for an invalid recipe")
+        })
+        .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
+}
