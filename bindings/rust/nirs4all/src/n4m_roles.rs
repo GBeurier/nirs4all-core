@@ -43,7 +43,8 @@ use sha2::{Digest, Sha256};
 
 mod spectra;
 pub use spectra::{
-    CalibrationRetention, Spectra, SpectralAxisBasis, SpectralAxisStep, TransformedSpectra,
+    CalibrationRetention, ComponentScores, RowInputs, RowValues, Spectra, SpectralAxisBasis,
+    SpectralAxisStep, TransformedSpectra,
 };
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
@@ -346,33 +347,27 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
     ) -> Result<Self, String> {
-        Self::fit_target(recipe, x, rows, cols, feature_names, y, None)
+        Self::fit_target(
+            recipe,
+            FitInputs::new(matrix(x, rows, cols)?),
+            feature_names,
+            y,
+        )
     }
 
-    /// [`Self::fit_recipe`], with `axis` (one value per column) as the
-    /// `axis` fit input when given.
+    /// Fit `recipe` on `inputs` (the feature matrix plus any named row
+    /// inputs) with the target `y`: regression values or class labels.
     fn fit_target(
         recipe: &Value,
-        x: &[f64],
-        rows: usize,
-        cols: usize,
+        inputs: FitInputs<'_>,
         feature_names: Option<&[&str]>,
         y: &RoleTarget,
-        axis: Option<&[f64]>,
     ) -> Result<Self, String> {
-        let x_view = matrix(x, rows, cols)?;
-        fn with_axis<'a>(inputs: FitInputs<'a>, axis: Option<&'a [f64]>) -> FitInputs<'a> {
-            match axis {
-                Some(axis) => inputs.axis(axis),
-                None => inputs,
-            }
-        }
         let (ids, class_names) = match y {
             RoleTarget::Values { data, cols } => {
                 let y_rows = data.len().checked_div(*cols).unwrap_or(0);
-                let inputs =
-                    with_axis(FitInputs::new(x_view).y(matrix(data, y_rows, *cols)?), axis);
-                return Self::fit_recipe_with_inputs(recipe, &inputs, feature_names);
+                let inputs = inputs.y(matrix(data, y_rows, *cols)?);
+                return Self::fit_prepared(recipe, &inputs, feature_names, None);
             }
             RoleTarget::ClassIds(ids) => (ids.clone(), None),
             RoleTarget::Labels(labels) => {
@@ -387,12 +382,7 @@ impl N4mRolePipeline {
                 (ids, Some(names.into_iter().map(ClassLabel::Name).collect()))
             }
         };
-        Self::fit_prepared(
-            recipe,
-            &with_axis(FitInputs::new(x_view).labels(&ids), axis),
-            feature_names,
-            class_names,
-        )
+        Self::fit_prepared(recipe, &inputs.labels(&ids), feature_names, class_names)
     }
 
     /// Fit with the Methods input contract, including weights, feature

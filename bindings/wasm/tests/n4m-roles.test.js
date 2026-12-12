@@ -781,3 +781,111 @@ test('the composite sample filter runs as a role recipe step', async (t) => {
     b.dispose();
   }
 });
+
+// Methods ABI 2.28: the measured d of each row, keyed by sample ID, reaches EPO at fit and at
+// transform; a projection (LVSE / GCU spectral encoding) gives typed component scores.
+const measured = (spectra) => ({
+  externalParameter: {
+    sampleIds: [...spectra.sampleIds],
+    values: spectra.sampleIds.map((id) => {
+      const k = Number(id.split('-').at(-1));
+      return 0.2 + 0.03 * k - 0.001 * k * k;
+    }),
+  },
+});
+const heldOutSpectra = (order) => {
+  const rows = retentionSpectra(order);
+  return { sampleIds: rows.sampleIds.map((id) => id.replace('cal', 'ev')), X: rows.X, axis: rows.axis, axisUnit: rows.axisUnit };
+};
+
+test('external parameter reaches EPO by sample ID; projections give component scores', async (t) => {
+  const methods = await loadMethods(t);
+  if (!methods) return;
+  const abi = methods.abiVersion();
+  if (!(abi[0] === 2 && abi[1] >= 28)) {
+    const message = 'the Methods JS/WASM build predates the ABI 2.28 external parameter';
+    if (process.env.NIRS4ALL_CORE_REQUIRE_METHODS_PARITY === '1') throw new Error(message);
+    t.skip(message);
+    return;
+  }
+  const epo = { class: 'n4m:preprocessing.orthogonalization.epo', params: { scale: true } };
+  const fit = { ...retentionSpectra(), rowInputs: undefined };
+  fit.rowInputs = measured(fit);
+  const evaluate = heldOutSpectra((k) => (k * 7) % 30);
+  const fitted = await N4mRolePipeline.fitSpectra({ pipeline: [epo, ridgeStep] }, fit, { methods });
+  try {
+    const out = fitted.transformSpectra({ ...evaluate, rowInputs: measured(evaluate) });
+    assert.deepEqual(out.sampleIds, evaluate.sampleIds);
+    assert.deepEqual(Array.from(out.axis), evaluate.axis);
+
+    // The same Methods pipeline called directly with the same d.
+    const direct = methods.RolePipeline.fromSteps([epo, ridgeStep].map((s) => ({ class: s.class, params: s.params })));
+    try {
+      direct.fit({ data: Float64Array.from(fit.X.flat()), rows: 30, cols: spectralAxis.length }, fit.y,
+        { externalParameter: fit.rowInputs.externalParameter.values });
+      const expected = direct.transform({ data: Float64Array.from(evaluate.X.flat()), rows: 30, cols: spectralAxis.length },
+        undefined, { externalParameter: measured(evaluate).externalParameter.values });
+      assert.deepEqual(Array.from(out.X), Array.from(expected.data));
+    } finally {
+      direct.dispose();
+    }
+    // Without the held-out d: EPO's calibration-only transform.
+    assert.notDeepEqual(Array.from(fitted.transformSpectra(evaluate).X), Array.from(out.X));
+
+    // Held-out alignment: reversed rows (and their d) give the same values by ID.
+    const reversed = heldOutSpectra((k) => (((29 - k) * 7) % 30));
+    const again = fitted.transformSpectra({ ...reversed, rowInputs: measured(reversed) });
+    const byId = (r) => Object.fromEntries(r.sampleIds.map((id, i) => [id, Array.from(r.X.subarray(i * r.cols, (i + 1) * r.cols))]));
+    assert.deepEqual(byId(again), byId(out));
+
+    // A d keyed by other IDs, or in another order, is refused, never reordered.
+    const misaligned = measured(evaluate);
+    misaligned.externalParameter.sampleIds.reverse();
+    assert.throws(() => fitted.transformSpectra({ ...evaluate, rowInputs: misaligned }), /not aligned/);
+    await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [epo, ridgeStep] }, { ...fit, rowInputs: measured(evaluate) }, { methods }),
+      /not aligned/);
+    await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [epo, ridgeStep] },
+      { ...fit, rowInputs: undefined, fitInputs: { externalParameter: fit.rowInputs.externalParameter.values } }, { methods }),
+    /rowInputs/);
+    // Methods refuses the input when no step takes it.
+    const snv = { class: 'n4m:preprocessing.scatter.snv', params: {} };
+    await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [snv, ridgeStep] }, fit, { methods }), /not used by any step/);
+    // EPO is column-aligned: spectra, not component scores.
+    assert.throws(() => fitted.componentScores(evaluate), /column-aligned/);
+  } finally {
+    fitted.dispose();
+  }
+
+  for (const [params, options] of [
+    [{ kind: 'lvse', width: 4, rank: 2 }, { kind: 'lvse', width: 4, rank: 2 }],
+    [{ kind: 'gcu', rank: 1, max_iter: 100, tol: 1e-8 }, { kind: 'gcu', rank: 1, maxIter: 100, tolerance: 1e-8 }],
+  ]) {
+    const encoding = { class: 'n4m:preprocessing.feature_selection.spectral_encoding', params };
+    const base = retentionSpectra();
+    await assert.rejects(N4mRolePipeline.fitSpectra({ pipeline: [encoding, ridgeStep] }, base, { methods }),
+      /neither reports column_aligned/);
+    const model = await N4mRolePipeline.fitSpectra({ pipeline: [encoding, ridgeStep] }, base,
+      { methods, output: 'component_scores' });
+    const encoder = new methods.SpectralEncoder(options).fit({ data: Float64Array.from(base.X.flat()), rows: 30, cols: spectralAxis.length });
+    try {
+      const scores = model.componentScores(evaluate);
+      const standalone = encoder.transform({ data: Float64Array.from(evaluate.X.flat()), rows: 30, cols: spectralAxis.length });
+      assert.equal(scores.name, 'component_scores');
+      assert.deepEqual(scores.sampleIds, evaluate.sampleIds);
+      assert.deepEqual(Array.from(scores.values), Array.from(standalone.data));
+      assert.deepEqual(Array.from(scores.axis), Array.from({ length: standalone.cols }, (_, j) => j + 1));
+      assert.equal(scores.axisUnit, 'component index');
+      // Not spectra on an axis: transformSpectra refuses the projection.
+      assert.throws(() => model.transformSpectra(evaluate));
+      const restored = await N4mRolePipeline.fromJSON(JSON.stringify(model), { methods });
+      try {
+        assert.throws(() => restored.componentScores(evaluate), /recorded by fitSpectra/);
+      } finally {
+        restored.dispose();
+      }
+    } finally {
+      encoder.dispose();
+      model.dispose();
+    }
+  }
+});
