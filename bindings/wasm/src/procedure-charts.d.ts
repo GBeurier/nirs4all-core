@@ -12,6 +12,8 @@ export interface ProcedureChartSource {
     references?: Record<string, { sampleIds: string[]; matrix: { data: Float64Array; rows: number; cols: number } }>;
     referenceProcedures?: string[];
   };
+  /** One finite binary64 coordinate per column when a procedure binds `axis`. */
+  axis?: Float64Array;
 }
 
 /**
