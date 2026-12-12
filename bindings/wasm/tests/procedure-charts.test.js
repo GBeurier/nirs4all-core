@@ -82,6 +82,38 @@ test('Core WASM procedure charts give the Core fixture outputs exactly', async (
   }
 });
 
+test('Core WASM procedure charts preserve the exact named role input identities', async (t) => {
+  if (!(await requireOwners(t))) return;
+  const item = JSON.parse(readFileSync(new URL(
+    '../../rust/nirs4all/tests/fixtures/procedure_charts_v1/paired_roles_ari.json',
+    import.meta.url,
+  )));
+  const dsl = item.dsl_text.replace('controller:methods.rust.diagnostic-chart', WASM_CONTROLLER);
+  const chart = { dsl, trainingEnvelope: item.envelope_text, trainingSampleIds: item.sample_ids,
+    packageId: 'package:test.ari-paired', procedureReferences: item.procedure_references_text };
+  const bytes = Buffer.from(item.x_f64le_hex, 'hex');
+  const X = Float64Array.from({ length: item.sample_ids.length }, (_, i) => bytes.readDoubleLE(i * 8));
+  const paired = Object.fromEntries(Object.entries(item.paired).map(([port, rows]) =>
+    [port, { sampleIds: rows.sample_ids, values: BigInt64Array.from(rows.values, BigInt) }]));
+  const input = { X, sampleIds: item.sample_ids, cols: item.x_shape[1], roles: { paired } };
+  const run = await runProcedureCharts(chart, input);
+  assert.equal(run.procedureReferencesJson, item.procedure_references_text);
+  const [result] = run.record.procedure_results;
+  assert.deepEqual(result.outputs, item.expected_outputs);
+  assert.equal(result.result_fingerprint, item.expected_result_fingerprint);
+  const reordered = structuredClone(input);
+  reordered.roles.paired.x_labels.sampleIds.reverse();
+  reordered.roles.paired.x_labels.values.reverse();
+  const joined = await runProcedureCharts(chart, reordered);
+  assert.equal(joined.record.procedure_results[0].result_fingerprint, result.result_fingerprint);
+  reordered.roles.paired.x_labels.sampleIds[0] = 'unregistered-sample';
+  await assert.rejects(runProcedureCharts(chart, reordered), /No row-paired value/);
+  // The archive would drop the role inputs: sealing refuses the run, as in Rust.
+  const identity = { owner: 'test', schema: 'test.x', schema_version: 1, fingerprint_profile: 'sha256.raw.v1',
+    fingerprint: run.record.input_data_identities[0].data_content_fingerprint };
+  await assert.rejects(sealProcedureChartResults(run, { inputs: [{ id: 'x', identity }] }), /procedure role inputs/);
+});
+
 test('a sealed results-only .n4a reproduces cold and refuses another input', async (t) => {
   if (!(await requireOwners(t))) return;
   const item = sealedCase();

@@ -5,6 +5,13 @@ export interface ProcedureChartSource {
   sampleIds: string[];
   X: Float64Array;
   cols: number;
+  /** Named Methods procedure operands keyed by the ports declared in the recipe. */
+  roles?: {
+    targets?: { sampleIds: string[]; matrix: { data: Float64Array; rows: number; cols: number } };
+    paired?: Record<string, { sampleIds: string[]; values: BigInt64Array }>;
+    references?: Record<string, { sampleIds: string[]; matrix: { data: Float64Array; rows: number; cols: number } }>;
+    referenceProcedures?: string[];
+  };
 }
 
 /**
@@ -17,6 +24,8 @@ export interface ProcedureChartRecipe {
   trainingEnvelope: string | Record<string, unknown>;
   trainingSampleIds: string[];
   packageId: string;
+  /** DAG-ML's role input envelopes and ordered sample IDs by port requirement key. */
+  procedureReferences?: string | Record<string, unknown>;
 }
 
 export interface ProcedureChartOptions {
@@ -62,6 +71,7 @@ export interface ProcedureChartRun {
   controllerManifestsJson: string;
   trainingEnvelopeJson: string;
   trainingSampleIdsJson: string;
+  procedureReferencesJson?: string;
   runtime: ProcedureChartRuntime;
   calls: Array<{ phase: 'REFIT' | 'PREDICT'; node_id: string; sample_ids: string[]; procedures: string[] }>;
 }

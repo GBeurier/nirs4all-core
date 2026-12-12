@@ -96,13 +96,16 @@ async function dependencies(options) {
 }
 
 // Every step is a chart; every data binding reads the one raw source.
-function chartRecipe(source) {
+function chartRecipe(source, named = false) {
   const dsl = typeof source === 'string' ? JSON.parse(source) : source;
   requireValue(isObject(dsl) && typeof dsl.id === 'string' && Array.isArray(dsl.steps) && dsl.steps.length > 0,
     'dsl must be a DAG-ML pipeline DSL object with steps.');
   requireValue(dsl.steps.every((step) => isObject(step) && step.kind === 'chart'),
     'A procedure-chart recipe holds chart steps only; models and fitted transforms use the fitted workflows.');
-  const sources = new Set((dsl.data_bindings ?? []).flatMap((binding) => binding.source_ids ?? []));
+  const principalPorts = new Set(dsl.steps.flatMap((step) =>
+    (step.terminal_procedures ?? []).map((procedure) => procedure.input_port)));
+  const bindings = (dsl.data_bindings ?? []).filter((binding) => !named || principalPorts.has(binding.input_name));
+  const sources = new Set(bindings.flatMap((binding) => binding.source_ids ?? []));
   requireValue(sources.size === 1, 'The chart data bindings must read exactly one raw source.');
   const controllers = new Set(dsl.steps.map((step) => step.metadata?.controller_id));
   requireValue(controllers.size === 1 && typeof [...controllers][0] === 'string',
@@ -134,17 +137,34 @@ function textOf(value, name) {
  */
 export async function runProcedureCharts(recipe, source, options = {}) {
   requireValue(isObject(recipe), 'recipe must be an object.');
-  const { sourceId, controllerId } = chartRecipe(recipe.dsl);
+  const hasNamedInputs = source?.roles !== undefined || recipe.procedureReferences !== undefined;
+  const { sourceId, controllerId } = chartRecipe(recipe.dsl, hasNamedInputs);
   const ids = recipe.trainingSampleIds;
   requireValue(Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string'),
     'recipe.trainingSampleIds must list the sample IDs of the run.');
   requireValue(typeof recipe.packageId === 'string' && recipe.packageId.length > 0, 'recipe.packageId is required.');
   const deps = await dependencies(options);
   const { dag } = deps;
+  let node;
+  let referencesJson;
+  if (hasNamedInputs) {
+    requireValue(isObject(source?.roles), 'Named chart inputs require source.roles.');
+    requireValue(typeof dag.compile_pipeline_dsl_artifact_json === 'function'
+      && typeof dag.execute_initial_full_refit_with_procedure_references_json === 'function',
+    'The loaded DAG-ML WASM cohort lacks named procedure chart execution.');
+    const raw = textOf(recipe.dsl, 'recipe.dsl');
+    const compiled = JSON.parse(owner(() => dag.compile_pipeline_dsl_artifact_json(raw)));
+    const charts = JSON.parse(raw).steps;
+    requireValue(charts.length === 1, 'A procedure recipe with named inputs requires one chart step.');
+    node = compiled.graph.nodes.find((candidate) => candidate.id === charts[0].id);
+    requireValue(Array.isArray(node?.ports?.inputs), 'The compiled chart has no input port definitions.');
+    referencesJson = textOf(recipe.procedureReferences ?? {}, 'recipe.procedureReferences');
+  }
+  const { targets, paired, references, referenceProcedures } = source?.roles ?? {};
   const controller = new deps.Controller({ methods: deps.methods, wasmSha256: deps.wasmSha256, digest: deps.digest, controllerId,
-    source: rawSource(source, sourceId) });
+    source: rawSource(source, sourceId), targets, paired, references, referenceProcedures });
   try {
-    const manifestsJson = json([controller.manifest(dag)]);
+    const manifestsJson = json([controller.manifest(dag, node?.ports.inputs)]);
     const dslJson = textOf(recipe.dsl, 'recipe.dsl');
     const envelopeJson = textOf(recipe.trainingEnvelope, 'recipe.trainingEnvelope');
     const idsJson = json(ids);
@@ -156,8 +176,12 @@ export async function runProcedureCharts(recipe, source, options = {}) {
     const rootSeed = plan.campaign?.root_seed ?? 0;
     requireValue(Number.isSafeInteger(rootSeed) && rootSeed >= 0,
       'The chart recipe root_seed must be a safe non-negative integer for the JavaScript host.');
-    const outcome = JSON.parse(owner(() => dag.execute_initial_full_refit_json(planJson, manifestsJson, envelopeJson,
-      idsJson, recipe.packageId, `run:${JSON.parse(dslJson).id}:REFIT:in-process`, String(rootSeed), controller.callback)));
+    const runId = `run:${JSON.parse(dslJson).id}:REFIT:in-process`;
+    const outcome = JSON.parse(owner(() => hasNamedInputs
+      ? dag.execute_initial_full_refit_with_procedure_references_json(planJson, manifestsJson, envelopeJson,
+        idsJson, referencesJson, recipe.packageId, runId, String(rootSeed), controller.callback)
+      : dag.execute_initial_full_refit_json(planJson, manifestsJson, envelopeJson,
+        idsJson, recipe.packageId, runId, String(rootSeed), controller.callback)));
     const recordJson = outcome.procedure_record_json;
     const packageJson = outcome.initial_full_refit_package_json;
     requireValue(typeof recordJson === 'string' && typeof packageJson === 'string',
@@ -167,6 +191,7 @@ export async function runProcedureCharts(recipe, source, options = {}) {
     return {
       recordJson, packageJson, record: outcome.procedure_record, package: outcome.initial_full_refit_package,
       dslJson, controllerManifestsJson: manifestsJson, trainingEnvelopeJson: envelopeJson, trainingSampleIdsJson: idsJson,
+      ...(hasNamedInputs ? { procedureReferencesJson: referencesJson } : {}),
       runtime: structuredClone(controller.runtime), calls: structuredClone(controller.calls),
     };
   } finally {
