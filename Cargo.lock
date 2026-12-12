@@ -554,18 +554,18 @@ dependencies = [
 
 [[package]]
 name = "dag-ml"
-version = "0.5.0"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "827d41b15c8f3a914f80b501af09bb167932de9e8e6263e539949b7689d95123"
+checksum = "6f2c25720aaba13821c35d26e39ae04863292d09211955563868d80db61feeac"
 dependencies = [
  "dag-ml-core",
 ]
 
 [[package]]
 name = "dag-ml-core"
-version = "0.5.0"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18bbc8e28f1ee9670dc3b017ffb95cd21487ab51391960c178f0cdbf25a77498"
+checksum = "cdd1a723aa76f71bb00701f4762a3200fd52fb72bc786f4d74fabd85759d0d24"
 dependencies = [
  "indexmap",
  "n4m",
@@ -613,9 +613,9 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-results"
-version = "0.5.0"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a46092eae546204d5a781e117d26fa2bae3ccccc4bc41062c032cb9ae48d3196"
+checksum = "df142cae9e79792bf2adfc63a0b97f83f6629cbeff74b269166c8950c7cf515c"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1024,9 +1024,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "n4m"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ef0776a28102b3593a3bb5468aa96910bc6e1e10a0ef488ff174157794c3f5a"
+checksum = "b4a5682b0fc307e8f8e03a262031f33b682b67af0359cf79bb79ac6e645e0e42"
 dependencies = [
  "cc",
  "libloading",

@@ -450,6 +450,9 @@ fn large_universe_has_no_member_cap_and_only_a_declared_budget_refuses() {
     ));
 }
 
+// A linked build maps libn4m before `main`, so a cold child always has exactly one
+// image mapped; the no-mapping property belongs to the runtime-loaded build.
+#[cfg(feature = "methods-dynamic")]
 #[test]
 fn static_cold_child_has_no_methods_library_mapping() {
     if let Some(directory) = std::env::var_os("CORE_STATIC_CASE_DIRECTORY") {
