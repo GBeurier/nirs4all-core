@@ -369,6 +369,10 @@ export { inspectN4aContainer, N4aInspectionSession } from './n4a-inspection.js';
 export { predictMultimodalArchive } from './multimodal-archive.js';
 
 export { openWorkspace } from './workspace.js';
+export {
+  openProcedureChartResults, replayProcedureCharts, reproduceProcedureChartResults,
+  runProcedureCharts, sealProcedureChartResults, validateProcedureChartRecord,
+} from './procedure-charts.js';
 export { NativePipeline, runPipeline } from "./native-pipeline.js";
 
 export { NativeMultimodal, runMultimodal } from "./native-multimodal.js";

@@ -373,6 +373,68 @@ the content types they carry (`nirs4all.native-pipeline.v1`;
 its calibrated import/export move the native archive V2 bytes). It is a metadata contract, not numerical certification. See
 `docs/EXECUTION_PROFILES.md`.
 
+## Model-free procedures on raw input (DAG-ML procedure charts)
+
+A recipe whose steps are all DAG-ML `chart` steps runs Methods diagnostics on
+its raw named input and fits nothing (DAG-ML contract
+`docs/contracts/initial-full-refit-v1.md`, "Model-free procedures on raw
+input"). Core only wires the owners together. DAG-ML plans the exact DSL text
+(`build_explicit_phase_plan_json`), runs the initial full refit and builds and
+validates the fit-free package and the results-only record. The DAG-ML WASM
+chart host (`dag-ml-wasm/n4m-procedure-chart`) runs each admitted procedure in
+Methods on the caller's rows, joined by sample ID.
+
+```js
+import { runProcedureCharts, sealProcedureChartResults, reproduceProcedureChartResults } from 'nirs4all';
+
+const run = await runProcedureCharts(
+  { dsl: dslText, trainingEnvelope: envelopeText, trainingSampleIds, packageId: 'package:qc' },
+  { sampleIds, X /* row-major Float64Array */, cols });
+run.recordJson;   // exact DAG-ML record text: store and validate these bytes
+const { archiveBytes } = await sealProcedureChartResults(run, { inputs: [{ id: 'x', identity }] });
+await reproduceProcedureChartResults(archiveBytes, { sampleIds, X, cols }); // cold re-fit, validated by DAG-ML
+```
+
+- **Recipe texts.** Pass the DSL and envelope as their exact JSON text. A recipe
+  authored as a JavaScript object has `0.0` re-serialized as `0`. That is
+  another recipe identity: the outputs are the same, but `result_fingerprint`
+  differs from the Python record.
+- **Runtime identity.** The controller version names the loaded `n4m.wasm`
+  bytes. In Node, Core hashes the `n4m.wasm` it resolves. A caller that passes
+  its own `methods` module must also pass `methodsWasmSha256`.
+- **Results-only `.n4a`.** `sealProcedureChartResults` stores the record, DSL,
+  signed controller manifests, training envelope and training IDs, plus a
+  reference to each raw input by its `sha256.raw.v1` owner identity. It stores
+  no package, state or input value. DAG-ML declares the content type, facet
+  kind and identity of each member (`dag-ml-wasm/procedure-results`, contract
+  "Results-only archive content types"): the record is the `result`, and the
+  four recipe parts are `recipe` artifacts linked `recipe_of` it. The training
+  envelope is stored at schema version 1; another version is refused.
+- **Reading.** `openProcedureChartResults` finds each member by its DAG-ML
+  content type, not by path. It refuses a missing or duplicated member, another
+  owner, version, kind or identity profile, and bytes that differ from their
+  `sha256.raw.v1` identity. DAG-ML then validates the record alone. The
+  archive is readable, not executable: only a cold reproduction establishes
+  the recipe. Without `dag-ml-wasm/procedure-results`, Core neither seals nor
+  opens; it keeps no copy of the content types.
+- **Cold reproduction.** `reproduceProcedureChartResults` re-runs the archived
+  recipe on the stored input. It refuses a process that signs another Methods
+  runtime, and DAG-ML refuses any result that differs.
+- **PREDICT replay.** `replayProcedureCharts` replays the fit-free package on a
+  new cohort. This is a self-referenced recomputation on the cohort rows, not a
+  scoring of the cohort against the REFIT input.
+
+- **Sealing scope.** As in Rust, a chart with procedure role inputs has no
+  results-only archive yet: DAG-ML declares no results-only content type for
+  role inputs, so `sealProcedureChartResults` refuses it.
+
+`tests/procedure-charts.test.js` runs the Core procedure-chart fixture that the
+Rust host also runs
+(`bindings/rust/nirs4all/tests/fixtures/procedure_charts_v1/cases.json`) and
+requires its outputs and `result_fingerprint`. It skips without the owners
+unless `NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1`. The cross-host comparison with
+the Python DAG-ML chart host is a DAG-ML qualification, not a Core test.
+
 ## JavaScript model controllers
 
 `createJsEstimatorController()` adapts a synchronous JavaScript estimator with
