@@ -34,6 +34,34 @@ The browser qualification covers StandardScale → Ridge with multiple targets a
 grouped folds, and binary PLS-LDA label prediction. It does not establish parity
 for every method in the catalog or every classifier probability surface.
 
+A regression model can include a Methods `train_augmentation` parameter:
+
+```javascript
+const model = await runBrowserPipeline(trainingDataset, {
+  pipeline: {
+    steps: [{
+      method_id: 'models.regularized.ridge',
+      role: 'regressor',
+      params: {
+        train_augmentation: {
+          method_id: 'augmentation.mixup.local_mixup',
+          params: { alpha: 0.65, k_neighbors: 2, seed: 3 },
+        },
+      },
+    }],
+    candidates: [{}],
+  },
+  onTrainingAugmentation: (receipt) => recordCalibration(receipt),
+});
+```
+
+DAG selects the rows for each fold and refit. Core supplies the IO
+`wavelength` coordinates of the source as the axis, which augmenters that
+require an axis refuse to run without. The DAG-ML Methods controller appends
+the generated spectra and targets when fitting the learner after any preceding
+transforms. The receipt carries parent sample IDs and weights. Validation and
+prediction use the original rows.
+
 Every refitted node retains its own opaque N4ME state and native descriptor in
 `nirs4all.native-pipeline.v1`. The exact JSON string is the transport: do not parse
 and stringify it, because native uint64 seeds can exceed JavaScript's exact range.

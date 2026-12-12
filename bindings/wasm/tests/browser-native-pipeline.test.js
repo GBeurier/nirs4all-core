@@ -59,3 +59,30 @@ test('PLS-LDA classification uses native labels through CV/refit/replay', {skip:
     assert.ok(out.lineage.every(row=>row.phase==='PREDICT'));
   }finally{options.methods.NativeEstimator.prototype.fit=original;}
 });
+test('Train-scope augmentation receives the IO axis and reports DAG-ML receipts', {skip:!qualified}, async()=>{
+  const deps=await dependencies();
+  const y=X.map(row=>[row[0]*2-row[2]+.7]);
+  const input=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y,targetNames:['a'],
+    axisCoordinates:{spectra:{wavelength:X[0].map((_,j)=>1100+j*2)}},axisUnits:{spectra:{wavelength:'nm'}}}).toJSON();
+  const ridge=train_augmentation=>({steps:[{method_id:'models.regularized.ridge',role:'regressor',params:{train_augmentation}}],candidates:[{alpha:1}]});
+  const receipts=[];
+  const mixed=await runBrowserPipeline(input,{...deps,folds:3,pipeline:ridge({method_id:'augmentation.mixup.local_mixup',params:{alpha:.65,k_neighbors:2,seed:3}}),
+    onTrainingAugmentation:receipt=>receipts.push(receipt)});
+  assert.deepEqual(receipts.map(r=>r.phase),['FIT_CV','FIT_CV','FIT_CV','REFIT']);
+  for(const r of receipts){
+    assert.equal(r.methodId,'augmentation.mixup.local_mixup');
+    assert.ok(r.evaluationIds.every(id=>!r.calibrationIds.includes(id)));
+    assert.equal(r.spectra.length,r.calibrationIds.length);
+    assert.ok(r.spectra.every(row=>row.length===7)&&r.targets.every(row=>row.length===1));
+    assert.ok(r.parentIds.every(parents=>parents.length===2&&parents.every(id=>r.calibrationIds.includes(id))));
+  }
+  assert.equal(receipts.at(-1).calibrationIds.length,12);
+  assert.equal(mixed.outcome.execution_bundle.refit_artifacts.length,1);
+  const axisReceipts=[];
+  await runBrowserPipeline(input,{...deps,pipeline:ridge({method_id:'augmentation.edge_artifacts.edge_curvature',params:{seed:5}}),
+    onTrainingAugmentation:receipt=>axisReceipts.push(receipt)});
+  assert.equal(axisReceipts.at(-1).phase,'REFIT');
+  const noAxis=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y,targetNames:['a']}).toJSON();
+  await assert.rejects(runBrowserPipeline(noAxis,{...deps,pipeline:ridge({method_id:'augmentation.edge_artifacts.edge_curvature',params:{seed:5}})}),
+    /spectral coordinate/);
+});

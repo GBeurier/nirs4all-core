@@ -34,14 +34,14 @@ function matrixStorage(dense) {
   const f32 = value => { const number = Math.fround(value); requireValue(Number.isFinite(number), 'Native dataset value exceeds finite float32 storage'); return number; };
   return {...dense, X:dense.X.map(row => row.map(f32)), y:dense.y?.map(row => row.map(f32)) ?? null};
 }
-function registration(deps, dense, sourceId, targetNames) {
+function registration(deps, dense, sourceId, targetNames, {axis, onTrainingAugmentation} = {}) {
   const positions = new Map(dense.sample_ids.map((id, i) => [id, i]));
   const select = ids => ids.map(id => { const index = positions.get(id); requireValue(index !== undefined, 'Unknown native task sample'); return index; });
   const matrix = values => ({data: Float64Array.from(values.flat()), rows: values.length, cols: values[0].length});
-  return new deps.Controller({methods: deps.methods, dagMl: deps.dag, digest: deps.digest, targetNames,
+  return new deps.Controller({methods: deps.methods, dagMl: deps.dag, digest: deps.digest, targetNames, onTrainingAugmentation,
     resolveFeatures: ({view}) => {
       requireValue(view.source_ids.length === 1 && view.source_ids[0] === sourceId, 'Native source mismatch');
-      return {sampleIds: [...view.sample_ids], matrix: matrix(select(view.sample_ids).map(index => dense.X[index]))};
+      return {sampleIds: [...view.sample_ids], matrix: matrix(select(view.sample_ids).map(index => dense.X[index])), axis};
     },
     resolveTargets: ({sampleIds}) => { requireValue(dense.y, 'Target-free replay cannot request fitting labels');
       return {sampleIds: [...sampleIds], matrix: matrix(select(sampleIds).map(index => dense.y[index]))}; },
@@ -86,7 +86,9 @@ export async function runBrowserPipeline(value, options = {}) {
   const binding = {node_id:firstId, input_name:'x', request_id:env.plan.id, schema_fingerprint:env.schema_fingerprint, plan_fingerprint:env.plan_fingerprint,
     relation_fingerprint:env.relation_fingerprint, output_representation:'tabular_numeric', feature_set_id:'x', source_ids:[sourceId], require_relations:true,
     view_policy:{fit_partition:'fold_train', predict_partition:'fold_validation', include_augmented_train:false, include_augmented_validation:false, include_excluded:false, require_sample_ids:true}, metadata:{}};
-  const controller = registration(deps, dense, sourceId, dense.target_names);
+  const axis = raw.sources.find(source => source.name === sourceId)?.axis_coordinates?.wavelength;
+  const controller = registration(deps, dense, sourceId, dense.target_names,
+    {axis, onTrainingAugmentation: options.onTrainingAugmentation});
   try {
     const policy = {split_unit:dense.groups !== null ? 'group' : 'sample', forbid_origin_cross_fold:true, allow_observation_split_with_shared_target:false,
       require_group_ids:dense.groups !== null, unsafe_flags:[]};

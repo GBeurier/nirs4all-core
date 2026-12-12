@@ -7,6 +7,11 @@ the published `n4m` 0.6 (Methods ABI 2.28, Methods 1.6.1) and DAG-ML 0.8
 series, while the package version, Python extras, npm peers and
 `compat/upstreams.toml` refs move with that release.
 
+- JavaScript/WASM: `runBrowserPipeline` forwards the IO `wavelength` axis of
+  the source and an optional `onTrainingAugmentation` callback to the DAG-ML
+  Methods estimator controller. A regressor's Methods `train_augmentation`
+  step can then use axis-dependent augmenters, and the caller receives the
+  controller's per-fold and refit augmentation receipts.
 - Rust: select the Methods runtime with one of two exclusive features,
   `methods-dynamic` (default) or `methods-linked` (libn4m mapped by the loader;
   Core opens and copies no library file). `methods_runtime_attestation()` and

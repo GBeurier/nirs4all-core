@@ -23,7 +23,18 @@ export interface BrowserNativeDatasetRecord {
 }
 export interface BrowserNativeStep { method_id: string; role: 'transformer' | 'selector' | 'regressor' | 'classifier'; params?: Record<string, unknown>; }
 export interface BrowserNativeRecipe { steps: BrowserNativeStep[]; candidates: Record<string, unknown>[]; }
-export interface BrowserNativePipelineOptions { pipeline: BrowserNativeRecipe; sourceId?: string; seed?: number; folds?: number; runId?: string; dagMl?: unknown; methods?: unknown; io?: unknown; estimatorAdapter?: unknown; }
+export interface BrowserNativePipelineOptions {
+  pipeline: BrowserNativeRecipe;
+  sourceId?: string;
+  seed?: number;
+  folds?: number;
+  runId?: string;
+  dagMl?: unknown;
+  methods?: unknown;
+  io?: unknown;
+  estimatorAdapter?: unknown;
+  onTrainingAugmentation?: (receipt: import('dag-ml-wasm/n4m-estimator-controller').TrainingAugmentationReceipt) => void;
+}
 export declare class BrowserNativePipeline {
   readonly config: { source_id: string; pipeline: BrowserNativeRecipe };
   readonly outcome: Record<string, unknown>;
