@@ -73,6 +73,7 @@ fn options(
             | "workflow-predict"
             | "workflow-load"
             | "training-result-view"
+            | "procedure-results-content-types"
             | "experiment-open"
             | "experiment-save"
             | "publish-directory"
@@ -103,6 +104,7 @@ fn options(
         "experiment-save" => &["input", "destination", "archive", "output"],
         "publish-directory" => &["input", "destination", "output"],
         "workflow-load" | "training-result-view" => &["archive", "output"],
+        "procedure-results-content-types" => &["output"],
         "generate" | "conformal-metrics" => &["input", "output"],
         "robustness" => &["input", "archive", "methods-library", "run-id", "output"],
         "conformal-load" | "tuning-load" => &["archive", "output"],
@@ -633,6 +635,18 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
     }
     if command == "training-result-view" {
         return training_result_view(values);
+    }
+    if command == "procedure-results-content-types" {
+        let members: serde_json::Map<String, Value> = dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES
+            .iter()
+            .map(|declaration| {
+                (declaration.member.to_owned(), json!({
+                    "id": declaration.id, "version": declaration.version,
+                    "kind": declaration.kind, "fingerprint_profile": declaration.fingerprint_profile,
+                }))
+            })
+            .collect();
+        return emit_json(values, &Value::Object(members));
     }
     if command == "dataset-content" || command == "dataset-compatible-schemas" {
         let input: Value =
@@ -2249,6 +2263,31 @@ mod tests {
         ] {
             assert!(options(args.into_iter().map(OsString::from)).is_err());
         }
+    }
+
+    #[test]
+    fn procedure_results_content_types_are_the_dag_ml_declarations() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("types.json");
+        let mut args = BTreeMap::new();
+        args.insert("output".to_owned(), output.clone().into_os_string());
+        execute("procedure-results-content-types", &args).unwrap();
+        let types: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+        let types = types.as_object().unwrap();
+        assert_eq!(
+            types.len(),
+            dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES.len()
+        );
+        for declaration in dag_ml_core::PROCEDURE_RESULTS_CONTENT_TYPES {
+            assert_eq!(types[declaration.member]["id"], declaration.id);
+            assert_eq!(types[declaration.member]["version"], declaration.version);
+        }
+        assert!(options(
+            ["procedure-results-content-types", "--input", "x"]
+                .into_iter()
+                .map(OsString::from)
+        )
+        .is_err());
     }
 
     #[test]

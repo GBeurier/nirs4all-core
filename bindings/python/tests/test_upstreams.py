@@ -25,6 +25,12 @@ class UpstreamRegistryTests(unittest.TestCase):
         self.assertIn("nirs4all_methods", n4core.upstreams["methods"].candidates)
         self.assertIn("pls4all", n4core.upstreams["methods"].candidates)
 
+    def test_require_upstream_resolves_an_owner_submodule(self) -> None:
+        owner = SimpleNamespace(__name__="json")
+        with patch("nirs4all_core._upstreams.import_upstream", return_value=owner):
+            module = n4core.require_upstream("dag_ml", submodule="decoder")
+        self.assertEqual(module.__name__, "json.decoder")
+
     def test_unknown_upstream_is_rejected(self) -> None:
         with self.assertRaises(KeyError):
             n4core.import_upstream("unknown")

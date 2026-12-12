@@ -70,12 +70,14 @@ def import_upstream(name: str) -> ModuleType | None:
     return None
 
 
-def require_upstream(name: str) -> ModuleType:
-    """Import an upstream module or raise a clear error."""
+def require_upstream(name: str, *, submodule: str | None = None) -> ModuleType:
+    """Resolve an owner module and optionally one of its submodules."""
 
     module = import_upstream(name)
     if module is not None:
-        return module
+        if submodule is None:
+            return module
+        return importlib.import_module(f".{submodule}", module.__name__)
 
     item = upstreams[name]
     candidates = ", ".join(item.candidates)
