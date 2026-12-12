@@ -14,9 +14,10 @@ use nirs4all::n4a_physical::N4aMemoryBudget;
 use nirs4all::procedure_charts::{
     admitted_procedures, open_procedure_chart_results, procedure_chart_runtime,
     replay_procedure_charts, reproduce_procedure_chart_results, run_n4m_procedure,
-    run_procedure_charts, seal_procedure_chart_results, ProcedureChartError, ProcedureChartInput,
-    ProcedureChartRecipe, ProcedureChartRun, ProcedureChartSource, EFFECTIVE_INPUT_PROFILE,
-    METHODS_PROCEDURE_CHART_CONTROLLER_ID,
+    run_procedure_charts, run_procedure_charts_with_roles, seal_procedure_chart_results,
+    validate_procedure_chart_record, ProcedureChartError, ProcedureChartInput,
+    ProcedureChartPairedSource, ProcedureChartRecipe, ProcedureChartRoleInputs, ProcedureChartRun,
+    ProcedureChartSource, EFFECTIVE_INPUT_PROFILE, METHODS_PROCEDURE_CHART_CONTROLLER_ID,
 };
 use serde_json::{json, Value};
 
@@ -402,4 +403,238 @@ fn output_invariant_input_change_is_not_a_reproduction() {
         ),
     }
     reproduce_procedure_chart_results(&bytes, &case.source, BUDGET).unwrap();
+}
+
+/// The archived `adjusted_rand_index-crossing` scope: two partitions with the
+/// literal int64 extremes, bound as row-paired `labels`/`groups` role inputs.
+/// Its expected result is the Python DAG-ML host's (same Methods library).
+struct PairedCase {
+    value: Value,
+    source: ProcedureChartSource,
+    paired: BTreeMap<String, ProcedureChartPairedSource>,
+}
+
+impl PairedCase {
+    fn load() -> Self {
+        let value: Value = serde_json::from_str(include_str!(
+            "fixtures/procedure_charts_v1/paired_roles_ari.json"
+        ))
+        .unwrap();
+        let hex = value["x_f64le_hex"].as_str().unwrap();
+        let x = (0..hex.len())
+            .step_by(16)
+            .map(|i| {
+                let bytes = (0..8)
+                    .map(|k| u8::from_str_radix(&hex[i + 2 * k..i + 2 * k + 2], 16).unwrap())
+                    .collect::<Vec<_>>();
+                f64::from_le_bytes(bytes.try_into().unwrap())
+            })
+            .collect();
+        let source = ProcedureChartSource {
+            sample_ids: serde_json::from_value(value["sample_ids"].clone()).unwrap(),
+            x,
+            cols: value["x_shape"][1].as_u64().unwrap() as usize,
+        };
+        let paired = value["paired"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(port, item)| {
+                let values = item["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|text| text.as_str().unwrap().parse::<i64>().unwrap())
+                    .collect();
+                let sample_ids = serde_json::from_value(item["sample_ids"].clone()).unwrap();
+                (
+                    port.clone(),
+                    ProcedureChartPairedSource { sample_ids, values },
+                )
+            })
+            .collect();
+        Self {
+            value,
+            source,
+            paired,
+        }
+    }
+
+    fn text(&self, key: &str) -> &str {
+        self.value[key].as_str().unwrap()
+    }
+
+    fn run(
+        &self,
+        paired: &BTreeMap<String, ProcedureChartPairedSource>,
+        references: &str,
+    ) -> Result<ProcedureChartRun, ProcedureChartError> {
+        run_procedure_charts_with_roles(
+            ProcedureChartRecipe {
+                dsl_json: self.text("dsl_text"),
+                training_envelope_json: self.text("envelope_text"),
+                training_sample_ids: &self.source.sample_ids,
+                package_id: "package:core-rust-test.paired-roles",
+            },
+            &self.source,
+            ProcedureChartRoleInputs {
+                procedure_references_json: references,
+                targets: None,
+                paired,
+            },
+        )
+    }
+}
+
+fn refusal(result: Result<ProcedureChartRun, ProcedureChartError>, needle: &str) {
+    match result {
+        Err(error) => assert!(error.to_string().contains(needle), "{error}"),
+        Ok(_) => panic!("expected a refusal containing `{needle}`"),
+    }
+}
+
+#[test]
+fn row_paired_int64_roles_match_the_python_host_and_refuse_other_values() {
+    select_runtime();
+    let case = PairedCase::load();
+    let references = case.text("procedure_references_text");
+    let run = case.run(&case.paired, references).unwrap();
+    let [result] = &run.record.procedure_results[..] else {
+        panic!("one procedure result expected");
+    };
+    let expected: Vec<dag::ProcedureOutput> =
+        serde_json::from_value(case.value["expected_outputs"].clone()).unwrap();
+    assert_eq!(result.outputs, expected);
+    assert_eq!(
+        result.result_fingerprint,
+        case.text("expected_result_fingerprint")
+    );
+    assert_eq!(
+        serde_json::to_value(&run.record.input_data_identities).unwrap(),
+        case.value["expected_input_data_identities"]
+    );
+    let ids = case
+        .source
+        .sample_ids
+        .iter()
+        .map(|id| dag::SampleId::new(id.as_str()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        result.role_sample_ids,
+        BTreeMap::from([
+            ("groups".to_owned(), ids.clone()),
+            ("labels".to_owned(), ids)
+        ])
+    );
+    validate_procedure_chart_record(&run.record_json, Some(&run.package_json), None).unwrap();
+    // Only a chart with roles declares the role ports and admission in its manifest.
+    let manifests: Value = serde_json::from_str(&run.controller_manifests_json).unwrap();
+    assert!(
+        manifests[0]["terminal_procedure_roles"]["n4m:diagnostics.adjusted_rand_index"].is_object()
+    );
+
+    // A cold re-fit reproduces; relabeled partitions give bit-identical outputs
+    // but are refused as a reproduction by the paired input identities.
+    let cold = case.run(&case.paired, references).unwrap();
+    validate_procedure_chart_record(
+        &run.record_json,
+        Some(&run.package_json),
+        Some(&cold.record_json),
+    )
+    .unwrap();
+    let relabeled = case
+        .paired
+        .iter()
+        .map(|(port, source)| {
+            let map = &case.value["relabeled"][port];
+            let values = source
+                .values
+                .iter()
+                .map(|v| map[v.to_string()].as_i64().unwrap())
+                .collect();
+            (
+                port.clone(),
+                ProcedureChartPairedSource {
+                    sample_ids: source.sample_ids.clone(),
+                    values,
+                },
+            )
+        })
+        .collect();
+    let changed = case
+        .run(&relabeled, case.text("relabeled_procedure_references_text"))
+        .unwrap();
+    assert_eq!(
+        changed.record.procedure_results[0].outputs, result.outputs,
+        "the Rand index is invariant under relabeling"
+    );
+    let error = validate_procedure_chart_record(
+        &run.record_json,
+        Some(&run.package_json),
+        Some(&changed.record_json),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("different training rows or data"),
+        "{error}"
+    );
+
+    // A host source without a value for a row, and role inputs in another row order.
+    let mut gap = case.paired.clone();
+    let labels = gap.get_mut("x_labels").unwrap();
+    labels.sample_ids.remove(1);
+    labels.values.remove(1);
+    refusal(
+        case.run(&gap, references),
+        "No row-paired value for a procedure row",
+    );
+    let mut reordered: Value = serde_json::from_str(references).unwrap();
+    for item in reordered.as_object_mut().unwrap().values_mut() {
+        item["sample_ids"].as_array_mut().unwrap().reverse();
+    }
+    refusal(
+        case.run(&case.paired, &reordered.to_string()),
+        "must hold exactly the REFIT procedure rows",
+    );
+    // No results-only archive until DAG-ML declares content types for role inputs.
+    match seal_procedure_chart_results(
+        &run,
+        &[ProcedureChartInput {
+            id: "dataset".into(),
+            identity: OwnerIdentity {
+                owner: "nirs4all-core".into(),
+                schema: "dataset".into(),
+                schema_version: 1,
+                fingerprint_profile: "sha256.raw.v1".into(),
+                fingerprint: "0".repeat(64),
+            },
+        }],
+        BUDGET,
+    ) {
+        Err(ProcedureChartError::Input(message)) => {
+            assert!(message.contains("role inputs"), "{message}")
+        }
+        other => panic!(
+            "expected a sealing refusal, got {:?}",
+            other.map(|b| b.len())
+        ),
+    }
+
+    // An X-only chart keeps its manifest: no role admission, the one input port.
+    let x_only = run_procedure_charts(
+        ProcedureChartRecipe {
+            dsl_json: case.text("x_only_dsl_text"),
+            training_envelope_json: case.text("envelope_text"),
+            training_sample_ids: &case.source.sample_ids,
+            package_id: "package:core-rust-test.x-only",
+        },
+        &case.source,
+    )
+    .unwrap();
+    let manifests: Value = serde_json::from_str(&x_only.controller_manifests_json).unwrap();
+    assert!(manifests[0].get("terminal_procedure_roles").is_none());
+    assert_eq!(manifests[0]["input_ports"].as_array().unwrap().len(), 1);
+    assert!(x_only.record.procedure_references.is_empty());
 }
