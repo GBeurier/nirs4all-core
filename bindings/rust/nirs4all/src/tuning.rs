@@ -82,11 +82,11 @@ pub fn dense_tuning_training_request(
     raw["options"]["seed"] = input.seed.into();
     raw["options"]["selection"]["metric"] = serde_json::json!({"name": input.metric.name(), "objective": if matches!(input.metric, RegressionMetricKind::R2) {"maximize"} else {"minimize"}});
     request = serde_json::from_value(raw).map_err(|error| error.to_string())?;
-    request.campaign.metadata.insert("methods_hpo_operation".into(), serde_json::json!({
+    request.campaign.metadata.insert("native_hpo_operation".into(), serde_json::json!({
         "schema_version": 2, "native_profile":"n4m.pls_role_pipeline.v1", "operation_id": "tuning:pls-components", "target_node_id": "model:pls",
         "parameter_paths": BTreeMap::from([("n_components", "n_components"), ("scale", "scale")]), "trials": input.trials,
         "resume_package_json": checkpoint,
-        "study": {"controller_id": "methods:public-hpo", "study_id": "study:public-pls", "methods_abi": library_identity,
+        "study": {"controller_id": "methods:public-hpo", "study_id": "study:public-pls", "backend_abi": library_identity,
             "search_space": {"parameters": [{"kind": "int", "name": "n_components", "low": 1, "high": 3, "step": 1, "log": false},
                 {"kind":"categorical", "name":"scale", "values":[false,true]}]},
             "optimizer": {"sampler": input.sampler, "pruner": "none", "direction": if matches!(input.metric, RegressionMetricKind::R2) {"maximize"} else {"minimize"},
@@ -153,7 +153,7 @@ mod tests {
             request.compute_fingerprint().unwrap()
         );
         assert!(request.campaign.metadata.contains_key("raw_source_schema"));
-        let operation = &request.campaign.metadata["methods_hpo_operation"];
+        let operation = &request.campaign.metadata["native_hpo_operation"];
         assert_eq!(operation["trials"], 4);
         assert_eq!(
             operation["study"]["search_space"]["parameters"]
@@ -163,7 +163,7 @@ mod tests {
             2
         );
         assert_eq!(operation["study"]["optimizer"]["seed"], 91);
-        assert!(operation["study"]["methods_abi"]
+        assert!(operation["study"]["backend_abi"]
             .as_str()
             .unwrap()
             .starts_with("n4m:sha256:"));

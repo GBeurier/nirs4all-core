@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dag_ml_core::artifact_facets::*;
 use dag_ml_core::{
-    methods_pls_predict_feature_content_fingerprint, ArtifactLoadMode, ControllerManifest,
+    numeric_predict_feature_content_fingerprint, ArtifactLoadMode, ControllerManifest,
     ExternalDataPlanEnvelope, NativeLinearPipelineFacts, NativePipelineRecipe, NumericMatrix,
     NumericView, Phase, PortablePredictorPackage, PredictCohortConstructionRequest,
     PredictCohortRole, SampleId, SampleRelationSet, TrainingOutcome, TrainingReplayRequest,
@@ -863,7 +863,7 @@ pub(crate) fn prepare_action(
         values: physical.values,
     };
     if physical.data_content_profile != "n4a-matrix-f64-le.v1"
-        || methods_pls_predict_feature_content_fingerprint(&x)? != physical.data_content_fingerprint
+        || numeric_predict_feature_content_fingerprint(&x)? != physical.data_content_fingerprint
     {
         return Err(mismatch("IO/Methods matrix content identity differs"));
     }

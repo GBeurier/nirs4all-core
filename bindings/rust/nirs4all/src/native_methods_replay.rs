@@ -18,8 +18,8 @@ use dag_ml_core::{
     build_conformal_presentation_v1, build_conformal_presentation_v2,
     deserialize_external_contract, execute_loaded_methods_portable_refit_replay_v3,
     execute_loaded_methods_predictor_replay, inspect_methods_native_predictor_descriptor_v1,
-    methods_pls_predict_feature_content_fingerprint, ConformalPresentationV1,
-    ConformalPresentationV2, ExternalDataPlanEnvelope, MethodsPortablePredictorReplayInput,
+    numeric_predict_feature_content_fingerprint, ConformalPresentationV1, ConformalPresentationV2,
+    ExternalDataPlanEnvelope, MethodsPortablePredictorReplayInput,
     MethodsPortableRefitReplayInputV3, MethodsRuntime, MethodsRuntimeIdentity,
     MethodsRuntimeLinkage, NativePredictorDescriptorV1, NumericMatrix, NumericView, ObservationId,
     Phase, PortablePredictorPackage, PortableRefitReplayOutcomeV3, PredictionKind,
@@ -959,7 +959,7 @@ pub(crate) fn compose_methods_matrix_predict(
         ))
     })?;
     let data_content_fingerprint =
-        methods_pls_predict_feature_content_fingerprint(&x).map_err(|error| {
+        numeric_predict_feature_content_fingerprint(&x).map_err(|error| {
             replay_error(format!(
                 "DAG-ML could not fingerprint prediction X: {error}"
             ))
@@ -1206,7 +1206,7 @@ pub fn predict_tuning_archive_v2_matrix(
     input: MethodsArchiveMatrixPredictRequest,
 ) -> Result<TrainingReplayOutcome, NativeMethodsReplayError> {
     let package = load_v2_predictor_package(archive)?;
-    if package.execution_bundle.methods_hpo_resume_state.is_none()
+    if package.execution_bundle.native_hpo_resume_state.is_none()
         || package.template.graph.nodes.len() != 1
         || package.template.graph.nodes[0].params.get("native_profile")
             != Some(&serde_json::json!("n4m.pls_role_pipeline.v1"))
@@ -1520,7 +1520,7 @@ fn require_configured_archive_methods_abi(
 }
 
 fn require_native_methods_abi_for_runtime(
-    requirements: &[dag_ml_core::NativeMethodsRequirement],
+    requirements: &[dag_ml_core::NativeRuntimeRequirement],
     label: &str,
     major: u32,
     minor: u32,
@@ -1835,7 +1835,7 @@ mod json_tests {
 
     #[test]
     fn selected_owner_abi_requirements_refuse_before_native_import() {
-        let requirements = vec![dag_ml_core::NativeMethodsRequirement {
+        let requirements = vec![dag_ml_core::NativeRuntimeRequirement {
             artifact_id: dag_ml_core::ArtifactId::new("artifact:typed-abi").unwrap(),
             artifact_kind: "n4m_model".into(),
             abi_major: 2,

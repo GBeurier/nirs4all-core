@@ -72,11 +72,11 @@ class TuningResult:
         return tune(data, **(self.config | kwargs))
 
     def trials(self) -> list[dict[str, Any]]:
-        return deepcopy(self.outcome["training_outcome"]["methods_hpo_resume_state"]["terminal_trials"])
+        return deepcopy(self.outcome["training_outcome"]["native_hpo_resume_state"]["terminal_trials"])
 
     def summary(self) -> dict[str, Any]:
         native = self.outcome["training_outcome"]
-        state = native["methods_hpo_resume_state"]
+        state = native["native_hpo_resume_state"]
         return {"run_id": native["run_id"], "winner_variant_id": native["selected_variant_id"],
                 "trial_history_len": state["trial_history_len"], "total_budget": self.config["trials"],
                 "metric": self.config["metric"], "sampler": self.config["sampler"],

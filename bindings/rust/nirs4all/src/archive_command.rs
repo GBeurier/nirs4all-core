@@ -1293,7 +1293,7 @@ fn workflow_predict(values: &BTreeMap<String, OsString>, conformal: bool) -> Res
         diagnostics,
     };
     if conformal {
-        if package.execution_bundle.methods_hpo_resume_state.is_some() {
+        if package.execution_bundle.native_hpo_resume_state.is_some() {
             let presentation = crate::native_methods_replay::predict_tuning_archive_v2_calibrated(
                 &archive, request,
             )?;
@@ -1303,7 +1303,7 @@ fn workflow_predict(values: &BTreeMap<String, OsString>, conformal: bool) -> Res
             crate::predict_methods_archive_v2_matrix_conformal_presentation_v2(&archive, request)?;
         return emit_json(values, &serde_json::to_value(presentation)?);
     }
-    let predicted = if package.execution_bundle.methods_hpo_resume_state.is_some() {
+    let predicted = if package.execution_bundle.native_hpo_resume_state.is_some() {
         crate::predict_tuning_archive_v2_matrix(&archive, request)?
     } else {
         predict_methods_archive_v2_matrix(&archive, request)?
@@ -1407,7 +1407,7 @@ fn tuning_load(values: &BTreeMap<String, OsString>) -> Result<()> {
     let path = Path::new(required(values, "archive")?);
     let archive = selected_native_archive(path, values)?;
     let package = archive.predictor_package()?.clone();
-    if package.execution_bundle.methods_hpo_resume_state.is_none() {
+    if package.execution_bundle.native_hpo_resume_state.is_none() {
         return Err("archive has no native tuning checkpoint".into());
     }
     let training = archive.training_outcome()?.clone();
@@ -1415,7 +1415,7 @@ fn tuning_load(values: &BTreeMap<String, OsString>) -> Result<()> {
         return Err("tuning archive outcome differs from its package".into());
     }
     let template = serde_json::to_value(&package.template)?;
-    let descriptor = &template["campaign"]["metadata"]["methods_hpo_operation"];
+    let descriptor = &template["campaign"]["metadata"]["native_hpo_operation"];
     let source_id = template["campaign"]["data_bindings"]["model:pls"][0]["source_ids"][0]
         .as_str()
         .ok_or("missing native tuning source")?;

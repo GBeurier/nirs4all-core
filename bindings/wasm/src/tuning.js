@@ -62,7 +62,7 @@ export class NativeTuningResult {
     return tune(data, { ...this.runtime, trials: c.trials, seed: c.seed, sampler: c.sampler,
       metric: c.metric, sourceId: c.source_id, ...options, checkpoint: this.archivePath });
   }
-  trials() { return structuredClone(this.outcome.training_outcome.methods_hpo_resume_state.terminal_trials); }
+  trials() { return structuredClone(this.outcome.training_outcome.native_hpo_resume_state.terminal_trials); }
   compare(query = {}) {
     const outcome = this.outcome.training_outcome;
     return trainingResultView(outcome, outcome.effective_plan.campaign.metadata.input_sample_ids).compare(query);

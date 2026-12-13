@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dag_ml_core::{
     build_native_predictor_facets, build_native_refit_facets, validate_selected_native_closure,
     ArtifactFacetExport, ArtifactFacetGraph, FacetMemberSource, FacetRefusal, FacetResult,
-    NativeMethodsRequirement, NativePackageClosure, PortablePredictorPackage,
+    NativePackageClosure, NativeRuntimeRequirement, PortablePredictorPackage,
     PortableRefitPackageV3,
 };
 use serde_json::{json, Value};
@@ -83,8 +83,8 @@ impl LoadedNativePackage {
     pub fn closure(&self) -> &NativePackageClosure {
         &self.closure
     }
-    pub fn methods_requirements(&self) -> &[NativeMethodsRequirement] {
-        self.closure.methods_requirements()
+    pub fn methods_requirements(&self) -> &[NativeRuntimeRequirement] {
+        self.closure.runtime_requirements()
     }
     pub fn member(&self, path: &str) -> Result<&[u8], N4aError> {
         self.members.get(path).map(Vec::as_slice).ok_or_else(|| {

@@ -374,7 +374,7 @@ pub(crate) fn execute_dataset_package_methods_training(
     if let Some(study) = training_request
         .campaign
         .metadata
-        .get("methods_hpo_operation")
+        .get("native_hpo_operation")
         .and_then(|operation| operation.get("study"))
     {
         controllers

@@ -303,7 +303,7 @@ pub fn calibrate_archive_from_file(
     controllers
         .register(Box::new(MethodsPlsController::new(runtime.clone())))
         .map_err(|e| e.to_string())?;
-    if pkg.execution_bundle.methods_hpo_resume_state.is_some() {
+    if pkg.execution_bundle.native_hpo_resume_state.is_some() {
         controllers
             .register(Box::new(
                 dag_ml_core::MethodsNativeRegressionController::new(runtime),

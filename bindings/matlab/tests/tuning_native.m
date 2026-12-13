@@ -23,8 +23,8 @@ first=nirs4all.tune(data,'trials',2,'archive',fullfile(directory,'first.n4a'), .
  'methodsLibrary',getenv('N4M_LIBRARY_PATH'),'runId','run:octave:hpo:first');
 resumed=nirs4all.resumeTuning(first,data,4,'archive',fullfile(directory,'resumed.n4a'), ...
  'methodsLibrary',getenv('N4M_LIBRARY_PATH'),'runId','run:octave:hpo:resumed');
-old=first.outcome.training_outcome.methods_hpo_resume_state.terminal_trials;
-new=resumed.outcome.training_outcome.methods_hpo_resume_state.terminal_trials;
+old=first.outcome.training_outcome.native_hpo_resume_state.terminal_trials;
+new=resumed.outcome.training_outcome.native_hpo_resume_state.terminal_trials;
 retained=new(1:2); assert(numel(new)==4 && isequal(old(:),retained(:)));
 nirs4all.exportTuning(resumed,fullfile(directory,'export'));
 loaded=nirs4all.loadTuning(fullfile(directory,'export'));

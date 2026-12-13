@@ -46,7 +46,7 @@ class TuningTest(unittest.TestCase):
         self.assertEqual(len(new), 4)
         self.assertEqual([(trial["trial"]["parameters"], trial["trial"]["score"]) for trial in new],
                          [(trial["trial"]["parameters"], trial["trial"]["score"]) for trial in continuous.trials()])
-        candidates = resumed.outcome["training_outcome"]["methods_hpo_resume_state"]["candidates"]
+        candidates = resumed.outcome["training_outcome"]["native_hpo_resume_state"]["candidates"]
         old_fits = [line for candidate in candidates[:2] for line in candidate["lineage"] if line["phase"] == "FIT_CV"]
         new_fits = [line for candidate in candidates[2:] for line in candidate["lineage"] if line["phase"] == "FIT_CV"]
         self.assertEqual(len(old_fits), 4)

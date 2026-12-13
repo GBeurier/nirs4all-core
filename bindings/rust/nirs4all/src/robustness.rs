@@ -82,7 +82,7 @@ pub fn robustness_archive_loaded(
     let flat = cohort.x.iter().flatten().copied().collect::<Vec<_>>();
     let x = MatrixRef::row_major(&flat, ids.len(), cohort.x[0].len()).map_err(|e| e.to_string())?;
     let mut replays = Vec::new();
-    let predict = if package.execution_bundle.methods_hpo_resume_state.is_some() {
+    let predict = if package.execution_bundle.native_hpo_resume_state.is_some() {
         crate::predict_tuning_archive_v2_matrix
     } else {
         predict_methods_archive_v2_matrix
