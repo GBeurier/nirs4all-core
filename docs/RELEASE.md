@@ -119,24 +119,24 @@ floor is allowed when a fix or feature from that patch is required; moving to a
 new minor is an explicit, tested consumer decision. Core's owner requirements are
 declared in
 `bindings/rust/nirs4all/Cargo.toml` and `bindings/wasm-native/Cargo.toml`
-(`dag-ml*` `"0.8"`, `dag-ml-data*` `"0.2"`, `n4m` `"0.6"`, `nirs4all-formats`
-`"0.3"`, `nirs4all-io*` `"0.4"`), the Python extras (`dag-ml>=0.5,<0.6`,
-`dag-ml-data>=0.2,<0.3`, `nirs4all-formats>=0.3,<0.4`, `nirs4all-io>=0.4,<0.5`,
-`nirs4all-datasets>=0.4,<0.5`, `nirs4all-methods`/`pls4all>=1.5.0,<1.6`) and the npm
-peers (DMD `^0.2.0`, Formats `^0.3.0`, IO and Datasets `^0.4.0`, DAG `^0.5.0`, Methods `~1.5.0`). Exact, reproducible versions live
-only in `Cargo.lock`, `bindings/wasm/package-lock.json`, the `compat/upstreams.toml`
-parity refs and the release order, so an owner patch within its selected
-series (for example a compatible IO 0.4 patch) needs no Core release. The Rust
-manifests lead the Core 0.8.0 cohort (published DAG-ML 0.8, n4m 0.6); the Python
-extras, npm peers and parity refs listed here still name the previous series and
-move with the Core 0.8.0 release preparation
-([Methods runtime](METHODS_RUNTIME.md#release-order)). The crates and bindings of this repository
-stay in lockstep through `scripts/bump_version.sh`.
+(`dag-ml*` `"0.10"`, `dag-ml-data*` `"0.3"`, `n4m` `"0.7"`,
+`nirs4all-formats` `"0.4"`, `nirs4all-io*` `"0.5"`), the Python extras
+(`dag-ml>=0.10,<0.11`, `dag-ml-data>=0.3,<0.4`,
+`nirs4all-formats>=0.4,<0.5`, `nirs4all-io>=0.5,<0.6`,
+`nirs4all-datasets>=0.4,<0.5`, `nirs4all-methods`/`pls4all>=1.7,<1.8`) and
+the npm peers (DAG `^0.10.0`, DMD `^0.3.0`, Methods `~1.7.0`,
+Formats and Datasets `^0.4.0`, IO `^0.5.0`). Exact versions live in the
+lockfiles and parity refs. The crates and bindings of this repository stay
+in lockstep through `scripts/bump_version.sh`.
 
-Native Methods libraries
-are accepted by the runtime ABI check, not by the package version: the
-Rust crate's cohort uses Methods 1.6.1 (ABI 2.28, `n4m` 0.6.0), and
-a library lacking a required ABI is refused at runtime. The full policy is
+For the Core 0.8.0 candidate, the lockfiles resolve unpublished DAG-ML and
+Methods candidates through local Cargo patches and a scratch npm install.
+`python3.11 scripts/check_upstream_locks.py` checks the candidate cohort.
+The `--published` gate requires the actual registry source and integrity
+records after the owners publish.
+
+Native Methods libraries negotiate the required ABI. The Rust binding
+`n4m` 0.7 needs Methods ABI 2.29 or later in the 2.x series. The full policy is
 `docs/contracts/release/VERSION_CONSTRAINTS.md` in `nirs4all-ecosystem`.
 
 Enforcement: `bindings/python/tests/test_release_topology.py` checks owner

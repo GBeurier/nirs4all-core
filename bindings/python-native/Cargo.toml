@@ -1,6 +1,6 @@
 [package]
 name = "nirs4all-core-python-native"
-version = "0.7.0"
+version = "0.8.0"
 edition.workspace = true
 rust-version = "1.88"
 license.workspace = true
@@ -16,4 +16,5 @@ crate-type = ["cdylib"]
 nirs4all = { path = "../rust/nirs4all" }
 pyo3 = { version = "0.29", features = ["abi3-py311", "extension-module"] }
 pythonize = "0.29"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

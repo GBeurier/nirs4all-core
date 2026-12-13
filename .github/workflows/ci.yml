@@ -40,6 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts/bump_version.sh --check
+          python3 scripts/check_upstream_locks.py
           python3 scripts/check_ci_source.py --repair-tag "$REPAIR_TAG" --methods-ref "$METHODS_REF"
           python3 -m unittest discover -s tests -p test_ci_source.py
 
@@ -49,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.0
       - uses: dtolnay/rust-toolchain@stable
+      - run: python3 scripts/check_upstream_locks.py --published
       - name: Resolve published binding and pinned Methods runtime
         id: n4m-release
         shell: python

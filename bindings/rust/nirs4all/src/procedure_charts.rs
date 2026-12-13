@@ -1022,6 +1022,7 @@ impl dag::RuntimeController for ChartController {
             fit_influence_diagnostics: Vec::new(),
             regression_targets: Vec::new(),
             procedure_results,
+            operator_elapsed_ns: None,
             lineage: dag::LineageRecord {
                 target_domain: None,
                 record_id,
@@ -1043,6 +1044,8 @@ impl dag::RuntimeController for ChartController {
                 metrics: BTreeMap::new(),
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
+                fit_observation: None,
+                methods_observations: Vec::new(),
             },
         })
     }

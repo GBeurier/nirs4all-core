@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (candidate)
 
-These changes require the Core 0.8.0 release: the Rust crates already require
-the published `n4m` 0.6 (Methods ABI 2.28, Methods 1.6.1) and DAG-ML 0.8
-series, while the package version, Python extras, npm peers and
-`compat/upstreams.toml` refs move with that release.
+- Adopt Methods 1.7 (native ABI 2.29 and `n4m` 0.7), DAG-ML 0.10 and
+  DMD 0.3. IO 0.5 and Formats 0.4 keep the IO bridge on a single DMD
+  and Formats series. Owner numerical changes and exact catalog admissions
+  apply to new fits.
+- Carry identified operands through standalone Methods role fits and expose
+  the owner input requirements and operation capabilities. Rust and Python
+  reach the ten dedicated DAG-ML Methods routes. Rust, Python and WASM expose
+  the three owner qualification metric profiles and typed observation records.
+- Store and verify qualification recipes, input identities, results, external
+  references and runtime provenance as results-only Core V1 containers.
 
 - JavaScript/WASM: `runBrowserPipeline` forwards the IO `wavelength` axis of
   the source and an optional `onTrainingAugmentation` callback to the DAG-ML

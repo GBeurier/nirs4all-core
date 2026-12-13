@@ -2,7 +2,7 @@
 
 A Core build reaches libn4m, the native Methods library, in exactly one way,
 chosen once per build. The choice is two exclusive Cargo features of the
-`nirs4all` crate. They forward to `n4m` 0.6 and to DAG-ML's
+`nirs4all` crate. They forward to `n4m` 0.7 and to DAG-ML's
 `methods-runtime-*` features, so a build with neither or both stops in `n4m`.
 
 | Feature | Reach | Default |
@@ -95,13 +95,13 @@ identical bytes.
 
 ## Local checks
 
-The Rust crates require the published `n4m` 0.6 and DAG-ML 0.8 series;
-`Cargo.lock` resolves `n4m` 0.6.0 and DAG-ML 0.8.3. `n4m` 0.6.0 requires Methods
-ABI 2.28 or later (Methods 1.6.1). Dynamic tests that use the native library
-need a regular, non-symlink file:
+The Rust crates require `n4m` 0.7 and DAG-ML 0.10. The Core 0.8.0
+candidate resolves `n4m` 0.7.0 and DAG-ML 0.10.0 through scratch Cargo
+patches. The runtime requires Methods ABI 2.29 or later in the 2.x series.
+Dynamic tests that use the native library need a regular, non-symlink file:
 
 ```bash
-lib=/path/to/libn4m.so.2.28.0
+lib=/path/to/libn4m.so.2.29.0
 NIRS4ALL_METHODS_LIB=$lib N4M_LIBRARY_PATH=$lib N4M_LIB_PATH=$lib \
 N4M_EXPECTED_LIBRARY_SHA256=$(sha256sum "$lib" | cut -d' ' -f1) \
 NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1 CORE_F10_EXECUTION_SCRATCH=$(mktemp -d) \
@@ -120,9 +120,7 @@ per feature), against unreleased DAG-ML and `n4m` checkouts, and run over the
 same operands with the pre-release Methods `34576da4` (native 1.6.0 candidate,
 ABI 2.25.0): the Python SDK's matched regression cohort (103 cases),
 predictive registry (105 eligible cases) and classification routes (8 cases),
-216 operands in all. It has not been repeated with the published Methods
-1.6.1 (ABI 2.28), `n4m` 0.6.0 and DAG-ML 0.8.3; the Core test suite runs in the
-dynamic mode against them.
+216 operands in all. This record remains evidence for that specific cohort.
 
 - `methods-linked`: `NEEDED libn4m.so.2`, `RUNPATH` to the build directory, 46
   undefined `n4m_*` symbols, no `dlopen`/`dlsym`; the process maps exactly one
@@ -145,14 +143,8 @@ dynamic mode against them.
 
 ## Release order
 
-1. Methods 1.6.1 (`n4m` 0.6.0) and DAG-ML 0.8.3 are published; the Rust crates
-   already require their series.
-2. The DAG-ML role-execution changes that the qualification harness needs
-   (native splitter controller and holdout with refit, train-scope row
-   augmentation with origin lineage, the training-row opt-in of the native
-   pipeline request, nested-stack refit), and a DAG-ML npm peer range that
-   accepts Methods 1.6.
-3. Core 0.8.0: bump with `scripts/bump_version.sh`, refresh `Cargo.lock`, move
-   the Python extras, npm peers and `compat/upstreams.toml` parity refs to the
-   same cohort, and run the full checks. Publication needs maintainer
-   authority.
+1. Publish Methods 1.7 artifacts, including the Rust `n4m` 0.7 binding.
+2. Publish the DAG-ML 0.10 artifacts against the declared Methods and DMD
+   series.
+3. Refresh Core's registry lock records, reconfirm the parity refs, and
+   rerun the Core 0.8.0 gates. Publication needs maintainer authority.
