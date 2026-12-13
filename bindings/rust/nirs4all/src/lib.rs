@@ -612,7 +612,7 @@ pub(crate) fn inspect_portable_model_descriptor(
         .map_err(|error| format!("cannot configure Methods for N4MM inspection: {error}"))?;
     let controller = dag_ml_core::ControllerId::new("controller:methods.pls")
         .map_err(|error| error.to_string())?;
-    dag_ml_core::inspect_methods_native_predictor_descriptor_v1(&controller, model_n4mm)
+    dag_ml_core::inspect_methods_native_predictor_bytes_v1(&controller, model_n4mm)
         .map_err(|error| format!("native Methods predictor inspection failed: {error}"))
 }
 

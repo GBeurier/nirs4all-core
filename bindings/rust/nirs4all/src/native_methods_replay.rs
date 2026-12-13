@@ -828,13 +828,12 @@ fn inspect_package_native_predictors(
             ));
         }
         let derived =
-            inspect_methods_native_predictor_descriptor_v1(&artifact.controller_id, bytes)
-                .map_err(|error| {
-                    replay_error(format!(
-                        "DAG-ML/Methods refused Archive V2 predictor `{}`: {error}",
-                        artifact.id
-                    ))
-                })?;
+            inspect_methods_native_predictor_descriptor_v1(artifact, bytes).map_err(|error| {
+                replay_error(format!(
+                    "DAG-ML/Methods refused Archive V2 predictor `{}`: {error}",
+                    artifact.id
+                ))
+            })?;
         if artifact
             .native_predictor_descriptor
             .as_ref()

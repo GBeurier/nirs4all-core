@@ -293,7 +293,7 @@ impl RoleSources {
                     .insert(port.clone(), (rows, source.clone()));
             }
             for operator in references.operators {
-                dag::terminal_procedure_method_id(operator).map_err(owner)?;
+                dag::n4m_terminal_procedure_method_id(operator).map_err(owner)?;
             }
             sources.reference_operators = references.operators.clone();
         }
@@ -473,7 +473,7 @@ fn run_typed_procedure(
     cols: usize,
     operands: &MethodRoles<'_>,
 ) -> Result<Vec<dag::ProcedureOutput>> {
-    let method_id = dag::terminal_procedure_method_id(operator).map_err(owner)?;
+    let method_id = dag::n4m_terminal_procedure_method_id(operator).map_err(owner)?;
     let info = roles::method_info(method_id).map_err(owner)?;
     if info.kind != MethodKind::Procedure {
         return input(format!("`{method_id}` is not a Methods procedure"));
