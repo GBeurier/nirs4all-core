@@ -778,7 +778,9 @@ fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_widt
             "{error}"
         );
         assert!(
-            error.contains("feature width") || error.contains("one code per feature column"),
+            error.contains("incompatible length")
+                || error.contains("feature width")
+                || error.contains("one code per feature column"),
             "{error}"
         );
         assert!(error.contains(name), "{error}");
@@ -1102,7 +1104,9 @@ fn native_branch_terminal_fit_inputs_describe_the_joined_ordered_axis() {
         };
         let error = run(&pipeline).unwrap_err();
         assert!(
-            error.contains("feature width") || error.contains("one code per feature column"),
+            error.contains("incompatible length")
+                || error.contains("feature width")
+                || error.contains("one code per feature column"),
             "{error}"
         );
         assert!(

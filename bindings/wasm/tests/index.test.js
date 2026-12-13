@@ -254,15 +254,14 @@ test('local implementation registry rejects an old registry surface', async () =
   );
 });
 
-test('public upstream loaders report the correct missing upstream', async () => {
-  // DAG-ML and IO are development dependencies of this package: their loaders
-  // must return the owner module. The other optional peers stay absent here.
+test('public upstream loaders return installed owners and report missing peers', async () => {
+  // The development install includes DAG-ML, IO and the locked DAG-ML Data peer.
   await assert.rejects(loadFormats, /upstream 'formats'.*@nirs4all\/formats-wasm/s);
   assert.equal(typeof (await loadIo()).inferFiles, 'function');
   await assert.rejects(loadDatasets, /upstream 'datasets'.*@nirs4all\/datasets-wasm/s);
   await assert.rejects(loadMethods, /upstream 'methods'.*@nirs4all\/methods/s);
   assert.equal(typeof (await loadDagMl()).derive_controller_manifest_json, 'function');
-  await assert.rejects(loadDagMlData, /upstream 'dag_ml_data'.*dag-ml-data-wasm/s);
+  assert.equal(await loadDagMlData(), await import('dag-ml-data-wasm'));
 });
 
 test('upstream imports fail explicitly when optional wasm packages are absent', async () => {
