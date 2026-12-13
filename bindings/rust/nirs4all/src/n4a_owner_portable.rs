@@ -1385,14 +1385,15 @@ pub(crate) fn recover_native_pipeline_training_relations(
             capability: "training CV FoldSet evidence".into(),
         }
     })?;
-    audit
-        .relations
-        .validate_against_fold_set(folds, &package.effective_plan.campaign.leakage_policy)?;
-    if let Some(split) = &package.effective_plan.campaign.split_invocation {
-        audit
-            .relations
-            .validate_against_fold_set(folds, &split.leakage_policy)?;
-    }
+    let campaign = &package.effective_plan.campaign;
+    let mut policies = vec![&campaign.leakage_policy];
+    policies.extend(
+        campaign
+            .split_invocation
+            .iter()
+            .map(|split| &split.leakage_policy),
+    );
+    dag_ml_core::relation::admit_fold_set(folds, Some(&audit.relations), &policies)?;
     let samples = audit
         .relations
         .records
@@ -1747,8 +1748,15 @@ pub(crate) fn canonical_export_training_request(
         .fold_set
         .as_ref()
         .ok_or("canonical pipeline producer requires genuine CV FoldSet evidence")?;
-    relations
-        .validate_against_fold_set(folds, &projection.plan.campaign.leakage_policy)
+    let campaign = &projection.plan.campaign;
+    let mut policies = vec![&campaign.leakage_policy];
+    policies.extend(
+        campaign
+            .split_invocation
+            .iter()
+            .map(|split| &split.leakage_policy),
+    );
+    dag_ml_core::relation::admit_fold_set(folds, Some(&relations), &policies)
         .map_err(|e| e.to_string())?;
     let audit = NativePipelineTrainingRelations {
         schema_version: 1,

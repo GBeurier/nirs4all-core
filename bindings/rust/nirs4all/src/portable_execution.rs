@@ -411,6 +411,8 @@ fn class_ids(values: &[f64]) -> Vec<i64> {
 
 fn require_portable_methods_abi((major, minor): (u32, u32)) -> Result<(), String> {
     let (required_major, required_minor) = dag::PORTABLE_RUN_METHODS_MIN_ABI;
+    // Core's n4m 0.7 binding requires ABI 2.29 even with an older DAG-ML floor.
+    let required_minor = required_minor.max(29);
     if major != required_major || minor < required_minor {
         return Err(format!(
             "portable-pipeline-run requires Methods ABI {required_major}.{required_minor}; runtime provides {major}.{minor}"
