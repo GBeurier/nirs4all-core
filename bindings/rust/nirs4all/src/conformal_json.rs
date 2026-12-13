@@ -77,6 +77,7 @@ pub fn calibrate_workflow_replay_json(
     small_sample_policy: &str,
 ) -> Result<String, String> {
     let mut source = TrainingOutcome::from_json(source).map_err(|e| e.to_string())?;
+    dag_ml_core::validate_methods_training_controls(&source).map_err(|e| e.to_string())?;
     if source.conformal_calibration.is_some() {
         return Err("predictor already calibrated".into());
     }

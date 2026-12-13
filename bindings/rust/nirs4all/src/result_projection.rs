@@ -5,12 +5,18 @@ use dag_ml_core::TrainingOutcome;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn read_training_outcome(outcome_json: &str) -> Result<TrainingOutcome, String> {
+    let outcome = TrainingOutcome::from_json(outcome_json).map_err(|error| error.to_string())?;
+    dag_ml_core::validate_methods_training_controls(&outcome).map_err(|error| error.to_string())?;
+    Ok(outcome)
+}
+
 pub fn project_training_predictions_json(
     outcome_json: &str,
     dataset_label: &str,
     task_type_label: &str,
 ) -> Result<String, String> {
-    let outcome = TrainingOutcome::from_json(outcome_json).map_err(|error| error.to_string())?;
+    let outcome = read_training_outcome(outcome_json)?;
     serde_json::to_string(&project_training_predictions(
         &outcome,
         dataset_label,
@@ -23,7 +29,7 @@ pub fn validate_training_predictions_json(
     outcome_json: &str,
     predictions_json: &str,
 ) -> Result<(), String> {
-    let outcome = TrainingOutcome::from_json(outcome_json).map_err(|error| error.to_string())?;
+    let outcome = read_training_outcome(outcome_json)?;
     let rows: Vec<Value> =
         serde_json::from_str(predictions_json).map_err(|error| error.to_string())?;
     validate_training_predictions(&outcome, &rows)
