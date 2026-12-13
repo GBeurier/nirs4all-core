@@ -27,7 +27,7 @@ pub fn run_staged_selection_pipeline(
         dag_ml_core::StagedSelectionTask<'_>,
     ) -> dag_ml_core::Result<dag_ml_core::StagedSelectionResult>,
 ) -> dag_ml_core::Result<dag_ml_core::StagedSelectionOutcome> {
-    let request = dag_ml_core::parse_staged_selection_request(recipe)?;
+    let request = crate::methods_contracts::parse_staged_selection_request(recipe)?;
     dag_ml_core::execute_staged_selection(&request, invoke)
 }
 
@@ -64,7 +64,7 @@ pub fn native_pipeline_training_request(
 ) -> Result<TrainingRequest, String> {
     let facts = native_linear_facts(dataset, source_id, recipe)?;
     let manifests = native_controller_manifests(library)?;
-    dag_ml_core::native_pipeline_training_request(&facts, recipe, &manifests)
+    crate::methods_contracts::native_pipeline_training_request(&facts, recipe, &manifests)
 }
 
 /// Prepare the canonical single-source CV producer using IO's public record

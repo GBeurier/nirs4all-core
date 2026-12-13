@@ -302,7 +302,7 @@ pub struct ExecutionPlan {
     pub preprocessing: Vec<PortablePreprocessing>,
     pub n_components: Vec<i32>,
     /// Complete owner admission; compact compatibility fields never erase flags.
-    pub owner_admission: dag_ml_core::PortableLinearAdmission,
+    pub owner_admission: crate::methods_contracts::PortableLinearAdmission,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -380,7 +380,8 @@ pub fn parse_execution_plan_str(input: &str) -> Result<ExecutionPlan, String> {
 }
 
 pub fn parse_execution_plan(definition: &Value) -> Result<ExecutionPlan, String> {
-    let admission = dag_ml_core::admit_portable_linear(definition).map_err(|e| e.to_string())?;
+    let admission =
+        crate::methods_contracts::admit_portable_linear(definition).map_err(|e| e.to_string())?;
     portable_execution::admission_plan(admission)
 }
 
@@ -671,9 +672,8 @@ pub mod io {
     pub const UPSTREAM_KEY: &str = "io";
 }
 
-pub mod methods {
-    pub const UPSTREAM_KEY: &str = "methods";
-}
+pub mod methods;
+pub(crate) use methods::contracts as methods_contracts;
 
 fn normalize_pipeline_root(value: &mut Value) -> Result<(), String> {
     match value {

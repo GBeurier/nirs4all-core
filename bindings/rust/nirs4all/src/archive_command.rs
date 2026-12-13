@@ -1052,7 +1052,9 @@ fn multimodal_replay_inputs(values: &BTreeMap<String, OsString>) -> Result<()> {
     )
     .map_err(|error| format!("IO source schema compatibility refused: {error}"))?;
     let mut prepared =
-        dag_ml_core::multimodal_replay_inputs::prepare_multimodal_replay(&package, &current)?;
+        crate::methods_contracts::multimodal_replay_inputs::prepare_multimodal_replay(
+            &package, &current,
+        )?;
     let view = serde_json::to_value(archive_v2_view(&archive)?)?;
     prepared["archive_sha256"] = view["archive_sha256"].clone();
     if let Some(path) = values.get("workdir") {

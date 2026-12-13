@@ -5,15 +5,21 @@
 //! bounded Methods/DAG-ML projection and wasm-bindgen ownership glue; it is not
 //! a second archive parser and contains no numerical code.
 
+#[allow(dead_code, unused_imports)]
+#[path = "../../rust/nirs4all/src/methods/contracts/mod.rs"]
+mod methods_contracts;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::methods_contracts::{
+    methods_n4mm_abi_requirement, NATIVE_PREDICTOR_FORMAT_N4MM,
+    NATIVE_PREDICTOR_PIPELINE_TYPE_SNV_SAVGOL_V1,
+};
 use dag_ml_core::{
-    methods_n4mm_abi_requirement, ArtifactBackend, ArtifactLoadMode, ControllerId,
-    FittedArtifactMode, NativePredictorDescriptorV1, NativePredictorDimensionsV1,
-    NativePredictorPipelineV1, NativePredictorWriterAbiV1, OutputOrder, Phase, PredictionKind,
-    PredictionLevel, NATIVE_PREDICTOR_DESCRIPTOR_SCHEMA_VERSION_V1,
-    NATIVE_PREDICTOR_DESCRIPTOR_TYPE_V1, NATIVE_PREDICTOR_FORMAT_N4MM,
-    NATIVE_PREDICTOR_PIPELINE_FINGERPRINT_FNV1A64_V1, NATIVE_PREDICTOR_PIPELINE_TYPE_SNV_SAVGOL_V1,
+    ArtifactBackend, ArtifactLoadMode, ControllerId, FittedArtifactMode,
+    NativePredictorDescriptorV1, NativePredictorDimensionsV1, NativePredictorPipelineV1,
+    NativePredictorWriterAbiV1, OutputOrder, Phase, PredictionKind, PredictionLevel,
+    NATIVE_PREDICTOR_DESCRIPTOR_SCHEMA_VERSION_V1, NATIVE_PREDICTOR_DESCRIPTOR_TYPE_V1,
+    NATIVE_PREDICTOR_PIPELINE_FINGERPRINT_FNV1A64_V1,
 };
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;

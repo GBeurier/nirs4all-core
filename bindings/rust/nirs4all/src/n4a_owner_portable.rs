@@ -13,13 +13,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::methods_contracts::{NativeLinearPipelineFacts, NativePipelineRecipe};
 use dag_ml_core::artifact_facets::*;
 use dag_ml_core::{
     numeric_predict_feature_content_fingerprint, ArtifactLoadMode, ControllerManifest,
-    ExternalDataPlanEnvelope, NativeLinearPipelineFacts, NativePipelineRecipe, NumericMatrix,
-    NumericView, Phase, PortablePredictorPackage, PredictCohortConstructionRequest,
-    PredictCohortRole, SampleId, SampleRelationSet, TrainingOutcome, TrainingReplayRequest,
-    TrainingRequest, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
+    ExternalDataPlanEnvelope, NumericMatrix, NumericView, Phase, PortablePredictorPackage,
+    PredictCohortConstructionRequest, PredictCohortRole, SampleId, SampleRelationSet,
+    TrainingOutcome, TrainingReplayRequest, TrainingRequest,
+    TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
 };
 use nirs4all_io_core::{canonical_json::parse_json_value, public_dataset as io};
 use nirs4all_io_dagml::{methods_pls_predict_cohort, DatasetPackage, PackageProvider};
@@ -2240,7 +2241,7 @@ fn plan_portable_training(
         |detail| NativeActionError::Producer(NativePipelineProducerError::Training(detail));
     let (dataset, request) =
         canonical_export_training_request(&value, source_id, recipe, |dataset| {
-            dag_ml_core::native_pipeline_training_request(
+            crate::methods_contracts::native_pipeline_training_request(
                 &native_linear_facts(dataset, source_id, recipe)?,
                 recipe,
                 &manifests,

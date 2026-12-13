@@ -293,7 +293,8 @@ impl RoleSources {
                     .insert(port.clone(), (rows, source.clone()));
             }
             for operator in references.operators {
-                dag::n4m_terminal_procedure_method_id(operator).map_err(owner)?;
+                crate::methods_contracts::n4m_terminal_procedure_method_id(operator)
+                    .map_err(owner)?;
             }
             sources.reference_operators = references.operators.clone();
         }
@@ -430,7 +431,7 @@ pub fn procedure_chart_runtime() -> Result<ProcedureChartRuntime> {
 /// Methods manifest (`n4m:<method_id>` references).
 pub fn admitted_procedures() -> Result<Vec<String>> {
     let manifest = roles::manifest_json().map_err(owner)?;
-    dag::n4m_terminal_procedure_refs(&manifest).map_err(owner)
+    crate::methods_contracts::n4m_terminal_procedure_refs(&manifest).map_err(owner)
 }
 
 /// Run one admitted Methods generic procedure directly (no DAG-ML) on row-major
@@ -473,7 +474,8 @@ fn run_typed_procedure(
     cols: usize,
     operands: &MethodRoles<'_>,
 ) -> Result<Vec<dag::ProcedureOutput>> {
-    let method_id = dag::n4m_terminal_procedure_method_id(operator).map_err(owner)?;
+    let method_id =
+        crate::methods_contracts::n4m_terminal_procedure_method_id(operator).map_err(owner)?;
     let info = roles::method_info(method_id).map_err(owner)?;
     if info.kind != MethodKind::Procedure {
         return input(format!("`{method_id}` is not a Methods procedure"));
@@ -614,7 +616,7 @@ impl ChartController {
             .collect();
         let admitted_roles = if source.axis.is_some() {
             let manifest = roles::manifest_json().map_err(owner)?;
-            dag::n4m_terminal_procedure_role_refs(&manifest)
+            crate::methods_contracts::n4m_terminal_procedure_role_refs(&manifest)
                 .map_err(owner)?
                 .into_iter()
                 .filter(|(_, usage)| {
@@ -644,7 +646,7 @@ impl ChartController {
     /// the executing Methods manifest, limited to the roles this host routes.
     fn with_roles(mut self, input_ports: Vec<dag::PortSpec>, roles: RoleSources) -> Result<Self> {
         let manifest = roles::manifest_json().map_err(owner)?;
-        self.admitted_roles = dag::n4m_terminal_procedure_role_refs(&manifest)
+        self.admitted_roles = crate::methods_contracts::n4m_terminal_procedure_role_refs(&manifest)
             .map_err(owner)?
             .into_iter()
             .filter(|(operator, usage)| {

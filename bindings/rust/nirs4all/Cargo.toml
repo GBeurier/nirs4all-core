@@ -17,6 +17,7 @@ include = [
     "LICENSES/CECILL-2.1.txt",
     "LICENSES/AGPL-3.0-or-later.txt",
     "src/**/*.rs",
+    "tests/fixtures/methods/**",
     "tests/n4a_container.rs",
     "tests/n4a_owner_roundtrip.rs",
     "tests/n4a_owned.rs",

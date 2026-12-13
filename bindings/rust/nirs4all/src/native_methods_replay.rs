@@ -105,7 +105,7 @@ const CORE_METHODS_ABI_MAJOR: u64 = 2;
 // This is the upstream binding's admitted ABI, not a guessed libn4m version.
 // Its dynamic-library negotiation still runs against the attested snapshot.
 #[cfg(test)]
-const CORE_METHODS_ABI_MINOR: u64 = dag_ml_core::METHODS_RUNTIME_ABI_MINOR as u64;
+const CORE_METHODS_ABI_MINOR: u64 = crate::methods_contracts::METHODS_RUNTIME_ABI_MINOR as u64;
 
 struct AttestedMethodsLibrary {
     source_canonical_path: PathBuf,

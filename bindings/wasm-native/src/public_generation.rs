@@ -13,7 +13,7 @@ pub fn generate_variants_json(input: &str) -> Result<String, wasm_bindgen::JsVal
 pub fn pls_role_pipeline_contract_json(input: &str) -> Result<String, wasm_bindgen::JsValue> {
     let params: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_str(input)
         .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
-    let contract = dag_ml_core::methods_pls_role_pipeline_contract(&params)
+    let contract = crate::methods_contracts::methods_pls_role_pipeline_contract(&params)
         .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
     serde_json::to_string(&contract)
         .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))

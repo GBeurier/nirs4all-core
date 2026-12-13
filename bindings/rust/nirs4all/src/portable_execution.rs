@@ -26,10 +26,10 @@ fn request(value: &Value) -> Result<Request, String> {
     let request: Request = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
     if request.schema_version != 1
         || request.profile.as_deref().is_some_and(|p| {
-            p != dag::PORTABLE_LINEAR_PROFILE
-                && p != dag::PORTABLE_CLASSIFICATION_PROFILE
-                && p != dag::PORTABLE_FEATURE_PROFILE
-                && p != dag::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
+            p != crate::methods_contracts::PORTABLE_LINEAR_PROFILE
+                && p != crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE
+                && p != crate::methods_contracts::PORTABLE_FEATURE_PROFILE
+                && p != crate::methods_contracts::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
         })
     {
         return Err("unsupported portable request schema/profile".into());
@@ -39,8 +39,9 @@ fn request(value: &Value) -> Result<Request, String> {
 
 /// The owner derives the profile from the declared terminal model; an
 /// explicit request profile must agree with it.
-fn admit(request: &Request) -> Result<dag::PortableLinearAdmission, String> {
-    let admission = dag::admit_portable_pipeline(&request.definition).map_err(|e| e.to_string())?;
+fn admit(request: &Request) -> Result<crate::methods_contracts::PortableLinearAdmission, String> {
+    let admission = crate::methods_contracts::admit_portable_pipeline(&request.definition)
+        .map_err(|e| e.to_string())?;
     if let Some(profile) = &request.profile {
         if profile != &admission.profile {
             return Err(format!(
@@ -75,8 +76,8 @@ pub fn expand(value: &Value) -> Result<Value, String> {
     if request.schema_version != 1 {
         return Err("unsupported portable expansion request schema".into());
     }
-    let definitions =
-        dag::expand_portable_pipeline(&request.definition).map_err(|e| e.to_string())?;
+    let definitions = crate::methods_contracts::expand_portable_pipeline(&request.definition)
+        .map_err(|e| e.to_string())?;
     Ok(json!({"schema_version":1,"definitions":definitions}))
 }
 
@@ -90,7 +91,7 @@ fn record(
     if value.get("schema").is_some() && classification {
         return Err(format!(
             "{} refuses record-backed datasets until Core carries IO y_categorical class labels",
-            dag::PORTABLE_CLASSIFICATION_PROFILE
+            crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE
         ));
     }
     if value.get("schema").is_some() {
@@ -334,11 +335,14 @@ impl dag::RuntimeDataProvider for PortableProvider<'_> {
 fn registry(classification: bool) -> Result<dag::ControllerRegistry, String> {
     let (id, version) = if classification {
         (
-            dag::PORTABLE_CLASSIFIER_CONTROLLER,
-            dag::PORTABLE_CLASSIFIER_VERSION,
+            crate::methods_contracts::PORTABLE_CLASSIFIER_CONTROLLER,
+            crate::methods_contracts::PORTABLE_CLASSIFIER_VERSION,
         )
     } else {
-        (dag::PORTABLE_STEPS_CONTROLLER, dag::PORTABLE_STEPS_VERSION)
+        (
+            crate::methods_contracts::PORTABLE_STEPS_CONTROLLER,
+            crate::methods_contracts::PORTABLE_STEPS_VERSION,
+        )
     };
     let mut spec = dag::HostControllerSpec::new(id, version, dag::NodeKind::Model);
     spec.rng_policy = dag::RngPolicy::ExternallyDeterministic;
@@ -410,7 +414,7 @@ fn class_ids(values: &[f64]) -> Vec<i64> {
 }
 
 fn require_portable_methods_abi((major, minor): (u32, u32)) -> Result<(), String> {
-    let (required_major, required_minor) = dag::PORTABLE_RUN_METHODS_MIN_ABI;
+    let (required_major, required_minor) = crate::methods_contracts::PORTABLE_RUN_METHODS_MIN_ABI;
     // Core's n4m 0.7 binding requires ABI 2.29 even with an older DAG-ML floor.
     let required_minor = required_minor.max(29);
     if major != required_major || minor < required_minor {
@@ -427,17 +431,19 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     let admission = admit(&request)?;
     let classification = matches!(
         admission.profile.as_str(),
-        dag::PORTABLE_CLASSIFICATION_PROFILE | dag::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
+        crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE
+            | crate::methods_contracts::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
     );
     let feature_graph = matches!(
         admission.profile.as_str(),
-        dag::PORTABLE_FEATURE_PROFILE | dag::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
+        crate::methods_contracts::PORTABLE_FEATURE_PROFILE
+            | crate::methods_contracts::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
     );
     let dataset = request.dataset.as_ref().ok_or("run requires dataset")?;
     if feature_graph && classification && dataset.get("schema").is_some() {
         return Err(format!(
             "{} refuses record-backed datasets until Core carries IO y_categorical class labels",
-            dag::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
+            crate::methods_contracts::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
         ));
     }
     let (record, identity_kind, axis, row_annotations) =
@@ -561,8 +567,13 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     } else {
         registry(classification)?
     };
-    let compiled = dag::compile_portable_linear(&executable, binding, fold_set, &registry)
-        .map_err(|e| e.to_string())?;
+    let compiled = crate::methods_contracts::compile_portable_linear(
+        &executable,
+        binding,
+        fold_set,
+        &registry,
+    )
+    .map_err(|e| e.to_string())?;
     let plan = dag::build_execution_plan(
         "plan:portable",
         compiled.graph,
@@ -895,7 +906,7 @@ pub(crate) fn decode_definition(input: &str) -> Result<Value, String> {
 }
 
 pub(crate) fn admission_plan(
-    admission: dag::PortableLinearAdmission,
+    admission: crate::methods_contracts::PortableLinearAdmission,
 ) -> Result<crate::ExecutionPlan, String> {
     if admission.recipe.last().and_then(|s| s["methodId"].as_str())
         != Some("models.pls.pls_regression")
@@ -959,7 +970,7 @@ mod tests {
     fn feature_graph_explicit_profile_is_admitted_without_fit_and_stays_strict() {
         let request = json!({
             "schema_version": 1,
-            "profile": dag::PORTABLE_FEATURE_PROFILE,
+            "profile": crate::methods_contracts::PORTABLE_FEATURE_PROFILE,
             "definition": [
                 {"branch": [
                     {"name": "z_msc", "steps": [{"class": "n4m.MSC"}]},
@@ -970,14 +981,17 @@ mod tests {
             ]
         });
         let explicit = plan(&request).unwrap();
-        assert_eq!(explicit["profile"], dag::PORTABLE_FEATURE_PROFILE);
+        assert_eq!(
+            explicit["profile"],
+            crate::methods_contracts::PORTABLE_FEATURE_PROFILE
+        );
         assert_eq!(explicit["owner_profile"], "feature_graph.v1");
         let mut implicit = request.clone();
         implicit.as_object_mut().unwrap().remove("profile");
         assert_eq!(explicit, plan(&implicit).unwrap());
         for profile in [
-            dag::PORTABLE_LINEAR_PROFILE,
-            dag::PORTABLE_CLASSIFICATION_PROFILE,
+            crate::methods_contracts::PORTABLE_LINEAR_PROFILE,
+            crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE,
         ] {
             let mut conflicting = request.clone();
             conflicting["profile"] = json!(profile);
@@ -1018,20 +1032,20 @@ mod tests {
             let mut definition = prefix.as_array().unwrap().clone();
             definition
                 .push(json!({"model":{"class":"n4m.SparsePLSDA","params":{"n_components":2}}}));
-            let request = json!({"schema_version":1,"profile":dag::PORTABLE_FEATURE_CLASSIFICATION_PROFILE,"definition":definition});
+            let request = json!({"schema_version":1,"profile":crate::methods_contracts::PORTABLE_FEATURE_CLASSIFICATION_PROFILE,"definition":definition});
             let explicit = plan(&request).unwrap();
             assert_eq!(
                 explicit["profile"],
-                dag::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
+                crate::methods_contracts::PORTABLE_FEATURE_CLASSIFICATION_PROFILE
             );
             assert_eq!(explicit["owner_profile"], "feature_graph.v1");
             let mut implicit = request.clone();
             implicit.as_object_mut().unwrap().remove("profile");
             assert_eq!(explicit, plan(&implicit).unwrap());
             for profile in [
-                dag::PORTABLE_FEATURE_PROFILE,
-                dag::PORTABLE_CLASSIFICATION_PROFILE,
-                dag::PORTABLE_LINEAR_PROFILE,
+                crate::methods_contracts::PORTABLE_FEATURE_PROFILE,
+                crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE,
+                crate::methods_contracts::PORTABLE_LINEAR_PROFILE,
             ] {
                 let mut conflicting = request.clone();
                 conflicting["profile"] = json!(profile);
@@ -1101,7 +1115,10 @@ mod tests {
             {"model":{"class":"n4m.PLS"},"param":"n_components","_range_":[1,3,1]}]}),
         )
         .unwrap();
-        assert_eq!(result["profile"], dag::PORTABLE_FEATURE_PROFILE);
+        assert_eq!(
+            result["profile"],
+            crate::methods_contracts::PORTABLE_FEATURE_PROFILE
+        );
         assert_eq!(result["owner_profile"], "feature_graph.v1");
         assert_eq!(result["mode"], "single_holdout");
         // Unresolved and complete: no method id, names or library lookup.
@@ -1115,7 +1132,10 @@ mod tests {
         let mbpls = plan(&json!({"schema_version":1,"definition":[{"class":"n4m.SNV"},
             {"model":{"class":"n4m.MBPLS","params":{"block_sizes":[10, 18]}},"param":"n_components","_range_":[1,2,1]}]}))
         .unwrap();
-        assert_eq!(mbpls["profile"], dag::PORTABLE_FEATURE_PROFILE);
+        assert_eq!(
+            mbpls["profile"],
+            crate::methods_contracts::PORTABLE_FEATURE_PROFILE
+        );
         assert_eq!(mbpls["mode"], "training");
         assert_eq!(
             mbpls["recipe"][1]["params"]["fit_inputs_v1"],
@@ -1144,7 +1164,10 @@ mod tests {
         let definition = json!([{"class":"n4m.KennardStone"},
             {"model":{"class":"n4m.SparsePLSDA","params":{"sparsity_lambda":0.2}},"param":"n_components","_range_":[1,2,1]}]);
         let result = plan(&json!({"schema_version":1,"definition":definition})).unwrap();
-        assert_eq!(result["profile"], dag::PORTABLE_CLASSIFICATION_PROFILE);
+        assert_eq!(
+            result["profile"],
+            crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE
+        );
         assert_eq!(result["mode"], "single_holdout");
         assert_eq!(
             result["recipe"][0]["methodId"],
@@ -1159,16 +1182,16 @@ mod tests {
             json!({"scope":"selection_validation","independent_test":false})
         );
         let explicit = plan(&json!({"schema_version":1,"definition":definition,
-            "profile":dag::PORTABLE_CLASSIFICATION_PROFILE}))
+            "profile":crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE}))
         .unwrap();
         assert_eq!(explicit, result);
         let error = plan(&json!({"schema_version":1,"definition":definition,
-            "profile":dag::PORTABLE_LINEAR_PROFILE}))
+            "profile":crate::methods_contracts::PORTABLE_LINEAR_PROFILE}))
         .unwrap_err();
         assert!(error.contains("disagrees with the definition"), "{error}");
         let regression = json!([{"model":{"class":"n4m.PLS"}}]);
         assert!(plan(&json!({"schema_version":1,"definition":regression,
-            "profile":dag::PORTABLE_CLASSIFICATION_PROFILE}))
+            "profile":crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE}))
         .is_err());
     }
     #[test]

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn read_training_outcome(outcome_json: &str) -> Result<TrainingOutcome, String> {
     let outcome = TrainingOutcome::from_json(outcome_json).map_err(|error| error.to_string())?;
-    dag_ml_core::validate_methods_training_controls(&outcome).map_err(|error| error.to_string())?;
+    crate::methods_contracts::validate_methods_training_controls(&outcome)
+        .map_err(|error| error.to_string())?;
     Ok(outcome)
 }
 

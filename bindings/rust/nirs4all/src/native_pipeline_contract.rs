@@ -1,7 +1,7 @@
 //! Pure product recipe/envelope contracts, reusable in CPU and WASM bindings.
 use serde_json::Value;
 
-pub use dag_ml_core::{NativePipelineRecipe, NativePipelineStep};
+pub use crate::methods_contracts::{NativePipelineRecipe, NativePipelineStep};
 
 /// Validate the product envelope and its signed upstream package/outcome closure.
 pub fn validate_pipeline(record: &Value) -> Result<dag_ml_core::PortablePredictorPackage, String> {
@@ -28,7 +28,8 @@ pub fn validate_pipeline(record: &Value) -> Result<dag_ml_core::PortablePredicto
         &serde_json::to_string(&record["training_outcome"]).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    dag_ml_core::validate_methods_training_controls(&outcome).map_err(|e| e.to_string())?;
+    crate::methods_contracts::validate_methods_training_controls(&outcome)
+        .map_err(|e| e.to_string())?;
     if package.training_outcome != outcome.to_reference().map_err(|e| e.to_string())?
         || package.execution_bundle != outcome.execution_bundle
         || package.effective_plan != outcome.effective_plan

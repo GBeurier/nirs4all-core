@@ -72,7 +72,7 @@ pub fn dense_tuning_training_request(
             serde_json::json!({"schema_version":1,"pipeline_type":"n4m.snv_savgol_smooth.v1","savgol_window":5,"savgol_poly_degree":2}),
         ),
     ]);
-    let contract = dag_ml_core::methods_pls_role_pipeline_contract(&role_params)
+    let contract = crate::methods_contracts::methods_pls_role_pipeline_contract(&role_params)
         .map_err(|error| error.to_string())?;
     raw["graph"]["nodes"][0]["params"] =
         serde_json::to_value(&role_params).map_err(|error| error.to_string())?;
