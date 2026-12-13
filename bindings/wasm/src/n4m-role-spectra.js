@@ -80,7 +80,7 @@ function binary64Vector(value, label) {
   return out;
 }
 
-function binary64Matrix(value, rows, cols) {
+export function binary64Matrix(value, rows, cols) {
   if (Array.isArray(value) && value.some(Array.isArray)) {
     if (value.length !== rows) throw new RangeError(`spectra X has ${value.length} rows for ${rows} sample IDs.`);
     const out = new Float64Array(rows * cols);

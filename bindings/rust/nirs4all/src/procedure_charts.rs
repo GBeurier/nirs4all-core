@@ -1045,7 +1045,6 @@ impl dag::RuntimeController for ChartController {
                 loss_attestations: Vec::new(),
                 early_stopping_records: Vec::new(),
                 fit_observation: None,
-                methods_observations: Vec::new(),
             },
         })
     }

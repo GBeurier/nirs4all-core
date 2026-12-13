@@ -407,7 +407,7 @@ fn native_sparse_pls_da_width_is_refused_by_methods_on_the_terminal_input() {
     // A selector keeps 4 of 8 columns: 5 components fit the raw width but not
     // the transformed terminal input, and are refused at the classifier fit.
     let selected = |n: i64| {
-        json!({"pipeline":[{"class":"n4m.Selector","params":{"method":"spa_select","n_components":4,"method_params":{"top_k":4}}},
+        json!({"pipeline":[{"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":4,"method_params":{"profile":"auswahl_0_9","top_k":4}}},
             {"model":{"class":"n4m.SparsePLSDA","params":{"n_components":n}}}]})
     };
     let error = refused(selected(5));
@@ -683,7 +683,7 @@ fn native_train_augmentation_fits_fit_rows_only_and_scores_raw_rows_in_both_mode
 
 #[test]
 fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_width() {
-    use n4m::roles::ParamValue::{Double, Int};
+    use n4m::roles::ParamValue::{Int, IntArray};
     let library = library();
     let data = oracle()["dataset"].clone();
     let cols = data["cols"].as_u64().unwrap() as usize;
@@ -733,7 +733,7 @@ fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_widt
     // Kennard-Stone GroupSparsePLS with four feature groups of seven columns.
     let groups = (0..28).map(|c| c / 7).collect::<Vec<i64>>();
     let result = run(json!([{"class":"n4m.KennardStone","params":{"test_size":0.3}},{"class":"n4m.SNV"},
-        {"model":{"class":"n4m.GroupSparsePLS","params":{"group_assignment":groups,"group_lambda":0.2,"n_components":2}}}]))
+        {"model":{"class":"n4m.GroupSparsePLS","params":{"group_assignment":groups,"keep_groups":[2],"mode":"regression","n_components":2}}}]))
     .unwrap();
     assert_eq!(
         result["owner"]["profile"],
@@ -748,7 +748,7 @@ fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_widt
         &pick_rows(&data, &test),
         cols,
         "models.sparse.group_sparse_pls",
-        &[("n_components", Int(2)), ("group_lambda", Double(0.2))],
+        &[("n_components", Int(2)), ("keep_groups", IntArray(vec![2]))],
         None,
         Some(&groups),
     );
@@ -760,7 +760,7 @@ fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_widt
     // Methods alone checks the actual terminal width: SPA keeps 6 columns.
     let selected = |blocks: Value| {
         json!([{"class":"n4m.KennardStone","params":{"test_size":0.3}},
-            {"class":"n4m.Selector","params":{"method":"spa_select","n_components":6,"method_params":{"top_k":6}}},
+            {"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":6,"method_params":{"profile":"auswahl_0_9","top_k":6}}},
             {"model":{"class":"n4m.MBPLS","params":{"block_sizes":blocks,"n_components":2}}}])
     };
     assert!(run(selected(json!([3, 3]))).is_ok());
@@ -777,7 +777,10 @@ fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_widt
             error.contains("portable candidate chain refused"),
             "{error}"
         );
-        assert!(error.contains("incompatible length"), "{error}");
+        assert!(
+            error.contains("feature width") || error.contains("one code per feature column"),
+            "{error}"
+        );
         assert!(error.contains(name), "{error}");
     }
 }
@@ -956,7 +959,7 @@ fn native_feature_classification_scores_raw_views_and_keeps_order_in_both_modes(
 fn native_branch_terminal_fit_inputs_describe_the_joined_ordered_axis() {
     use n4m::roles::{
         Estimator, FitInputs,
-        ParamValue::{Double, Int},
+        ParamValue::{Int, IntArray},
     };
     let library = library();
     let data = oracle()["dataset"].clone();
@@ -983,7 +986,7 @@ fn native_branch_terminal_fit_inputs_describe_the_joined_ordered_axis() {
             json!({"merge":"features"}),
         ]);
         pipeline.push(if grouped {
-            json!({"model":{"class":"n4m.GroupSparsePLS","params":{"n_components":2,"group_lambda":0.2,"group_assignment":groups}}})
+            json!({"model":{"class":"n4m.GroupSparsePLS","params":{"n_components":2,"keep_groups":[2],"mode":"regression","group_assignment":groups}}})
         } else {json!({"model":{"class":"n4m.MBPLS","params":{"n_components":2,"block_sizes":blocks}}})});
         let run = |pipeline: &[Value]| {
             nirs4all::portable_execution::run(
@@ -1041,7 +1044,7 @@ fn native_branch_terminal_fit_inputs_describe_the_joined_ordered_axis() {
         };
         let mut named = vec![("n_components", Int(2))];
         if grouped {
-            named.push(("group_lambda", Double(0.2)));
+            named.push(("keep_groups", IntArray(vec![2])));
         }
         let named = params(&context, method, &named);
         let mut estimator = Estimator::new(&context, method, Some(&named)).unwrap();
@@ -1098,7 +1101,10 @@ fn native_branch_terminal_fit_inputs_describe_the_joined_ordered_axis() {
             json!([1, cols - 1])
         };
         let error = run(&pipeline).unwrap_err();
-        assert!(error.contains("incompatible length"), "{error}");
+        assert!(
+            error.contains("feature width") || error.contains("one code per feature column"),
+            "{error}"
+        );
         assert!(
             error.contains(if grouped { "feature_groups" } else { "blocks" }),
             "{error}"

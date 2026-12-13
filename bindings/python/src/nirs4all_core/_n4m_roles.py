@@ -33,6 +33,7 @@ import copy
 import hashlib
 import json
 import math
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -84,10 +85,86 @@ def n4m_role_capabilities() -> tuple[dict[str, Any], ...]:
             "roles": tuple(item["roles"]),
             "node_kinds": tuple(item["node_kinds"]),
             "parameters": tuple(param["name"] for param in item["params"]),
+            "inputs": {name: usage for name, usage in item["inputs"].items() if usage != "none"},
+            "required_when": tuple(item.get("required_when", ())),
+            "operations": ("fit", *(op for op in item["capabilities"] if op in _APPLY_OPERATIONS)),
+            "outputs": tuple(output for op, output in _OPERATION_OUTPUTS.items() if op in item["capabilities"]),
         }
         for item in _roles().manifest()["methods"]
         if item["kind"] == "estimator" and _RECIPE_ROLES.intersection(item["roles"])
     )
+
+
+_OPERATION_OUTPUTS = {
+    "transform": "transformed_matrix",
+    "predict": "predictions",
+    "predict_labels": "class_labels",
+    "predict_proba": "class_probabilities",
+    "decision_function": "decisions",
+    "selected_indices": "selected_indices",
+    "apply_mask": "mask",
+    "fit_result": "fit_result",
+}
+_APPLY_OPERATIONS = frozenset(_OPERATION_OUTPUTS)
+_ROW_OPERANDS = ("sample_weight", "groups", "fold_ids", "external_parameter")
+_FIT_OPERANDS = frozenset((*_ROW_OPERANDS, "feature_groups", "blocks", "axis", "X_target", "draws"))
+
+
+def _ordered_ids(ids: Sequence[str], count: int, name: str) -> tuple[str, ...]:
+    if isinstance(ids, str):
+        raise ValueError(f"{name} requires one unique nonempty sample ID per row")
+    ordered = tuple(ids)
+    if len(ordered) != count or any(not isinstance(i, str) or not i for i in ordered) or len(set(ordered)) != count:
+        raise ValueError(f"{name} requires one unique nonempty sample ID per row")
+    return ordered
+
+
+def _identified_values(record: Any, ids: tuple[str, ...], name: str) -> Any:
+    if not isinstance(record, Mapping) or set(record) != {"sample_ids", "values"}:
+        raise ValueError(f"{name} requires sample_ids and values")
+    if tuple(record["sample_ids"]) != ids:
+        raise ValueError(f"{name} sample IDs must match the input sample IDs in order")
+    return record["values"]
+
+
+def _fit_operands(X: Any, sample_ids: Sequence[str] | None, operands: Mapping[str, Any]) -> dict[str, Any]:
+    from numpy import asarray, ndim, shape
+
+    unknown = operands.keys() - _FIT_OPERANDS
+    if unknown:
+        raise ValueError(f"Unknown Methods fit inputs: {', '.join(sorted(unknown))}")
+    inputs = dict(operands)
+    if sample_ids is not None:
+        ids = _ordered_ids(sample_ids, len(X), "fit")
+        dtype = asarray(X).dtype
+        if dtype.kind == "f" and dtype.itemsize != 8:
+            raise ValueError("Identified fit requires binary64 features")
+        for name in _ROW_OPERANDS:
+            if name in inputs:
+                inputs[name] = _identified_values(inputs[name], ids, name)
+        if "X_target" in inputs:
+            domain = inputs["X_target"]
+            if not isinstance(domain, Mapping) or set(domain) != {"alignment", "sample_ids", "values"}:
+                raise ValueError("X_target requires alignment, sample_ids and values")
+            values = domain["values"]
+            target_ids = _ordered_ids(domain["sample_ids"], len(values), "X_target")
+            if domain["alignment"] not in ("paired", "independent"):
+                raise ValueError("X_target alignment must be paired or independent")
+            if domain["alignment"] == "paired" and target_ids != ids:
+                raise ValueError("Paired X_target sample IDs must match the fit sample IDs in order")
+            inputs["X_target"] = values
+        if "draws" in inputs:
+            inputs["draws"] = _identified_values(inputs["draws"], ids, "draws")
+    if "X_target" in inputs and (ndim(inputs["X_target"]) != 2 or shape(inputs["X_target"])[1] != shape(X)[1]):
+        raise ValueError("X_target must have the fit feature width")
+    if "draws" in inputs:
+        from numpy import isfinite
+
+        records = [asarray(record) for record in inputs["draws"]]
+        if not records or any(r.ndim != 1 or not r.size or r.dtype.kind not in "fiu" or not isfinite(r).all() for r in records):
+            raise ValueError("draws requires nonempty ordered one-dimensional numeric draw records")
+        inputs["draws"] = records
+    return inputs
 
 
 def _steps(recipe: Any) -> list[Any]:
@@ -166,18 +243,26 @@ class N4mRolePipeline:
         return None if names is None else [str(name) for name in names]
 
     @classmethod
-    def fit_recipe(cls, recipe: dict[str, Any], X: Any, y: Any) -> N4mRolePipeline:
+    def fit_recipe(
+        cls, recipe: dict[str, Any], X: Any, y: Any = None, *,
+        sample_ids: Sequence[str] | None = None, **fit_inputs: Any,
+    ) -> N4mRolePipeline:
         """Fit ``recipe`` natively on ``X`` (DataFrame column names are kept) and ``y``.
 
         ``y`` holds the responses of a final regressor (one or several
         columns) or the labels of a final classifier. Missing or non-finite
-        labels are refused.
+        labels are refused. Methods validates all named operands and their
+        parameter-dependent requirements. With sample_ids, weights, groups,
+        fold IDs, external parameters and ordered draws carry matching IDs in
+        a {"sample_ids", "values"} record. X_target also declares paired or
+        independent alignment. Axis, feature groups and blocks follow X columns.
         """
 
         recipe = copy.deepcopy(recipe)
         if hasattr(X, "columns"):
             _check_column_names(X.columns)
-        return cls(recipe, _roles().RolePipeline(_steps(recipe)).fit(X, y))
+        inputs = _fit_operands(X, sample_ids, fit_inputs) if fit_inputs or sample_ids is not None else {}
+        return cls(recipe, _roles().RolePipeline(_steps(recipe)).fit(X, y, **inputs))
 
     @classmethod
     def from_json(cls, source: str | Path) -> N4mRolePipeline:
@@ -269,7 +354,18 @@ class N4mRolePipeline:
             _check_column_names(X.columns)
         return self.pipeline.predict(X)
 
-    def retrain(self, X: Any, y: Any) -> N4mRolePipeline:
+    def transform(
+        self, X: Any, *, sample_ids: Sequence[str] | None = None, external_parameter: Any = None,
+    ) -> Any:
+        """Transform features with an optional identified evaluation operand."""
+        if external_parameter is not None and sample_ids is not None:
+            ids = _ordered_ids(sample_ids, len(X), "transform")
+            external_parameter = _identified_values(external_parameter, ids, "external_parameter")
+        if hasattr(X, "columns"):
+            _check_column_names(X.columns)
+        return self.pipeline.transform(X, external_parameter=external_parameter)
+
+    def retrain(self, X: Any, y: Any = None, **fit_inputs: Any) -> N4mRolePipeline:
         """Fit the same recipe afresh on new training rows."""
 
-        return type(self).fit_recipe(self._recipe, X, y)
+        return type(self).fit_recipe(self._recipe, X, y, **fit_inputs)

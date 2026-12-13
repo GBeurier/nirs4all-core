@@ -82,9 +82,9 @@ pub use io_training::{
 };
 pub use n4m_roles::{
     n4m_role_capabilities, n4m_role_method_id, resolve_n4m_role, CalibrationRetention, ClassLabel,
-    ComponentScores, N4mRolePipeline, RolePredictions, RoleTarget, RowInputs, RowValues, Spectra,
-    SpectralAxisBasis, SpectralAxisStep, TransformedSpectra, N4M_ROLE_PREFIX,
-    N4M_TRAINED_PIPELINE_SCHEMA,
+    ComponentScores, IntegerRowValues, N4mRolePipeline, OrderedDraws, RolePredictions, RoleTarget,
+    RowInputs, RowValues, Spectra, SpectraFitInputs, SpectralAxisBasis, SpectralAxisStep,
+    TargetDomain, TransformedSpectra, N4M_ROLE_PREFIX, N4M_TRAINED_PIPELINE_SCHEMA,
 };
 pub use native_methods_replay::{
     inspect_methods_archive_v2_predictors, inspect_methods_archive_v2_predictors_json,

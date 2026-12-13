@@ -11,7 +11,7 @@ use dag_ml_core::artifact_facets::*;
 #[cfg(test)]
 use dag_ml_core::{ArtifactLoadMode, SampleId};
 use dag_ml_core::{
-    ExternalDataPlanEnvelope, MethodsPlsDataset, RunId, SampleRelationSet, TrainingReplayOutcome,
+    ExternalDataPlanEnvelope, NumericView, RunId, SampleRelationSet, TrainingReplayOutcome,
 };
 use nirs4all_io_core::materialize::DatasetPackage;
 #[cfg(test)]
@@ -87,7 +87,7 @@ pub struct NativeCalibration {
 /// or envelope; these fields are built together from the retained IO package.
 struct IoSnapshot {
     key: String,
-    dataset: MethodsPlsDataset,
+    dataset: NumericView,
     envelope: ExternalDataPlanEnvelope,
 }
 impl MethodsFacetCohortOwner for IoSnapshot {

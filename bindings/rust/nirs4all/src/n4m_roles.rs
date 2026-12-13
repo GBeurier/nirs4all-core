@@ -34,17 +34,16 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use n4m::roles::{
-    self, FitInputs, MethodInfo, MethodKind, ParamType, ParamValue, Params, RolePipeline,
-};
+use n4m::roles::{self, FitInputs, MethodInfo, ParamType, ParamValue, Params, RolePipeline};
 use n4m::{Context, MatrixRef};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 mod spectra;
 pub use spectra::{
-    CalibrationRetention, ComponentScores, RowInputs, RowValues, Spectra, SpectralAxisBasis,
-    SpectralAxisStep, TransformedSpectra,
+    CalibrationRetention, ComponentScores, IntegerRowValues, OrderedDraws, RowInputs, RowValues,
+    Spectra, SpectraFitInputs, SpectralAxisBasis, SpectralAxisStep, TargetDomain,
+    TransformedSpectra,
 };
 
 pub const N4M_ROLE_PREFIX: &str = "n4m:";
@@ -57,11 +56,15 @@ const RECIPE_ROLES: &[(u32, &str)] = &[
     (roles::ROLE_SELECTOR, "selector"),
     (roles::ROLE_SAMPLE_FILTER, "sample_filter"),
 ];
-const RECIPE_ROLE_MASK: u32 = roles::ROLE_TRANSFORMER
-    | roles::ROLE_REGRESSOR
-    | roles::ROLE_CLASSIFIER
-    | roles::ROLE_SELECTOR
-    | roles::ROLE_SAMPLE_FILTER;
+const OPERATION_OUTPUTS: &[(&str, &str)] = &[
+    ("transform", "transformed_matrix"),
+    ("predict", "predictions"),
+    ("predict_labels", "class_labels"),
+    ("predict_proba", "class_probabilities"),
+    ("decision_function", "decisions"),
+    ("selected_indices", "selected_indices"),
+    ("apply_mask", "mask"),
+];
 
 /// Catalog method id of an `n4m:<id>` class name.
 pub fn n4m_role_method_id(class_name: &str) -> Option<&str> {
@@ -78,21 +81,40 @@ pub fn resolve_n4m_role(class_name: &str) -> Result<MethodInfo, String> {
 
 /// Recipe steps the native manifest offers, in catalog order.
 pub fn n4m_role_capabilities() -> Result<Value, String> {
-    let methods = roles::methods().map_err(|error| error.to_string())?;
+    let manifest: Value = serde_json::from_str(&roles::manifest_json().map_err(native)?)
+        .map_err(|error| error.to_string())?;
+    let methods = manifest["methods"]
+        .as_array()
+        .ok_or("Missing Methods manifest entries")?;
     Ok(Value::Array(
         methods
             .iter()
-            .filter(|info| info.kind == MethodKind::Estimator && info.roles & RECIPE_ROLE_MASK != 0)
+            .filter(|info| {
+                info["kind"] == "estimator" && RECIPE_ROLES.iter().any(|(_, role)| {
+                    info["roles"].as_array().is_some_and(|roles| roles.iter().any(|value| value == role))
+                })
+            })
             .map(|info| {
+                let mut operations = vec!["fit"];
+                let mut outputs = Vec::new();
+                for (operation, output) in OPERATION_OUTPUTS {
+                    if info["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap == operation)) {
+                        operations.push(operation);
+                        outputs.push(output);
+                    }
+                }
+                let mut inputs = info["inputs"].as_object().cloned().unwrap_or_default();
+                inputs.retain(|_, usage| usage != "none");
                 json!({
-                    "token": format!("{N4M_ROLE_PREFIX}{}", info.method_id),
-                    "method_id": info.method_id,
-                    "roles": RECIPE_ROLES
-                        .iter()
-                        .filter(|(bit, _)| info.roles & bit != 0)
-                        .map(|(_, name)| *name)
-                        .collect::<Vec<_>>(),
-                    "parameters": info.params.iter().map(|param| param.name.as_str()).collect::<Vec<_>>(),
+                    "token": format!("{N4M_ROLE_PREFIX}{}", info["method_id"].as_str().unwrap_or_default()),
+                    "method_id": info["method_id"],
+                    "roles": info["roles"],
+                    "node_kinds": info["node_kinds"],
+                    "parameters": info["params"].as_array().into_iter().flatten().map(|param| &param["name"]).collect::<Vec<_>>(),
+                    "inputs": inputs,
+                    "required_when": info["required_when"].as_array().cloned().unwrap_or_default(),
+                    "operations": operations,
+                    "outputs": outputs,
                 })
             })
             .collect(),
@@ -893,14 +915,32 @@ mod tests {
         fixture(text).get("feature_names").is_none()
     }
 
+    fn methods17_predictions() -> Value {
+        fixture(include_str!(
+            "../tests/parity/expected/n4m_roles_methods17.json"
+        ))
+    }
+
     #[test]
     fn r_trained_v8_envelope_replays_and_refits_in_rust() {
         if !configured() {
             return;
         }
-        let envelope = fixture(include_str!(
-            "../tests/parity/fixtures/n4m_roles_v8_r_trained.json"
-        ));
+        let text = include_str!("../tests/parity/fixtures/n4m_roles_v8_r_trained.json");
+        let mut envelope = fixture(text);
+        let candidate = methods17_predictions();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(text.as_bytes())),
+            candidate["r_refit"]["fixture_sha256"].as_str().unwrap()
+        );
+        let old_recipe_refusal = N4mRolePipeline::from_json(text).err().unwrap();
+        assert!(
+            old_recipe_refusal.contains("scale_x"),
+            "{old_recipe_refusal}"
+        );
+        for (name, value) in candidate["r_refit"]["params"].as_object().unwrap() {
+            envelope["recipe"]["pipeline"][2]["params"][name] = value.clone();
+        }
         let oracle = fixture(include_str!(
             "../tests/parity/expected/n4m_roles_v8_r_trained_oracle.json"
         ));
@@ -919,8 +959,9 @@ mod tests {
             cols: 1,
         };
         let refit = N4mRolePipeline::fit_recipe(&envelope["recipe"], &x, n, p, None, &y).unwrap();
+        let expected = numbers(&candidate["r_refit"]["predict"]);
         let diff = max_diff(&values(refit.predict(&x_test, m, None).unwrap()), &expected);
-        eprintln!("rust-fitted regression vs R max diff {diff:e}");
+        eprintln!("rust-fitted regression vs Methods 1.7 max diff {diff:e}");
         assert!(diff <= 1e-9);
     }
 
@@ -1044,7 +1085,12 @@ mod tests {
             panic!("expected values");
         };
         assert_eq!(*cols, 2);
-        assert!(max_diff(data, &rows(&case["predict"]).0) <= 1e-9);
+        assert!(
+            max_diff(
+                data,
+                &rows(&methods17_predictions()["multi_target"]["predict"]).0
+            ) <= 1e-9
+        );
         let replayed = N4mRolePipeline::from_json(&fitted.to_json(false).unwrap()).unwrap();
         assert_eq!(replayed.predict(&x_test, m, None).unwrap(), predicted);
     }

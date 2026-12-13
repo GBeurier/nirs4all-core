@@ -27,6 +27,7 @@ NAMED_REFIT = json.loads((ROOT / "tests/parity/expected/n4m_roles_v8_named_refit
 METHODS = json.loads((FIXTURES / "n4m_role_pipeline_methods.json").read_text(encoding="utf-8"))
 R_TRAINED = (FIXTURES / "n4m_roles_v8_r_trained.json").read_text(encoding="utf-8")
 R_ORACLE = json.loads((ROOT / "tests/parity/expected/n4m_roles_v8_r_trained_oracle.json").read_text(encoding="utf-8"))
+METHODS17 = json.loads((ROOT / "tests/parity/expected/n4m_roles_methods17.json").read_text(encoding="utf-8"))
 METHODS_CASES = {case["name"]: case for case in METHODS["cases"]}
 
 
@@ -121,7 +122,11 @@ class N4mRoleRecipeTests(unittest.TestCase):
         classification = n4core.N4mRolePipeline.from_json(json.dumps(PYTHON_TRAINED["classification"]["envelope"]))
         self.assertEqual(classification.predict(x_test).tolist(), PYTHON_TRAINED["classification"]["predict"])
 
-        from_r = n4core.N4mRolePipeline.from_json(R_TRAINED)
+        with self.assertRaisesRegex(Exception, "scale_x"):
+            n4core.N4mRolePipeline.from_json(R_TRAINED)
+        migrated = json.loads(R_TRAINED)
+        migrated["recipe"]["pipeline"][2]["params"].update(METHODS17["r_refit"]["params"])
+        from_r = n4core.N4mRolePipeline.from_json(json.dumps(migrated))
         self.assertLessEqual(_max_abs_diff(from_r.predict(R_ORACLE["x_test"]).ravel(), R_ORACLE["predict"]), 1e-12)
 
     def test_fitted_envelopes_round_trip(self) -> None:
@@ -179,7 +184,8 @@ class N4mRoleRecipeTests(unittest.TestCase):
         fitted = n4core.N4mRolePipeline.fit_recipe({"pipeline": case["steps"]}, METHODS["x_train"], METHODS["y2_train"])
         predicted = fitted.predict(METHODS["x_test"])
         self.assertEqual(predicted.shape, (len(METHODS["x_test"]), 2))
-        self.assertLessEqual(_max_abs_diff(predicted.ravel(), [v for row in case["predict"] for v in row]), 1e-9)
+        expected = [v for row in METHODS17["multi_target"]["predict"] for v in row]
+        self.assertLessEqual(_max_abs_diff(predicted.ravel(), expected), 1e-9)
         replayed = n4core.N4mRolePipeline.from_json(fitted.to_json())
         self.assertEqual(replayed.predict(METHODS["x_test"]).tolist(), predicted.tolist())
 

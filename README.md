@@ -213,10 +213,9 @@ See [`LICENSING.md`](LICENSING.md), [`LICENSES/`](LICENSES/), and [`THIRD_PARTY_
 Core 0.8.0 targets Methods 1.7 (ABI 2.29, Rust `n4m` 0.7), DAG-ML 0.10,
 DAG-ML Data 0.3, Formats 0.4 and IO 0.5. IO's DAG bridge uses the DMD 0.3
 types and its Rust facade uses Formats 0.4. The owner parity refs and local
-candidate versions are recorded in `compat/upstreams.toml`. See the
-[qualification contract](docs/METHODS_QUALIFICATION.md) for named operands,
-metric profiles, and V1 results-only evidence. New PLS models use N4MM format 3, with an explicit ABI
-minimum and an exact content-bound descriptor; embedded preprocessing remains
+candidate versions are recorded in `compat/upstreams.toml`. New PLS models
+use N4MM format 3 with an explicit ABI minimum and an exact content-bound
+descriptor. Embedded preprocessing remains
 attested by Methods. Historical format 1/2 archives keep their wire formats and
 integrity checks.
 

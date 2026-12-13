@@ -316,14 +316,14 @@ impl dag::RuntimeDataProvider for PortableProvider<'_> {
     ) -> dag::Result<Option<dag::SampleRelationSet>> {
         self.inner.coordinator_relations(b)
     }
-    fn methods_pls_capability(&self) -> dag::Result<()> {
-        self.inner.methods_pls_capability()
+    fn numeric_view_capability(&self) -> dag::Result<()> {
+        self.inner.numeric_view_capability()
     }
-    fn preflight_methods_pls(&self, r: &dag::MethodsPlsDataRequest) -> dag::Result<()> {
-        self.inner.preflight_methods_pls(r)
+    fn preflight_numeric_view(&self, r: &dag::NumericViewRequest) -> dag::Result<()> {
+        self.inner.preflight_numeric_view(r)
     }
-    fn methods_pls_data(&self, r: &dag::MethodsPlsDataRequest) -> dag::Result<dag::MethodsPlsData> {
-        self.inner.methods_pls_data(r)
+    fn numeric_view(&self, r: &dag::NumericViewRequest) -> dag::Result<dag::NumericViewData> {
+        self.inner.numeric_view(r)
     }
     fn refit_sample_ids(&self, b: &dag::DataBinding) -> dag::Result<Option<Vec<dag::SampleId>>> {
         self.inner.training_data_identity(b)?;

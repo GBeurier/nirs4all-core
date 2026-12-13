@@ -107,6 +107,8 @@ impl Case {
 fn cases() -> Vec<Case> {
     let doc: Value =
         serde_json::from_str(include_str!("fixtures/procedure_charts_v1/cases.json")).unwrap();
+    let current: Value =
+        serde_json::from_str(include_str!("fixtures/procedure_charts_v1/methods17.json")).unwrap();
     doc["cases"]
         .as_array()
         .unwrap()
@@ -124,6 +126,12 @@ fn cases() -> Vec<Case> {
             let text = value["dsl_text"].as_str().unwrap();
             let dsl: Value = serde_json::from_str(text).unwrap();
             let reference = dsl["steps"][0]["metadata"]["controller_id"].to_string();
+            let mut value = value.clone();
+            if let Some(fields) = current["cases"][value["id"].as_str().unwrap()].as_object() {
+                for (key, field) in fields {
+                    value[key] = field.clone();
+                }
+            }
             Case {
                 source: ProcedureChartSource {
                     sample_ids: serde_json::from_value(value["sample_ids"].clone()).unwrap(),
@@ -135,7 +143,7 @@ fn cases() -> Vec<Case> {
                     &reference,
                     &json!(METHODS_PROCEDURE_CHART_CONTROLLER_ID).to_string(),
                 ),
-                value: value.clone(),
+                value,
             }
         })
         .collect()

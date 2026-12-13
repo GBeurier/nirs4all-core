@@ -1,72 +1,47 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { N4mRolePipeline } from '../src/index.js';
 import { requireMethodsArtifact } from './methods-artifact.js';
 
-function maxAbsDiff(actual, expected) {
-  assert.equal(actual.length, expected.length);
-  let max = 0;
-  for (let i = 0; i < actual.length; i += 1) {
-    max = Math.max(max, Math.abs(actual[i] - expected[i]));
-  }
-  return max;
+const current = JSON.parse(readFileSync(new URL('../../../tests/parity/expected/n4m_roles_methods17.json', import.meta.url), 'utf8'));
+
+function fixture(cols) {
+  const rows = 21;
+  const X = Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) =>
+    Math.sin((i + 1) * (j + 1) / 9) + Math.cos((i + 1) + (j + 1) / 7) + (i + 1) * (j + 1) / 100));
+  const y = X.map((x) => 1.3 + 0.7 * x[1] - 0.4 * x[5]);
+  const heldout = [1, 7, 16].map((row) => X[row].map((value) => value + 0.031));
+  return { train: { X, y, rows, cols }, test: { X: heldout, rows: heldout.length, cols } };
 }
 
-test('MBPLS Methods WASM matches independent R/Python held-out oracle', async (t) => {
-  const artifact = requireMethodsArtifact(t);
-  if (!artifact) return;
-  const methods = await import(artifact.indexUrl.href);
-  await methods.loadModule();
-  const rows = 21, cols = 12;
-  const X = new Float64Array(rows * cols);
-  const y = new Float64Array(rows);
-  for (let i = 0; i < rows; i += 1) {
-    for (let j = 0; j < cols; j += 1) {
-      X[i * cols + j] = Math.sin((i + 1) * (j + 1) / 9)
-        + Math.cos((i + 1) + (j + 1) / 7) + (i + 1) * (j + 1) / 100;
-    }
-    y[i] = 1.3 + 0.7 * X[i * cols + 1] - 0.4 * X[i * cols + 5];
-  }
-  const fitted = methods.fitModel('MBPLS',
-    { data: X, rows, cols }, { data: y, rows, cols: 1 }, 2, [4, 4, 4]);
-  const heldout = new Float64Array(3 * cols);
-  for (const [row, source] of [1, 7, 16].entries()) {
-    for (let j = 0; j < cols; j += 1) heldout[row * cols + j] = X[source * cols + j] + 0.031;
-  }
-  const predicted = methods.predictModel(fitted, { data: heldout, rows: 3, cols });
-  assert.ok(maxAbsDiff(predicted.data,
-    [1.3614391588922699, 2.033212108151359, 0.7661914180346159]) < 1e-10);
-});
+const cases = [
+  { id: 'mbpls', cols: 12, method: 'models.multiblock.mb_pls',
+    params: { n_components: 2 }, fitInputs: { blocks: [4, 4, 4] } },
+  { id: 'group_sparse_regression', cols: 8, method: 'models.sparse.group_sparse_pls',
+    params: { n_components: 2, keep_groups: [2], mode: 'regression' },
+    fitInputs: { featureGroups: [0, 0, 1, 1, 2, 2, 3, 3] } },
+  { id: 'group_sparse_canonical', cols: 8, method: 'models.sparse.group_sparse_pls',
+    params: { n_components: 1, keep_groups: [3], mode: 'canonical' },
+    fitInputs: { featureGroups: [0, 0, 1, 1, 2, 2, 3, 3] } },
+];
 
-test('GroupSparsePLS Methods WASM matches corrected Python n4m held-out oracle', async (t) => {
-  const artifact = requireMethodsArtifact(t);
-  if (!artifact) return;
-  const methods = await import(artifact.indexUrl.href);
-  await methods.loadModule();
-  const rows = 21, cols = 8;
-  const X = new Float64Array(rows * cols);
-  const y = new Float64Array(rows);
-  for (let i = 0; i < rows; i += 1) {
-    for (let j = 0; j < cols; j += 1) {
-      X[i * cols + j] = Math.sin((i + 1) * (j + 1) / 9)
-        + Math.cos((i + 1) + (j + 1) / 7) + (i + 1) * (j + 1) / 100;
+for (const item of cases) {
+  test(`Methods 1.7 WASM ${item.id} matches the native owner prediction`, async (t) => {
+    const artifact = requireMethodsArtifact(t);
+    if (!artifact) return;
+    const methods = await import(artifact.indexUrl.href);
+    const data = fixture(item.cols);
+    const fitted = await N4mRolePipeline.fit({ pipeline: [{ class: `n4m:${item.method}`, params: item.params }] },
+      { ...data.train, fitInputs: item.fitInputs }, { methods });
+    try {
+      const expected = current[item.id].predict;
+      const predicted = fitted.predict(data.test).data;
+      assert.equal(predicted.length, expected.length);
+      predicted.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) < 1e-10));
+    } finally {
+      fitted.dispose();
     }
-    y[i] = 1.3 + 0.7 * X[i * cols + 1] - 0.4 * X[i * cols + 5];
-  }
-  const heldout = new Float64Array(3 * cols);
-  for (const [row, source] of [1, 7, 16].entries()) {
-    for (let j = 0; j < cols; j += 1) heldout[row * cols + j] = X[source * cols + j] + 0.031;
-  }
-  const groups = [0, 0, 1, 1, 2, 2, 3, 3];
-  const oracles = [
-    [0, [0.9908421322687999, 2.2185030364862124, 0.936452057620222]],
-    [0.15, [1.0634702655693697, 1.8270584733785862, 1.0614347191399331]],
-  ];
-  for (const [lambda, expected] of oracles) {
-    const fitted = methods.fitModel('GroupSparsePLS',
-      { data: X, rows, cols }, { data: y, rows, cols: 1 }, 2, [lambda, ...groups]);
-    const predicted = methods.predictModel(fitted, { data: heldout, rows: 3, cols });
-    assert.ok(maxAbsDiff(predicted.data, expected) < 1e-10,
-      `GroupSparsePLS lambda=${lambda} differs from Python n4m oracle`);
-  }
-});
+  });
+}

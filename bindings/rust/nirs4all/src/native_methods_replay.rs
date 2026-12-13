@@ -19,9 +19,9 @@ use dag_ml_core::{
     deserialize_external_contract, execute_loaded_methods_portable_refit_replay_v3,
     execute_loaded_methods_predictor_replay, inspect_methods_native_predictor_descriptor_v1,
     methods_pls_predict_feature_content_fingerprint, ConformalPresentationV1,
-    ConformalPresentationV2, ExternalDataPlanEnvelope, MethodsPlsDataset, MethodsPlsMatrix,
-    MethodsPortablePredictorReplayInput, MethodsPortableRefitReplayInputV3, MethodsRuntime,
-    MethodsRuntimeIdentity, MethodsRuntimeLinkage, NativePredictorDescriptorV1, ObservationId,
+    ConformalPresentationV2, ExternalDataPlanEnvelope, MethodsPortablePredictorReplayInput,
+    MethodsPortableRefitReplayInputV3, MethodsRuntime, MethodsRuntimeIdentity,
+    MethodsRuntimeLinkage, NativePredictorDescriptorV1, NumericMatrix, NumericView, ObservationId,
     Phase, PortablePredictorPackage, PortableRefitReplayOutcomeV3, PredictionKind,
     PredictionPartition, RunId, RuntimeControllerRegistry, SampleId, SampleRelation,
     SampleRelationSet, TrainingReplayOutcome, TrainingReplayRequest,
@@ -41,7 +41,7 @@ use crate::n4a_native_package::{
 pub struct MethodsArchivePredictRequest {
     pub request: TrainingReplayRequest,
     pub data_envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-    pub methods_inputs: BTreeMap<String, MethodsPlsDataset>,
+    pub methods_inputs: BTreeMap<String, NumericView>,
     pub methods_library_path: PathBuf,
     pub outcome_id: String,
     pub run_id: RunId,
@@ -164,7 +164,7 @@ static CONFIGURED_METHODS_LIBRARY: OnceLock<Mutex<Option<ConfiguredMethodsLibrar
 pub struct MethodsArchiveRefitRequestV3 {
     pub request: TrainingReplayRequest,
     pub data_envelopes: BTreeMap<String, ExternalDataPlanEnvelope>,
-    pub methods_inputs: BTreeMap<String, MethodsPlsDataset>,
+    pub methods_inputs: BTreeMap<String, NumericView>,
     pub methods_library_path: PathBuf,
     pub supplemental_controllers: RuntimeControllerRegistry,
     pub outcome_id: String,
@@ -229,7 +229,7 @@ where
 fn matrix_from_rows(
     rows: Vec<Vec<f64>>,
     label: &str,
-) -> Result<MethodsPlsMatrix, NativeMethodsReplayError> {
+) -> Result<NumericMatrix, NativeMethodsReplayError> {
     let row_count = rows.len();
     let columns = rows.first().map(Vec::len).unwrap_or(0);
     if row_count == 0 || columns == 0 || rows.iter().any(|row| row.len() != columns) {
@@ -237,7 +237,7 @@ fn matrix_from_rows(
             "DAG-ML rejected {label}: expected a non-empty rectangular matrix"
         )));
     }
-    Ok(MethodsPlsMatrix {
+    Ok(NumericMatrix {
         values: rows.into_iter().flatten().collect(),
         rows: row_count,
         cols: columns,
@@ -247,7 +247,7 @@ fn matrix_from_rows(
 fn methods_dataset_from_json(
     input: MethodsDatasetJson,
     label: &str,
-) -> Result<MethodsPlsDataset, NativeMethodsReplayError> {
+) -> Result<NumericView, NativeMethodsReplayError> {
     if input.y.is_some() {
         return Err(replay_error(format!(
             "{label} is a PREDICT input and must not contain target values"
@@ -259,7 +259,7 @@ fn methods_dataset_from_json(
         .map(SampleId::new)
         .collect::<dag_ml_core::Result<Vec<_>>>()
         .map_err(|error| replay_error(format!("DAG-ML rejected {label}: {error}")))?;
-    let dataset = MethodsPlsDataset {
+    let dataset = NumericView {
         y_validity_masks: None,
         sample_ids,
         x: matrix_from_rows(input.x, &format!("{label}.x"))?,
@@ -997,7 +997,7 @@ pub(crate) fn compose_methods_matrix_predict(
             "DAG-ML rejected derived prediction envelope `{key}`: {error}"
         ))
     })?;
-    let dataset = MethodsPlsDataset {
+    let dataset = NumericView {
         y_validity_masks: None,
         sample_ids: sample_ids.clone(),
         x,
@@ -1620,7 +1620,7 @@ fn require_archive_methods_abi_for_runtime(
 fn validate_methods_replay_inputs(
     request: &TrainingReplayRequest,
     envelopes: &BTreeMap<String, ExternalDataPlanEnvelope>,
-    inputs: &BTreeMap<String, MethodsPlsDataset>,
+    inputs: &BTreeMap<String, NumericView>,
 ) -> Result<(), NativeMethodsReplayError> {
     request
         .validate()
@@ -1866,10 +1866,10 @@ mod json_tests {
             request_fingerprint: String::new(),
         };
         request.request_fingerprint = request.compute_fingerprint().unwrap();
-        let mut dataset = MethodsPlsDataset {
+        let mut dataset = NumericView {
             y_validity_masks: None,
             sample_ids: vec![SampleId::new("sample:1").unwrap()],
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 values: vec![2.0],
                 rows: 1,
                 cols: 1,
@@ -1879,7 +1879,7 @@ mod json_tests {
         };
         let mut inputs = BTreeMap::from([("model.x".into(), dataset.clone())]);
         validate_methods_replay_inputs(&request, &BTreeMap::new(), &inputs).unwrap();
-        dataset.y = Some(MethodsPlsMatrix {
+        dataset.y = Some(NumericMatrix {
             values: vec![3.0],
             rows: 1,
             cols: 1,

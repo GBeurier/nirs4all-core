@@ -19,6 +19,8 @@ import {
 
 const fixture = JSON.parse(readFileSync(new URL('../../rust/nirs4all/tests/fixtures/procedure_charts_v1/cases.json',
   import.meta.url), 'utf8'));
+const current = JSON.parse(readFileSync(new URL('../../rust/nirs4all/tests/fixtures/procedure_charts_v1/methods17.json',
+  import.meta.url), 'utf8'));
 const WASM_CONTROLLER = 'controller:methods.wasm.diagnostic-chart';
 const SEALED_CASE = 'utilities.finite_column_quantiles/finite_column_quantiles-finite-and-missing';
 
@@ -76,8 +78,9 @@ test('Core WASM procedure charts give the Core fixture outputs exactly', async (
   for (const item of fixture.cases) {
     const run = await runProcedureCharts(recipe(item, `package:test.${item.method}`), source(item));
     const [result] = run.record.procedure_results;
-    assert.deepEqual(result.outputs, item.expected_outputs, `${item.id}: outputs`);
-    assert.equal(result.result_fingerprint, item.expected_result_fingerprint, `${item.id}: result_fingerprint`);
+    const expected = current.cases[item.id] ?? item;
+    assert.deepEqual(result.outputs, expected.expected_outputs, `${item.id}: outputs`);
+    assert.equal(result.result_fingerprint, expected.expected_result_fingerprint, `${item.id}: result_fingerprint`);
     assert.deepEqual(run.calls.map((c) => [c.phase, c.sample_ids]), [['REFIT', item.sample_ids]]);
   }
 });

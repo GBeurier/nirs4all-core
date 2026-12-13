@@ -12,9 +12,9 @@ use std::sync::Mutex;
 use dag_ml_core::{
     data_binding_requirement_key, BundleDataRequirement, ConformalCalibrationTruth, ControllerId,
     DataBinding, DataMaterializationRequest, DataProviderViewSpec, DataViewRequest,
-    EntityUnitLevel, ExternalDataPlanEnvelope, HandleKind, HandleRef, MethodsPlsData,
-    MethodsPlsDataRequest, MethodsPlsDataset, MethodsPlsMatrix, Phase, RuntimeDataProvider,
-    SampleRelation, SampleRelationSet, TrainingDataIdentity, TrainingReplayOutcome,
+    EntityUnitLevel, ExternalDataPlanEnvelope, HandleKind, HandleRef, NumericMatrix, NumericView,
+    NumericViewData, NumericViewRequest, Phase, RuntimeDataProvider, SampleRelation,
+    SampleRelationSet, TrainingDataIdentity, TrainingReplayOutcome,
 };
 use dag_ml_data_crate::{
     CoordinatorDataMaterializationRequest, CoordinatorHandleKind, DataView, SampleId as IoSampleId,
@@ -43,8 +43,8 @@ struct ProviderHandles {
 /// Complete row-major IO buffers of one training cohort, aligned by the caller's
 /// sample identities. `y` holds one column per IO target, in target-name order.
 pub(crate) struct ProviderTrainingMatrices {
-    pub(crate) x: MethodsPlsMatrix,
-    pub(crate) y: MethodsPlsMatrix,
+    pub(crate) x: NumericMatrix,
+    pub(crate) y: NumericMatrix,
 }
 
 /// Runtime adapter over one exact numeric source selected from an IO package.
@@ -298,7 +298,7 @@ impl DatasetPackageMethodsProvider {
 
     fn view_handle(
         &self,
-        request: &MethodsPlsDataRequest,
+        request: &NumericViewRequest,
         view: &DataProviderViewSpec,
     ) -> Result<u64, String> {
         let handles = self
@@ -328,20 +328,16 @@ impl DatasetPackageMethodsProvider {
 
     fn project_dataset(
         &self,
-        request: &MethodsPlsDataRequest,
+        request: &NumericViewRequest,
         view: &DataProviderViewSpec,
         require_targets: bool,
-    ) -> Result<MethodsPlsDataset, String> {
+    ) -> Result<NumericView, String> {
         let view_handle = self.view_handle(request, view)?;
         self.project_view(view_handle, require_targets)
     }
 
     /// Project one IO view through the typed feature and target blocks.
-    fn project_view(
-        &self,
-        view_handle: u64,
-        require_targets: bool,
-    ) -> Result<MethodsPlsDataset, String> {
+    fn project_view(&self, view_handle: u64, require_targets: bool) -> Result<NumericView, String> {
         let feature = self
             .provider
             .feature_block_f64(view_handle)
@@ -384,10 +380,10 @@ impl DatasetPackageMethodsProvider {
         } else {
             None
         };
-        let dataset = MethodsPlsDataset {
+        let dataset = NumericView {
             y_validity_masks,
             sample_ids,
-            x: MethodsPlsMatrix {
+            x: NumericMatrix {
                 rows: feature.sample_ids.len(),
                 cols: feature.feature_names.len(),
                 values: feature.values,
@@ -406,7 +402,7 @@ impl DatasetPackageMethodsProvider {
         view_handle: u64,
         sample_ids: &[IoSampleId],
         target_names: &[String],
-    ) -> Result<MethodsPlsMatrix, String> {
+    ) -> Result<NumericMatrix, String> {
         let target_ids = self.provider.target_ids();
         let values = if target_ids.len() == 1 && target_names.len() > 1 {
             let block = self
@@ -498,7 +494,7 @@ impl DatasetPackageMethodsProvider {
             }
             values
         };
-        Ok(MethodsPlsMatrix {
+        Ok(NumericMatrix {
             values,
             rows: sample_ids.len(),
             cols: target_names.len(),
@@ -597,7 +593,7 @@ impl DatasetPackageMethodsProvider {
         if order.len() != dataset.sample_ids.len() {
             return Err("Core training IO block row count differs from its identities".into());
         }
-        let select = |matrix: &MethodsPlsMatrix| MethodsPlsMatrix {
+        let select = |matrix: &NumericMatrix| NumericMatrix {
             values: order
                 .iter()
                 .flat_map(|row| {
@@ -1017,21 +1013,18 @@ impl RuntimeDataProvider for DatasetPackageMethodsProvider {
         Ok(Some(self.relations.clone()))
     }
 
-    fn methods_pls_capability(&self) -> dag_ml_core::Result<()> {
+    fn numeric_view_capability(&self) -> dag_ml_core::Result<()> {
         Ok(())
     }
 
-    fn preflight_methods_pls(&self, request: &MethodsPlsDataRequest) -> dag_ml_core::Result<()> {
+    fn preflight_numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<()> {
         request.validate()?;
         self.validate_binding(&request.binding)
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)
     }
 
-    fn methods_pls_data(
-        &self,
-        request: &MethodsPlsDataRequest,
-    ) -> dag_ml_core::Result<MethodsPlsData> {
-        self.preflight_methods_pls(request)?;
+    fn numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<NumericViewData> {
+        self.preflight_numeric_view(request)?;
         let fit = self
             .project_dataset(request, &request.fit_view, request.phase != Phase::Predict)
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
@@ -1041,7 +1034,7 @@ impl RuntimeDataProvider for DatasetPackageMethodsProvider {
             .map(|view| self.project_dataset(request, view, true))
             .transpose()
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
-        let data = MethodsPlsData { fit, prediction };
+        let data = NumericViewData { fit, prediction };
         data.validate_for(request)?;
         Ok(data)
     }

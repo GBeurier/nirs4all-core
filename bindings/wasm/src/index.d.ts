@@ -444,7 +444,11 @@ export interface N4mRoleTrainingDataset extends N4mRoleDataset {
    * Responses of a final regressor (a vector, or one row of targets per sample) or labels of a
    * final classifier (integer ids, or names mapped in sorted order).
    */
-  y: Float64Array | readonly number[] | readonly (readonly number[])[] | readonly (string | number)[];
+  y?: Float64Array | readonly number[] | readonly (readonly number[])[] | readonly (string | number)[];
+  sampleIds?: readonly string[];
+  rowInputs?: N4mFitRowInputs;
+  targetDomain?: N4mTargetDomain;
+  orderedDraws?: N4mOrderedDraws;
   /** Named Methods fit inputs. Methods refuses inputs the recipe does not consume. */
   fitInputs?: {
     sampleWeight?: Float64Array | number[];
@@ -456,6 +460,7 @@ export interface N4mRoleTrainingDataset extends N4mRoleDataset {
     foldIds?: number[];
     /** Methods ABI 2.28: the measured value of each training row (the external d of EPO), in row order. */
     externalParameter?: Float64Array | number[];
+    draws?: readonly (Float64Array | readonly number[])[];
   };
 }
 
@@ -489,6 +494,23 @@ export interface N4mRowInputs {
   externalParameter?: N4mRowValues;
 }
 
+export interface N4mFitRowInputs extends N4mRowInputs {
+  sampleWeight?: N4mRowValues;
+  groups?: { sampleIds: readonly string[]; values: readonly number[] };
+  foldIds?: { sampleIds: readonly string[]; values: readonly number[] };
+}
+
+export interface N4mTargetDomain {
+  alignment: 'paired' | 'independent';
+  sampleIds: readonly string[];
+  values: { data: Float64Array; rows: number; cols: number };
+}
+
+export interface N4mOrderedDraws {
+  sampleIds: readonly string[];
+  values: readonly (Float64Array | readonly number[])[];
+}
+
 /** The `component_scores` result of a projection (N4mRolePipeline.componentScores). */
 export interface N4mComponentScores {
   name: 'component_scores';
@@ -505,12 +527,12 @@ export interface N4mComponentScores {
 }
 
 export interface N4mTrainingSpectra extends N4mSpectra {
-  y: N4mRoleTrainingDataset['y'];
-  /**
-   * Other named fit inputs; the axis comes from `axis` and the external parameter from
-   * `rowInputs`, so `fitInputs.axis` and `fitInputs.externalParameter` are refused.
-   */
-  fitInputs?: Omit<NonNullable<N4mRoleTrainingDataset['fitInputs']>, 'axis' | 'externalParameter'>;
+  y?: N4mRoleTrainingDataset['y'];
+  rowInputs?: N4mFitRowInputs;
+  targetDomain?: N4mTargetDomain;
+  orderedDraws?: N4mOrderedDraws;
+  /** Column operands accompany the declared spectra axis. */
+  fitInputs?: Pick<NonNullable<N4mRoleTrainingDataset['fitInputs']>, 'featureGroups' | 'blocks'>;
 }
 
 /** The Methods fact that gives one transformer or selector its output axis. */

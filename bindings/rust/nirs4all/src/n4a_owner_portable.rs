@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dag_ml_core::artifact_facets::*;
 use dag_ml_core::{
     methods_pls_predict_feature_content_fingerprint, ArtifactLoadMode, ControllerManifest,
-    ExternalDataPlanEnvelope, MethodsPlsDataset, MethodsPlsMatrix, NativeLinearPipelineFacts,
-    NativePipelineRecipe, Phase, PortablePredictorPackage, PredictCohortConstructionRequest,
+    ExternalDataPlanEnvelope, NativeLinearPipelineFacts, NativePipelineRecipe, NumericMatrix,
+    NumericView, Phase, PortablePredictorPackage, PredictCohortConstructionRequest,
     PredictCohortRole, SampleId, SampleRelationSet, TrainingOutcome, TrainingReplayRequest,
     TrainingRequest, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
 };
@@ -326,7 +326,7 @@ pub(crate) struct Prepared {
     pub(crate) package: DatasetPackage,
     pub(crate) relations: SampleRelationSet,
     pub(crate) cohort_key: String,
-    pub(crate) cohort: MethodsPlsDataset,
+    pub(crate) cohort: NumericView,
     pub(crate) receipt: NativeActionReceipt,
     pub(crate) sample_ids: Vec<String>,
 }
@@ -857,7 +857,7 @@ pub(crate) fn prepare_action(
         request.source_id,
     )
     .map_err(|e| NativeActionError::Record(e.to_string()))?;
-    let x = MethodsPlsMatrix {
+    let x = NumericMatrix {
         rows: physical.rows,
         cols: physical.cols,
         values: physical.values,
@@ -981,7 +981,7 @@ pub(crate) fn prepare_action(
     // below consumes the IDs.
     let sample_ids = physical.sample_ids.clone();
     let cohort_key = requirement.key();
-    let cohort = MethodsPlsDataset {
+    let cohort = NumericView {
         sample_ids: physical
             .sample_ids
             .into_iter()
@@ -2111,8 +2111,8 @@ pub struct PortableTrainPlan {
     bundle_id: String,
     sample_ids: Vec<String>,
     target_names: Vec<String>,
-    x: MethodsPlsMatrix,
-    y: MethodsPlsMatrix,
+    x: NumericMatrix,
+    y: NumericMatrix,
 }
 
 /// Sealed bytes with the view of the same fit, in `inspect_n4a_view_json` shape.

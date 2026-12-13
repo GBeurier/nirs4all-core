@@ -22,6 +22,7 @@
 
 import { loadMethodsWasm } from './index.js';
 import {
+  binary64Matrix,
   checkSpectra,
   declaresAxisInput,
   manifestOf,
@@ -34,6 +35,13 @@ export const N4M_ROLE_PREFIX = 'n4m:';
 export const N4M_TRAINED_PIPELINE_SCHEMA = 'nirs4all.n4m.trained_pipeline.v8';
 
 const RECIPE_ROLES = new Set(['sample_filter', 'transformer', 'selector', 'regressor', 'classifier']);
+const OPERATION_OUTPUTS = {
+  transform: 'transformed_matrix', predict: 'predictions', predict_labels: 'class_labels',
+  predict_proba: 'class_probabilities', decision_function: 'decisions',
+  selected_indices: 'selected_indices', apply_mask: 'mask', fit_result: 'fit_result',
+};
+const ROW_OPERANDS = ['sampleWeight', 'groups', 'foldIds', 'externalParameter'];
+const FIT_OPERANDS = new Set([...ROW_OPERANDS, 'featureGroups', 'blocks', 'axis', 'XTarget', 'draws']);
 
 /** Catalog method id of an "n4m:<id>" class name, else null. */
 export function n4mRoleMethodId(name) {
@@ -63,6 +71,10 @@ export async function n4mRoleCapabilities(options = {}) {
       roles: [...item.roles],
       nodeKinds: [...item.node_kinds],
       parameters: item.params.map((param) => param.name),
+      inputs: Object.fromEntries(Object.entries(item.inputs).filter(([, usage]) => usage !== 'none')),
+      requiredWhen: clone(item.required_when ?? []),
+      operations: ['fit', ...item.capabilities.filter((op) => Object.hasOwn(OPERATION_OUTPUTS, op))],
+      outputs: item.capabilities.filter((op) => Object.hasOwn(OPERATION_OUTPUTS, op)).map((op) => OPERATION_OUTPUTS[op]),
     }));
 }
 
@@ -110,7 +122,9 @@ export class N4mRolePipeline {
    */
   static async fit(recipe, dataset, options = {}) {
     const methods = await readyMethods(options);
-    return N4mRolePipeline.#fit(methods, recipe, coerceFeatures(dataset), dataset, dataset.fitInputs);
+    const X = coerceFeatures(dataset, dataset?.sampleIds !== undefined);
+    const fitInputs = fitOperands(methods, dataset, X.rows, X.cols);
+    return N4mRolePipeline.#fit(methods, recipe, X, dataset, fitInputs);
   }
 
   /**
@@ -131,15 +145,10 @@ export class N4mRolePipeline {
     if (spectra.fitInputs?.axis !== undefined) {
       throw new TypeError('fitSpectra passes spectra.axis to the steps that take it; fitInputs.axis is refused.');
     }
-    if (spectra.fitInputs?.externalParameter !== undefined) {
-      throw new TypeError('fitSpectra takes the external parameter by sample ID in spectra.rowInputs.externalParameter; '
-        + 'fitInputs.externalParameter is refused.');
-    }
-    const externalParameter = alignedRowInput(methods, spectra, typed.sampleIds);
     const manifest = manifestOf(methods);
     const usesAxis = recipeSteps(recipe).some((token) => declaresAxisInput(manifest, stepMethodId(token)));
-    let fitInputs = usesAxis ? { ...spectra.fitInputs, axis: typed.axis } : spectra.fitInputs;
-    if (externalParameter !== undefined) fitInputs = { ...fitInputs, externalParameter };
+    const fitInputs = fitOperands(methods, spectra, typed.rows, typed.cols);
+    if (usesAxis) fitInputs.axis = typed.axis;
     const X = { data: typed.X, rows: typed.rows, cols: typed.cols };
     const fitted = await N4mRolePipeline.#fit(methods, recipe, X, spectra, fitInputs);
     try {
@@ -501,23 +510,87 @@ function alignedRowInput(methods, spectra, sampleIds) {
   }
   const unknown = Object.keys(rowInputs).filter((name) => name !== 'externalParameter');
   if (unknown.length > 0) throw new TypeError(`unknown row input ${unknown.join(', ')} (only externalParameter).`);
-  const input = rowInputs.externalParameter;
+  return alignedOperand(methods, 'externalParameter', rowInputs.externalParameter, sampleIds);
+}
+
+function alignedOperand(methods, name, input, sampleIds) {
   if (input === undefined) return undefined;
-  const abi = typeof methods.abiVersion === 'function' ? methods.abiVersion() : [0, 0, 0];
-  if (!(abi[0] === 2 && abi[1] >= 28)) {
-    throw new Error(`externalParameter needs Methods ABI 2.28 or later (this build is ABI ${abi.join('.')}).`);
-  }
+  if (name === 'externalParameter') requireOperandAbi(methods, name, 28);
   if (!Array.isArray(input?.sampleIds) || input.sampleIds.length !== sampleIds.length
       || input.sampleIds.some((id, row) => id !== sampleIds[row])) {
-    throw new RangeError('externalParameter is not aligned to the spectra: its sampleIds must be the spectra '
-      + 'sampleIds, in the same order.');
+    throw new RangeError(`${name} is not aligned to the spectra: its sampleIds must match in order.`);
   }
   const values = input.values;
+  if (name === 'draws' || name === 'XTarget') return values;
+  if (name === 'groups' || name === 'foldIds') {
+    if (!Array.isArray(values) || values.length !== sampleIds.length || !Array.from(values).every(Number.isSafeInteger)) {
+      throw new TypeError(`${name} needs one safe integer per sample ID.`);
+    }
+    return values;
+  }
   if (!(values instanceof Float64Array || Array.isArray(values)) || values.length !== sampleIds.length
-      || !Array.from(values).every((value) => typeof value === 'number')) {
-    throw new TypeError(`externalParameter needs one number per sample ID (${sampleIds.length}).`);
+      || !Array.from(values).every(Number.isFinite)) {
+    throw new TypeError(`${name} needs one finite number per sample ID (${sampleIds.length}).`);
   }
   return Float64Array.from(values);
+}
+
+function requireOperandAbi(methods, name, minor) {
+  const abi = typeof methods.abiVersion === 'function' ? methods.abiVersion() : [0, 0, 0];
+  if (!(abi[0] === 2 && abi[1] >= minor)) {
+    throw new Error(`${name} needs Methods ABI 2.${minor} or later (this build is ABI ${abi.join('.')}).`);
+  }
+}
+
+function checkIds(ids, count, label) {
+  if (!Array.isArray(ids) || ids.length !== count || new Set(ids).size !== count
+      || !Array.from(ids).every((id) => typeof id === 'string' && id.length > 0)) {
+    throw new TypeError(`${label} requires one unique nonempty sample ID per row.`);
+  }
+}
+
+function fitOperands(methods, { fitInputs, rowInputs, sampleIds, targetDomain, orderedDraws }, rows, cols) {
+  for (const [label, value] of [['fitInputs', fitInputs], ['rowInputs', rowInputs]]) {
+    if (value !== undefined && (value === null || typeof value !== 'object' || Array.isArray(value))) {
+      throw new TypeError(`${label} must be an object of named operands.`);
+    }
+  }
+  const inputs = { ...fitInputs };
+  for (const name of Object.keys(inputs)) {
+    if (!FIT_OPERANDS.has(name)) throw new TypeError(`Unknown Methods fit input ${name}.`);
+  }
+  if (sampleIds !== undefined) {
+    checkIds(sampleIds, rows, 'fit');
+    for (const name of [...ROW_OPERANDS, 'XTarget', 'draws']) {
+      if (inputs[name] !== undefined) throw new TypeError(`${name} requires an identified operand when sampleIds are present.`);
+    }
+  }
+  if (rowInputs !== undefined || targetDomain !== undefined || orderedDraws !== undefined) {
+    checkIds(sampleIds, rows, 'fit');
+  }
+  for (const [name, operand] of Object.entries(rowInputs ?? {})) {
+    if (!ROW_OPERANDS.includes(name)) throw new TypeError(`Unknown Methods row input ${name}.`);
+    inputs[name] = alignedOperand(methods, name, operand, sampleIds);
+  }
+  if (targetDomain !== undefined) {
+    const { alignment, sampleIds: domainIds, values } = targetDomain;
+    if (!values || values.cols !== cols || values.rows <= 0 || !(values.data instanceof Float64Array)
+        || values.data.length !== values.rows * cols) throw new TypeError('Invalid binary64 target domain matrix.');
+    checkIds(domainIds, values.rows, 'target domain');
+    if (alignment === 'paired') alignedOperand(methods, 'XTarget', targetDomain, sampleIds);
+    else if (alignment !== 'independent') throw new TypeError('Target domain alignment must be paired or independent.');
+    inputs.XTarget = values;
+  }
+  if (orderedDraws !== undefined) inputs.draws = alignedOperand(methods, 'draws', orderedDraws, sampleIds);
+  if (inputs.draws !== undefined) {
+    requireOperandAbi(methods, 'draws', 29);
+    if (!Array.isArray(inputs.draws) || !inputs.draws.length || !Array.from(inputs.draws).every((values) =>
+      (Array.isArray(values) || values instanceof Float64Array) && values.length && Array.from(values).every(Number.isFinite))) {
+      throw new TypeError('draws requires nonempty ordered binary64 records.');
+    }
+  }
+  if (inputs.externalParameter !== undefined && sampleIds === undefined) requireOperandAbi(methods, 'externalParameter', 28);
+  return inputs;
 }
 
 function stepMethodId(token) {
@@ -607,13 +680,16 @@ function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
-function coerceFeatures(dataset) {
+function coerceFeatures(dataset, binary64 = false) {
   if (!dataset || typeof dataset !== 'object') {
     throw new TypeError('Portable prediction requires a feature dataset object.');
   }
   const rows = Number(dataset.rows ?? dataset.n_samples ?? 0);
   const cols = Number(dataset.cols ?? dataset.n_features ?? 0);
-  const X = flattenMatrix(dataset.X, rows, cols, 'X');
+  if (!Number.isInteger(rows) || rows <= 0 || !Number.isInteger(cols) || cols <= 0) {
+    throw new TypeError('Dataset X shape must provide positive integer rows/cols.');
+  }
+  const X = binary64 ? binary64Matrix(dataset.X, rows, cols) : flattenMatrix(dataset.X, rows, cols, 'X');
   return { data: X, rows, cols };
 }
 

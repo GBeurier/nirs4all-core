@@ -124,6 +124,39 @@ pub struct RowValues {
     pub values: Vec<f64>,
 }
 
+/// One integer value per identified sample, used for groups and inner folds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegerRowValues {
+    pub sample_ids: Vec<String>,
+    pub values: Vec<i64>,
+}
+
+/// A separate target matrix with its own sample identities.
+pub enum TargetDomain<'a> {
+    Paired(&'a Spectra),
+    Independent(&'a Spectra),
+}
+
+/// One ordered Methods draw stream bound to the exact fit sample order.
+pub struct OrderedDraws<'a> {
+    pub sample_ids: &'a [String],
+    pub records: &'a [&'a [f64]],
+}
+
+/// Named operands of a standalone identified fit. Column operands follow the
+/// spectra axis. Methods handles required, conditional and unused operands.
+#[derive(Default)]
+pub struct SpectraFitInputs<'a> {
+    pub sample_weight: Option<&'a RowValues>,
+    pub groups: Option<&'a IntegerRowValues>,
+    pub feature_groups: Option<&'a [i64]>,
+    pub blocks: Option<&'a [i64]>,
+    pub target_domain: Option<TargetDomain<'a>>,
+    pub fold_ids: Option<&'a IntegerRowValues>,
+    pub external_parameter: Option<&'a RowValues>,
+    pub draws: Option<OrderedDraws<'a>>,
+}
+
 /// Named per-sample inputs of a typed fit or transform (see the module
 /// documentation). Methods validates the values and refuses an input that
 /// no step of the recipe declares.
@@ -137,25 +170,39 @@ pub struct RowInputs {
 impl RowInputs {
     /// The external parameter values in the row order of `spectra`.
     fn external_parameter_of<'a>(&'a self, spectra: &Spectra) -> Result<Option<&'a [f64]>, String> {
-        let Some(input) = &self.external_parameter else {
-            return Ok(None);
-        };
-        if input.sample_ids != spectra.sample_ids {
-            return Err(
-                "external_parameter is not aligned to the spectra: its sample IDs must be \
-                        the spectra sample IDs, in the same order"
-                    .into(),
-            );
-        }
-        if input.values.len() != input.sample_ids.len() {
-            return Err(format!(
-                "external_parameter has {} values for {} sample IDs",
-                input.values.len(),
-                input.sample_ids.len()
-            ));
-        }
-        Ok(Some(&input.values))
+        self.external_parameter
+            .as_ref()
+            .map(|input| {
+                aligned_rows(
+                    spectra,
+                    &input.sample_ids,
+                    &input.values,
+                    "external_parameter",
+                )
+            })
+            .transpose()
     }
+}
+
+fn aligned_rows<'a, T>(
+    spectra: &Spectra,
+    ids: &[String],
+    values: &'a [T],
+    name: &str,
+) -> Result<&'a [T], String> {
+    if ids != spectra.sample_ids {
+        return Err(format!(
+            "{name} is not aligned to the spectra: sample IDs must match in order"
+        ));
+    }
+    if values.len() != ids.len() {
+        return Err(format!(
+            "{name} has {} values for {} sample IDs",
+            values.len(),
+            ids.len()
+        ));
+    }
+    Ok(values)
 }
 
 /// The typed `component_scores` result of a projection (see
@@ -306,8 +353,27 @@ impl N4mRolePipeline {
         feature_names: Option<&[&str]>,
         rows: &RowInputs,
     ) -> Result<Self, String> {
+        Self::fit_spectra_with_inputs(
+            recipe,
+            spectra,
+            Some(y),
+            feature_names,
+            &SpectraFitInputs {
+                external_parameter: rows.external_parameter.as_ref(),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Fit on a named cohort, using the native role pipeline for admission and fit.
+    pub fn fit_spectra_with_inputs(
+        recipe: &Value,
+        spectra: &Spectra,
+        y: Option<&RoleTarget>,
+        feature_names: Option<&[&str]>,
+        operands: &SpectraFitInputs<'_>,
+    ) -> Result<Self, String> {
         spectra.check()?;
-        let external_parameter = rows.external_parameter_of(spectra)?;
         let ctx = Context::new().map_err(native)?;
         let mut uses_axis = false;
         for token in recipe
@@ -324,10 +390,75 @@ impl N4mRolePipeline {
         if uses_axis {
             inputs = inputs.axis(&spectra.axis);
         }
-        if let Some(values) = external_parameter {
-            inputs = inputs.external_parameter(values);
+        if let Some(values) = operands.external_parameter {
+            inputs = inputs.external_parameter(aligned_rows(
+                spectra,
+                &values.sample_ids,
+                &values.values,
+                "external_parameter",
+            )?);
         }
-        let mut fitted = Self::fit_target(recipe, inputs, feature_names, y)?;
+        if let Some(values) = operands.sample_weight {
+            inputs = inputs.sample_weight(aligned_rows(
+                spectra,
+                &values.sample_ids,
+                &values.values,
+                "sample_weight",
+            )?);
+        }
+        if let Some(values) = operands.groups {
+            inputs = inputs.groups(aligned_rows(
+                spectra,
+                &values.sample_ids,
+                &values.values,
+                "groups",
+            )?);
+        }
+        if let Some(values) = operands.fold_ids {
+            inputs = inputs.fold_ids(aligned_rows(
+                spectra,
+                &values.sample_ids,
+                &values.values,
+                "fold_ids",
+            )?);
+        }
+        if let Some(values) = operands.feature_groups {
+            inputs = inputs.feature_groups(values);
+        }
+        if let Some(values) = operands.blocks {
+            inputs = inputs.blocks(values);
+        }
+        if let Some(domain) = &operands.target_domain {
+            let target = match domain {
+                TargetDomain::Paired(target) => {
+                    if target.sample_ids != spectra.sample_ids {
+                        return Err("Paired target domain sample IDs must match the fit sample IDs in order".into());
+                    }
+                    target
+                }
+                TargetDomain::Independent(target) => target,
+            };
+            target.check()?;
+            if target.axis_unit != spectra.axis_unit || target.axis != spectra.axis {
+                return Err("Target domain must share the fit feature axis and unit".into());
+            }
+            inputs = inputs.x_target(matrix(&target.values, target.rows(), target.cols())?);
+        }
+        if let Some(draws) = &operands.draws {
+            if draws.sample_ids != spectra.sample_ids
+                || draws.records.is_empty()
+                || draws.records.iter().any(|record| record.is_empty())
+            {
+                return Err(
+                    "Ordered draws require nonempty records and the exact fit sample IDs".into(),
+                );
+            }
+            inputs = inputs.draws(draws.records);
+        }
+        let mut fitted = match y {
+            Some(y) => Self::fit_target(recipe, inputs, feature_names, y)?,
+            None => Self::fit_prepared(recipe, &inputs, feature_names, None)?,
+        };
         fitted.fit_axis = Some((spectra.axis.clone(), spectra.axis_unit.clone()));
         fitted.fit_sample_ids = Some(spectra.sample_ids.clone());
         Ok(fitted)
@@ -1060,6 +1191,59 @@ mod tests {
     }
 
     #[test]
+    fn sample_weights_reach_the_owner_in_the_declared_order() {
+        if !configured() {
+            return;
+        }
+        let (fit, target) = retention_fit(&|k| k);
+        let RoleTarget::Values { data, .. } = &target else {
+            unreachable!()
+        };
+        let recipe = json!({"pipeline":[{"class":"n4m:models.regularized.weighted_pls",
+                                         "params":{"n_components":1}}]});
+        let weights = RowValues {
+            sample_ids: fit.sample_ids.clone(),
+            values: (0..fit.rows()).map(|row| 0.25 + row as f64).collect(),
+        };
+        let inputs = SpectraFitInputs {
+            sample_weight: Some(&weights),
+            ..Default::default()
+        };
+        let fitted =
+            N4mRolePipeline::fit_spectra_with_inputs(&recipe, &fit, Some(&target), None, &inputs)
+                .unwrap();
+        let x = matrix(&fit.values, fit.rows(), fit.cols()).unwrap();
+        let direct = N4mRolePipeline::fit_recipe_with_inputs(
+            &recipe,
+            &FitInputs::new(x)
+                .y(matrix(data, fit.rows(), 1).unwrap())
+                .sample_weight(&weights.values),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            fitted.predict(&fit.values, fit.rows(), None).unwrap(),
+            direct.predict(&fit.values, fit.rows(), None).unwrap()
+        );
+        let mut wrong = weights;
+        wrong.sample_ids.reverse();
+        let inputs = SpectraFitInputs {
+            sample_weight: Some(&wrong),
+            ..Default::default()
+        };
+        assert!(N4mRolePipeline::fit_spectra_with_inputs(
+            &recipe,
+            &fit,
+            Some(&target),
+            None,
+            &inputs
+        )
+        .err()
+        .unwrap()
+        .contains("not aligned"));
+    }
+
+    #[test]
     fn external_parameter_reaches_epo_by_sample_id_and_projections_give_component_scores() {
         if !configured() {
             return;
@@ -1123,9 +1307,25 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out.spectra.values, expected.data);
-        // Without the held-out d: EPO's calibration-only transform, not the same rows.
+        // Check the owner transform without an evaluation operand as well.
         let calibration_only = fitted.transform_spectra(&evaluate, None).unwrap();
-        assert_ne!(calibration_only.spectra.values, out.spectra.values);
+        assert_eq!(
+            calibration_only.spectra.values,
+            direct
+                .transform(
+                    &ctx,
+                    matrix(&evaluate.values, evaluate.rows(), 3).unwrap(),
+                    None
+                )
+                .unwrap()
+                .data
+        );
+        let mut invalid = measured(&evaluate);
+        invalid.external_parameter.as_mut().unwrap().values[0] = f64::NAN;
+        assert!(fitted
+            .transform_spectra_with_rows(&evaluate, None, &invalid)
+            .unwrap_err()
+            .contains("not finite"));
 
         // Held-out alignment: reversed rows (and their d) give the same values by ID.
         let reversed = Spectra {
