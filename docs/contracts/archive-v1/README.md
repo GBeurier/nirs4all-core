@@ -83,8 +83,8 @@ members remain closed; ADR-02-compatible optional producer data belongs only in
 the namespace-keyed `extensions` object.
 
 Run `python3 scripts/validate_archive_v1_contract.py` for the self-contained
-schema/semantic/mutation gate. The Core archive workflow also runs
-`scripts/validate_archive_v2_contract.py`. No shared conformance-pack or W1 hash changes
+schema/semantic/mutation gate. It is imported additively by
+`scripts/validate_contracts.py`; no shared conformance-pack or W1 hash changes
 are made by SAVE-001. CI additionally executes the archive test module against
 the pinned retained `nirs4all` checkout, so the synthetic legacy ZIP remains
 readable through the real `BundleLoader` rather than only through dispatch
