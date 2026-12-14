@@ -667,7 +667,7 @@ fn configure_methods_library_identity_typed(
 /// byte-attested snapshot authority used by the explicit SHA-256 preflight.
 /// Historical callers need not supply a new field: the first call records the
 /// exact source digest, and a later pinned preflight must match it exactly.
-pub(crate) fn configure_methods_runtime_for_source(
+pub fn configure_methods_runtime_for_source(
     path: &Path,
 ) -> Result<MethodsRuntime, NativeMethodsReplayError> {
     let canonical = std::fs::canonicalize(path)

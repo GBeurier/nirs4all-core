@@ -1052,11 +1052,13 @@ dependencies = [
 name = "nirs4all-core-python-native"
 version = "0.8.0"
 dependencies = [
+ "dag-ml-core",
  "nirs4all",
  "pyo3",
  "pythonize",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

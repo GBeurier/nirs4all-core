@@ -16,3 +16,4 @@ pub use runtime_config::{MethodsRuntime, MethodsRuntimeIdentity, MethodsRuntimeL
 #[cfg(test)]
 #[path = "../../tests/support/methods.rs"]
 mod test_runtime;
+pub use crate::native_methods_replay::configure_methods_runtime_for_source;

@@ -35,6 +35,7 @@ from ._conformal import (
 )
 from ._dataset import Dataset, dataset
 from ._execution import PortableDataset, parse_execution_plan, run_portable_pipeline
+from . import methods
 from ._native_pipeline import NativePipeline, run_pipeline
 from ._native_multimodal import NativeMultimodal, run_multimodal
 from ._multimodal import MultimodalPredictor
@@ -93,7 +94,7 @@ dag_ml_data = LazyUpstream("dag_ml_data")
 datasets = LazyUpstream("datasets")
 formats = LazyUpstream("formats")
 io = LazyUpstream("io")
-methods = LazyUpstream("methods")
+
 
 __aggregate_import__ = __name__
 

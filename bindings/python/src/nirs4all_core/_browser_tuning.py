@@ -39,7 +39,7 @@ class BrowserTuningResult:
 
     def predict(self, data: Any, *, run_id: str = "run:browser-tuning:cpu:predict") -> dict[str, Any]:
         from dag_ml import attach_predict_cohort_to_envelope
-        from dag_ml.role_pipeline_replay import replay_browser_role_pipeline
+        from .methods.role_pipeline_replay import replay_browser_role_pipeline
 
         value = dataset(data).to_dict()
         raw = value["dataset"]

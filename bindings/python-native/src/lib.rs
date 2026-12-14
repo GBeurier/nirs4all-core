@@ -1,14 +1,15 @@
-//! Native Archive V2/V3 access, `.n4a` byte and file handles, and Methods replay
+//! Native Archive V2/V3 access, `.n4a` byte and file handles, and Methods training and replay
 //! for the Python facade.
 //!
 //! ZIP parsing, schema dispatch, inventory validation, and raw-integrity checks
-//! remain in the aggregate Rust reader. DAG-ML remains the sole owner of
-//! package parsing, scheduling, and invocation-local N4MM execution. The
+//! remain in the aggregate Rust reader. DAG-ML owns package parsing and
+//! scheduling. Core binds invocation-local Methods controllers. The
 //! replay functions accept strict JSON and never accept Python callbacks or
 //! serialized host-model handles.
 
 #![allow(clippy::useless_conversion)] // PyO3's exported-function wrapper converts PyErr to itself.
 
+mod methods;
 use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -628,7 +629,7 @@ fn inspect_methods_archive_v2_predictors_json(
     })
 }
 
-/// Replay one Core-validated Archive V2 through DAG-ML's callback-free Methods
+/// Replay one Core-validated Archive V2 through Core's callback-free Methods
 /// runtime. All structured values are strict JSON contracts; no Python object,
 /// estimator handle, callback, or joblib payload crosses this boundary.
 #[pyfunction]
@@ -1731,6 +1732,7 @@ fn write_n4a_file<'py>(
 /// Python extension module installed as ``nirs4all_core._native``.
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    methods::register(module)?;
     module.add_function(wrap_pyfunction!(execute_archive_command, module)?)?;
     module.add_function(wrap_pyfunction!(project_training_predictions_json, module)?)?;
     module.add_function(wrap_pyfunction!(

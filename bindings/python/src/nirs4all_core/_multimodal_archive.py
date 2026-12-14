@@ -11,14 +11,10 @@ from ._archive import read_portable_predictor_package_v2
 def predict_multimodal_archive(path: str | Path, value: Any) -> dict[str, Any]:
     """Replay a Core U07 archive on a current IO dataset, without a workspace.
 
-    Requires DAG's public multimodal replay helper. Archive/container validation
-    happens in native Core; current raw data assembly stays in IO; trust, request
-    signing, artifact hydration and PREDICT scheduling stay in DAG-ML.
+    Core validates the archive and binds Methods controllers. IO assembles
+    current raw data. DAG-ML signs requests and schedules prediction.
     """
-    try:
-        from dag_ml.multimodal_replay import replay_multimodal_predictor_package
-    except ImportError as error:
-        raise ImportError("Raw archive replay requires DAG-ML's multimodal replay helper") from error
+    from .methods.multimodal_replay import replay_multimodal_predictor_package
     from nirs4all_io.multimodal_runtime import multimodal_runtime_input
     from nirs4all_io.public_content import compatible_source_schemas
 
