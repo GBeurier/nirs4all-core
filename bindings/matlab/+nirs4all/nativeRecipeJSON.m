@@ -11,5 +11,5 @@ end
 if ~iscell(recipe.candidates)
     recipe.candidates = arrayfun(@(choice) choice, recipe.candidates, 'UniformOutput', false);
 end
-text = jsonencode(recipe);
+text = nirs4all.nativeJSON(recipe);
 end

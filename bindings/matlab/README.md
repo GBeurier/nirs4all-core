@@ -219,3 +219,24 @@ Strict execution parity against the full Python `nirs4all` oracle:
 ```bash
 NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1 make test-matlab-parity
 ```
+
+## Core catalog execution
+
+Set `NIRS4ALL_CORE_CLI` and `N4M_LIBRARY_PATH` to matching native builds.
+`nirs4all.runPipeline(dataset, recipe, 'operands', operands)` accepts a
+Core step list with candidates or a stack with bases. Supply a struct or
+exact JSON. Use cells for singleton arrays, nested cells for a one-column
+matrix, and integer types for exact integer tokens. For names that cannot
+be represented as struct fields, pass exact JSON. The returned model
+retains the original transport bytes for independent prediction and export.
+Use `model.retrain(dataset, 'operands', freshOperands)` for a new campaign.
+`model.exportAffine()` returns N4MM bytes for eligible scalar stacks.
+A terminal operation returns a struct with result blocks.
+
+For a typed chart, set `N4M_EXPECTED_LIBRARY_SHA256` and call
+`nirs4all.runProcedureCharts([], [], X, ids, 'operation', op)`.
+The operation can carry keyed targets, paired data, independent references
+and recorded draws. An explicit draw scope must match the ordered fit IDs.
+Use `nirs4all.runNumericalProcedure(request)` for dedicated analyses.
+Both functions return the exact JSON as a second output. See
+`tests/catalog_native.m` for executable examples.
