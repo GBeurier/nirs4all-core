@@ -33,7 +33,7 @@ export interface BrowserNativePipelineOptions {
   methods?: unknown;
   io?: unknown;
   estimatorAdapter?: unknown;
-  onTrainingAugmentation?: (receipt: import('dag-ml-wasm/n4m-estimator-controller').TrainingAugmentationReceipt) => void;
+  onTrainingAugmentation?: (receipt: import('./methods/n4m_estimator_controller.d.ts').TrainingAugmentationReceipt) => void;
 }
 export declare class BrowserNativePipeline {
   readonly config: { source_id: string; pipeline: BrowserNativeRecipe };

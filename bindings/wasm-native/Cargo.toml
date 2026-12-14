@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
+js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
 dag-ml-core = { version = "0.10", default-features = false }
 dag_ml_data_crate = { package = "dag-ml-data", version = "0.3" }

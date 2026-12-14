@@ -23,7 +23,7 @@ function boundedRecipe(recipe) {
 }
 async function dependencies(options) {
   const [deps, native, adapter] = await Promise.all([workflowDependencies(options), loadArchiveV2Native(),
-    options.estimatorAdapter ?? import('dag-ml-wasm/n4m-estimator-controller')]);
+    options.estimatorAdapter ?? import('./methods/n4m_estimator_controller.mjs')]);
   requireValue(typeof native.native_pipeline_fragments_json === 'function' && typeof deps.dag.native_estimator_descriptor_json === 'function', 'Native pipeline requires the matching Core/DAG browser cohort');
   return {...deps, native, Controller: adapter.N4mWasmEstimatorControllers};
 }
@@ -38,7 +38,7 @@ function registration(deps, dense, sourceId, targetNames, {axis, onTrainingAugme
   const positions = new Map(dense.sample_ids.map((id, i) => [id, i]));
   const select = ids => ids.map(id => { const index = positions.get(id); requireValue(index !== undefined, 'Unknown native task sample'); return index; });
   const matrix = values => ({data: Float64Array.from(values.flat()), rows: values.length, cols: values[0].length});
-  return new deps.Controller({methods: deps.methods, dagMl: deps.dag, digest: deps.digest, targetNames, onTrainingAugmentation,
+  return new deps.Controller({methods: deps.methods, dagMl: deps.dag, coreNative: deps.native, digest: deps.digest, targetNames, onTrainingAugmentation,
     resolveFeatures: ({view}) => {
       requireValue(view.source_ids.length === 1 && view.source_ids[0] === sourceId, 'Native source mismatch');
       return {sampleIds: [...view.sample_ids], matrix: matrix(select(view.sample_ids).map(index => dense.X[index])), axis};

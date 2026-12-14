@@ -35,7 +35,7 @@ export interface ProcedureChartOptions {
   dagMl?: unknown;
   /** A loaded `@nirs4all/methods` module; defaults to `loadMethodsWasm()`. */
   methods?: unknown;
-  /** The DAG-ML `n4m-procedure-chart` adapter module; defaults to `dag-ml-wasm/n4m-procedure-chart`. */
+  /** The Core `n4m-procedure-chart` adapter module; defaults to `./methods/n4m_procedure_chart`. */
   chartAdapter?: unknown;
   /**
    * SHA-256 of the n4m.wasm bytes the Methods module instantiated. Required with `methods`;

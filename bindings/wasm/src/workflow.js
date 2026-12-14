@@ -24,7 +24,7 @@ export async function workflowDependencies(options) {
   const [dag, methods, io, native, adapter] = await Promise.all([
     runtime(options), options.methods ?? loadMethodsWasm(),
     options.io ?? import('@nirs4all/io-wasm/public-dataset'), loadArchiveV2Native(),
-    import('dag-ml-wasm/n4m-controller'),
+    import('./methods/n4m_controller.mjs'),
   ]);
   if (typeof methods.loadModule === 'function') await methods.loadModule();
   if (typeof native.sha256_bytes !== 'function') throw new Error('Native Core SHA-256 bridge is required');

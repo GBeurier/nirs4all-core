@@ -4,7 +4,7 @@
 // (bindings/rust/nirs4all/tests/fixtures/procedure_charts_v1/cases.json): the
 // same DSL text, training envelope and binary64 rows must give the fixture's
 // outputs and result fingerprint in WASM. The real path needs dag-ml-wasm with
-// `build_explicit_phase_plan_json` and its `n4m-procedure-chart` host, plus
+// `build_explicit_phase_plan_json` and Core's `n4m-procedure-chart` host, plus
 // `@nirs4all/methods`. Without them these tests skip, unless
 // NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1 makes them fail.
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ async function unavailable() {
   try {
     const dag = await loadDagMlWasm();
     if (typeof dag.build_explicit_phase_plan_json !== 'function') return 'dag-ml-wasm lacks build_explicit_phase_plan_json';
-    await import('dag-ml-wasm/n4m-procedure-chart');
+    await import('../src/methods/n4m_procedure_chart.mjs');
     await loadMethodsWasm();
     return null;
   } catch (error) {

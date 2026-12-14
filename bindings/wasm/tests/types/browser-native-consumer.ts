@@ -32,3 +32,13 @@ export async function consumeBrowserTransport(
 
 // @ts-expect-error Transport requires the public dataset envelope and identities.
 void runBrowserPipeline({ dataset: {} }, { pipeline: { steps: [], candidates: [] } });
+
+import { loadArchiveV2Native } from 'nirs4all';
+import type { EstimatorControllerOptions } from 'nirs4all/methods/n4m-estimator-controller';
+import type { ProcedureChartOptions } from 'nirs4all/methods/n4m-procedure-chart';
+
+export async function methodsBridge(): Promise<
+  EstimatorControllerOptions['coreNative'] & ProcedureChartOptions['coreNative']
+> {
+  return loadArchiveV2Native();
+}

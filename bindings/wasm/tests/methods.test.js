@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadArchiveV2Native, loadDagMlWasm } from 'nirs4all';
+import { N4mWasmEstimatorControllers } from 'nirs4all/methods/n4m-estimator-controller';
+
+test('Core derives estimator roles before DAG-ML builds generic manifests', async () => {
+  const coreNative = await loadArchiveV2Native();
+  const { derive_controller_manifest_list_json } = await loadDagMlWasm();
+  const manifest = {
+    abi: '2.13.0',
+    methods: [{
+      method_id: 'models.pls.pls_regression',
+      roles: ['transformer', 'regressor'],
+      node_kinds: ['model', 'transform'],
+    }],
+  };
+  const controllers = new N4mWasmEstimatorControllers({
+    coreNative, dagMl: { derive_controller_manifest_list_json },
+    methods: { manifest: () => manifest, NativeEstimator: class {} },
+    digest: coreNative.sha256_bytes, targetNames: [],
+    resolveFeatures: assert.fail, resolveTargets: assert.fail,
+  });
+  assert.deepEqual(controllers.manifests.map(item => item.controller_id), [
+    'controller:n4m.feature_join', 'controller:n4m.regressor', 'controller:n4m.transformer',
+  ]);
+  controllers.close();
+});

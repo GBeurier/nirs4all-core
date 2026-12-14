@@ -375,7 +375,9 @@ export {
 } from './procedure-charts.js';
 export { NativePipeline, runPipeline } from "./native-pipeline.js";
 
-// DAG owns the recipe, fold validation and ranked selection. The registered
+import { loadArchiveV2Native } from './archive-v2.js';
+
+// Core lowers Methods recipes. DAG owns fold validation and ranked selection. The registered
 // host controller receives the same tasks as the Rust SDK surface.
 export async function runStagedSelectionPipeline(recipe, invoke, options = {}) {
   if (typeof recipe !== 'string' || typeof invoke !== 'function') {
@@ -385,7 +387,8 @@ export async function runStagedSelectionPipeline(recipe, invoke, options = {}) {
   if (typeof dag.execute_staged_selection_json !== 'function') {
     throw new TypeError('The loaded DAG-ML runtime lacks staged selection.');
   }
-  return dag.execute_staged_selection_json(recipe, invoke);
+  const native = await loadArchiveV2Native();
+  return dag.execute_staged_selection_json(native.lower_staged_selection_recipe_json(recipe), invoke);
 }
 
 export { NativeMultimodal, runMultimodal } from "./native-multimodal.js";

@@ -331,7 +331,12 @@ export function loadPipelineDefinition(
 ): PipelineDefinition;
 /** Class names occurring in the supplied definition, not a supported-operator list. */
 export function portableClassNames(definition: PipelineDefinition | unknown[] | Record<string, unknown>): string[];
-export function loadArchiveV2Native(): Promise<unknown>;
+export function loadArchiveV2Native(): Promise<{
+  n4m_host_controller_specs_json(manifest: string): string;
+  n4m_terminal_procedure_refs_json(manifest: string): string;
+  n4m_terminal_procedure_role_refs_json(manifest: string): string;
+  lower_staged_selection_recipe_json(recipe: string): string;
+}>;
 /** Host-authorized call options; the optional memory budget is the only bound on a call. */
 export interface NativePackageReadOptions {
   entrypoint?: string;

@@ -39,6 +39,55 @@ mod public_results;
 #[path = "../../rust/nirs4all/src/robustness_json.rs"]
 mod public_robustness;
 
+// Preserve the original binding's refusal of unpaired UTF-16 surrogates.
+fn owner_text(value: &js_sys::JsString, name: &str) -> Result<String, JsError> {
+    let text = value
+        .as_string()
+        .ok_or_else(|| JsError::new(&format!("argument `{name}` must be a string")))?;
+    if text.contains('\u{fffd}') && !value.is_valid_utf16() {
+        return Err(JsError::new(&format!(
+            "argument `{name}` is not valid UTF-16"
+        )));
+    }
+    Ok(text)
+}
+
+#[wasm_bindgen]
+pub fn n4m_host_controller_specs_json(manifest_json: &js_sys::JsString) -> Result<String, JsError> {
+    let manifest = owner_text(manifest_json, "manifest_json")?;
+    let specs = methods_contracts::n4m_host_controller_specs(&manifest)
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    Ok(serde_json::to_string(&specs)?)
+}
+
+#[wasm_bindgen]
+pub fn n4m_terminal_procedure_refs_json(
+    manifest_json: &js_sys::JsString,
+) -> Result<String, JsError> {
+    let manifest = owner_text(manifest_json, "manifest_json")?;
+    let specs = methods_contracts::n4m_terminal_procedure_refs(&manifest)
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    Ok(serde_json::to_string(&specs)?)
+}
+
+#[wasm_bindgen]
+pub fn n4m_terminal_procedure_role_refs_json(
+    manifest_json: &js_sys::JsString,
+) -> Result<String, JsError> {
+    let manifest = owner_text(manifest_json, "manifest_json")?;
+    let specs = methods_contracts::n4m_terminal_procedure_role_refs(&manifest)
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    Ok(serde_json::to_string(&specs)?)
+}
+
+#[wasm_bindgen]
+pub fn lower_staged_selection_recipe_json(recipe: &js_sys::JsString) -> Result<String, JsError> {
+    let request =
+        methods_contracts::parse_staged_selection_request(&owner_text(recipe, "request_json")?)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+    Ok(serde_json::to_string(&request)?)
+}
+
 #[wasm_bindgen]
 pub fn project_training_predictions_json(
     outcome_json: &str,

@@ -65,7 +65,7 @@ async function runtime(options) {
     options.dagMl ?? loadDagMlWasm(),
     options.methods ?? loadMethodsWasm(),
     loadArchiveV2Native(),
-    options.estimatorAdapter ?? import('dag-ml-wasm/n4m-estimator-controller'),
+    options.estimatorAdapter ?? import('./methods/n4m_estimator_controller.mjs'),
   ]);
   if (typeof methods.loadModule === 'function') await methods.loadModule();
   const missing = [
@@ -107,7 +107,7 @@ function resolvers({ sourceId, ids, x, cols, y, width }) {
 // Trusted manifests are needed before the plan (and its target names) exist.
 function trustedManifests(deps) {
   const refuse = () => { throw new TypeError('Manifest probe carries no data.'); };
-  const probe = new deps.Controller({ methods: deps.methods, dagMl: deps.dag, digest: deps.digest, targetNames: [],
+  const probe = new deps.Controller({ methods: deps.methods, dagMl: deps.dag, coreNative: deps.native, digest: deps.digest, targetNames: [],
     resolveFeatures: refuse, resolveTargets: refuse });
   try { return JSON.stringify(probe.manifests); } finally { probe.close(); }
 }
@@ -120,7 +120,7 @@ async function train(options, makePlan, early) {
     const plan = owner(() => makePlan(deps, trustedManifests(deps), early));
     try {
       const ids = JSON.parse(plan.sample_ids_json()), targetNames = JSON.parse(plan.target_names_json());
-      const controller = new deps.Controller({ methods: deps.methods, dagMl: deps.dag, digest: deps.digest, targetNames,
+      const controller = new deps.Controller({ methods: deps.methods, dagMl: deps.dag, coreNative: deps.native, digest: deps.digest, targetNames,
         ...resolvers({ sourceId: plan.source_id, ids, x: plan.x(), cols: plan.cols, y: plan.y(), width: targetNames.length }) });
       try {
         const captured = JSON.parse(owner(() => deps.dag.execute_training_json(plan.request_json(), plan.envelopes_json(),
@@ -206,7 +206,7 @@ export async function predictN4aNative(archiveBytes, options) {
   try {
     const deps = await runtime(settings);
     const ids = JSON.parse(plan.sample_ids_json()), targetNames = JSON.parse(plan.target_names_json());
-    const controller = new deps.Controller({ methods: deps.methods, dagMl: deps.dag, digest: deps.digest, targetNames,
+    const controller = new deps.Controller({ methods: deps.methods, dagMl: deps.dag, coreNative: deps.native, digest: deps.digest, targetNames,
       ...resolvers({ sourceId, ids, x: plan.x(), cols: plan.cols }) });
     try {
       const replay = JSON.parse(owner(() => deps.dag.replay_training_package_json(plan.package_json(), plan.request_json(),

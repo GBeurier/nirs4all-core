@@ -1069,6 +1069,7 @@ dependencies = [
  "dag-ml-core",
  "dag-ml-data",
  "dag-ml-data-provider",
+ "js-sys",
  "nirs4all-io-core",
  "nirs4all-io-dagml",
  "serde",

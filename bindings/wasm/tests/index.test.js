@@ -173,9 +173,28 @@ test('staged selection pipelines delegate to the DAG-ML coordinator', async () =
     },
   };
   const invoke = (taskJson) => `handled ${taskJson}`;
-  assert.equal(await nirs4all.runStagedSelectionPipeline('{"schema_version":1}', invoke, { dagMl }),
+  await assert.rejects(nirs4all.runStagedSelectionPipeline('{"schema_version":1}', invoke, { dagMl }));
+  await assert.rejects(nirs4all.runStagedSelectionPipeline('{"id":"\ud800"}', invoke, { dagMl }), /valid UTF-16/);
+  assert.deepEqual(calls, []);
+  const recipe = {
+    schema_version: 1, method_id: 'aom_pop.aom_chain_screen_refit',
+    fold_set: { id: 'folds:test', sample_ids: ['s1', 's2'], sample_groups: {}, folds: [
+      { fold_id: 'fold:0', train_sample_ids: ['s1'], validation_sample_ids: ['s2'], metadata: {} },
+      { fold_id: 'fold:1', train_sample_ids: ['s2'], validation_sample_ids: ['s1'], metadata: {} },
+    ] },
+    chains: { raw: [[0, []]] },
+    stages: [{ id: 'screen', chain_ids: ['raw'], pls_components: [1], batch_size: 1, top_k: 1 }],
+    fit: { center_x: true, center_y: true, scale_x: false, scale_y: false },
+    refit_top_k: 1, exact_batch_size: 1,
+  };
+  assert.equal(await nirs4all.runStagedSelectionPipeline(JSON.stringify(recipe), invoke, { dagMl }),
     'handled {"task":"plan"}');
-  assert.deepEqual(calls, ['{"schema_version":1}']);
+  const lowered = JSON.parse(calls[0]);
+  assert.equal(lowered.bank.length, 1);
+  assert.deepEqual(lowered.bank[0].params.chain, recipe.chains.raw);
+  assert.equal(lowered.screens[0].candidates[0], lowered.bank[0].id);
+  await nirs4all.runStagedSelectionPipeline(calls[0], invoke, { dagMl });
+  assert.deepEqual(JSON.parse(calls[1]), lowered);
   await assert.rejects(nirs4all.runStagedSelectionPipeline({}, invoke, { dagMl }), /JSON recipe text/);
   await assert.rejects(nirs4all.runStagedSelectionPipeline('{}', invoke, { dagMl: {} }), /lacks staged selection/);
 });

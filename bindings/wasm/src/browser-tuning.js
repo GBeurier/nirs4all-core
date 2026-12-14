@@ -72,7 +72,7 @@ function validateTraining(ds, sourceId) {
 /** Browser-native Methods optimizer and native DAG CV with paired durable checkpoints. */
 export async function tuneBrowser(data, options = {}) {
   const deps = await workflowDependencies(options), { dag, io, methods } = deps;
-  const { N4mWasmHostOptimizer } = await import('dag-ml-wasm/n4m-optimizer');
+  const { N4mWasmHostOptimizer } = await import('./methods/n4m_hpo_optimizer.mjs');
   const trials = options.trials ?? 8, seed = options.seed ?? 91, sampler = options.sampler ?? 'random', metric = options.metric ?? 'rmse';
   if (!Number.isInteger(trials) || trials < 1 || trials > 256) throw new RangeError('trials must be a total budget between 1 and 256');
   if (!Number.isSafeInteger(seed) || seed < 0) throw new RangeError('seed must be a nonnegative safe integer');
@@ -166,7 +166,7 @@ export async function loadBrowserTuning(record, options = {}) {
   const deps = await workflowDependencies(options), { dag, methods } = deps;
   if (record.packageSha256 !== deps.digest(new TextEncoder().encode(record.packageJson))) throw new Error('Browser tuning package hash mismatch');
   dag.validate_initial_full_refit_package_json(record.packageJson);
-  const { N4mWasmHostOptimizer } = await import('dag-ml-wasm/n4m-optimizer');
+  const { N4mWasmHostOptimizer } = await import('./methods/n4m_hpo_optimizer.mjs');
   const c = record.config, contracts = record.contracts;
   const committed = typeof record.snapshot?.committed_json === 'string' ? JSON.parse(record.snapshot.committed_json) : null;
   const pkg = JSON.parse(record.packageJson), graph = pkg.effective_plan.graph_plan.graph;

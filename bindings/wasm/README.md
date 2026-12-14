@@ -11,6 +11,17 @@ This package is the runtime surface that `nirs4all-web` should consume. The web
 application lives in `nirs4all-web`; this directory is for the reusable
 JavaScript/WASM binding and package metadata.
 
+## Methods adapters
+
+Import the estimator and procedure chart controllers from
+`nirs4all/methods/n4m-estimator-controller` and
+`nirs4all/methods/n4m-procedure-chart`. Pass
+`coreNative: await loadArchiveV2Native()` to both constructors. Core derives
+the supported roles from the loaded Methods manifest. Use
+`await loadDagMlWasm()` for the estimator’s `dagMl` option and the first
+argument to the chart controller’s `manifest` method. DAG-ML validates the
+generic manifests and schedules execution.
+
 ## Native assembled records
 
 `loadIoAssembledWire()` lazily imports IO's `assembled-wire` entry from the
@@ -379,8 +390,8 @@ its raw named input and fits nothing (DAG-ML contract
 `docs/contracts/initial-full-refit-v1.md`, "Model-free procedures on raw
 input"). Core only wires the owners together. DAG-ML plans the exact DSL text
 (`build_explicit_phase_plan_json`), runs the initial full refit and builds and
-validates the fit-free package and the results-only record. The DAG-ML WASM
-chart host (`dag-ml-wasm/n4m-procedure-chart`) runs each admitted procedure in
+validates the fit-free package and the results-only record. The Core WASM
+chart host (`nirs4all/methods/n4m-procedure-chart`) runs each admitted procedure in
 Methods on the caller's rows, joined by sample ID.
 
 ```js

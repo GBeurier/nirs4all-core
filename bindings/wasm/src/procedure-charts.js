@@ -4,8 +4,8 @@
 // procedures on their raw Data input `x` fits nothing (docs/contracts/initial-
 // full-refit-v1.md in DAG-ML, "Model-free procedures on raw input"). DAG-ML
 // compiles, admits and schedules it, builds the fit-free package and the
-// results-only procedure record, and validates both. The DAG-ML Methods WASM
-// chart host (`dag-ml-wasm/n4m-procedure-chart`) joins each task view to the
+// results-only procedure record, and validates both. The Core Methods WASM
+// chart host (`./methods/n4m_procedure_chart.mjs`) joins each task view to the
 // caller's raw rows by sample ID and runs the procedures in Methods, which
 // computes every number. This module only wires those owners together, keeps
 // the owners' exact record and package texts, and stores the results-only
@@ -72,15 +72,17 @@ async function dependencies(options) {
   requireValue(isObject(options), 'options must be an object.');
   const [dag, methods, adapter, native] = await Promise.all([
     options.dagMl ?? loadDagMlWasm(), options.methods ?? loadMethodsWasm(),
-    options.chartAdapter ?? import('dag-ml-wasm/n4m-procedure-chart'), loadArchiveV2Native(),
+    options.chartAdapter ?? import('./methods/n4m_procedure_chart.mjs'), loadArchiveV2Native(),
   ]);
   if (typeof methods.loadModule === 'function') await methods.loadModule();
   const missing = ['build_explicit_phase_plan_json',
     'execute_initial_full_refit_json', 'replay_initial_full_refit_json', 'initial_full_refit_predict_envelope_json',
-    'validate_initial_full_refit_procedure_record_json', 'n4m_terminal_procedure_refs_json']
+    'validate_initial_full_refit_procedure_record_json']
     .filter((name) => typeof dag?.[name] !== 'function');
   requireValue(missing.length === 0 && typeof adapter?.N4mWasmProcedureChartController === 'function',
     `The loaded DAG-ML WASM cohort lacks the procedure-chart contract (${missing.join(', ') || 'n4m-procedure-chart'}).`);
+  requireValue(typeof native.n4m_terminal_procedure_refs_json === 'function',
+    'The loaded Core WASM module lacks the procedure-chart contract (n4m_terminal_procedure_refs_json).');
   requireValue(typeof native.sha256_bytes === 'function', 'Native Core SHA-256 bridge is required.');
   // The controller version names the exact n4m.wasm bytes. Only the host knows
   // them: the caller states them, or Core hashes the module it resolved itself.
@@ -91,7 +93,7 @@ async function dependencies(options) {
   }
   requireValue(typeof wasmSha256 === 'string' && /^[0-9a-f]{64}$/.test(wasmSha256),
     'methodsWasmSha256 (the SHA-256 of the loaded n4m.wasm) is required to sign the Methods runtime.');
-  return { dag, methods, wasmSha256, digest: (bytes) => native.sha256_bytes(bytes),
+  return { dag, methods, native, wasmSha256, digest: (bytes) => native.sha256_bytes(bytes),
     Controller: adapter.N4mWasmProcedureChartController };
 }
 
@@ -162,7 +164,7 @@ export async function runProcedureCharts(recipe, source, options = {}) {
     referencesJson = textOf(recipe.procedureReferences ?? {}, 'recipe.procedureReferences');
   }
   const { targets, paired, references, referenceProcedures } = source?.roles ?? {};
-  const controller = new deps.Controller({ methods: deps.methods, wasmSha256: deps.wasmSha256, digest: deps.digest, controllerId,
+  const controller = new deps.Controller({ methods: deps.methods, coreNative: deps.native, wasmSha256: deps.wasmSha256, digest: deps.digest, controllerId,
     source: rawSource(source, sourceId), targets, paired, references, referenceProcedures });
   try {
     const manifestsJson = json([controller.manifest(dag, node?.ports.inputs)]);
@@ -219,7 +221,7 @@ export async function replayProcedureCharts(packageJson, cohort, source, options
   const [sourceId] = sources;
   const deps = await dependencies(options);
   const { dag } = deps;
-  const controller = new deps.Controller({ methods: deps.methods, wasmSha256: deps.wasmSha256, digest: deps.digest,
+  const controller = new deps.Controller({ methods: deps.methods, coreNative: deps.native, wasmSha256: deps.wasmSha256, digest: deps.digest,
     controllerId: manifests[0].controller_id, controllerVersion: manifests[0].controller_version,
     source: rawSource(source, sourceId) });
   try {
