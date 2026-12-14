@@ -617,26 +617,38 @@ def main():
     scope.add_argument(
         "--generic", action="store_true", help="require every generic method and role"
     )
-    parser.add_argument("--sdk", default="rust", choices=("rust", "r", "octave"))
+    parser.add_argument(
+        "--sdk", default="rust", choices=("rust", "r", "octave", "wasm")
+    )
     parser.add_argument("--entry", type=Path, help="host runner script")
     args = parser.parse_args()
     if args.sdk != "rust" and args.entry is None:
-        parser.error("--entry is required for R and Octave")
-    manifest = json.loads(subprocess.check_output([args.runner, "--manifest"]))
+        parser.error("--entry is required for R, Octave and WASM")
+    if args.sdk == "wasm":
+        from browser import Browser
+
+        browser = Browser(args.runner, args.entry.resolve())
+        manifest = browser.manifest
+    else:
+        manifest = json.loads(subprocess.check_output([args.runner, "--manifest"]))
     rows = list(inventory(json.loads(args.crosswalk.read_text()), manifest))
     cases = json.loads((HERE / "baseline.json").read_text())
     cases += json.loads((HERE / "operands.json").read_text())
     fixtures = {(case[0]["method_id"], case[0]["role"]): case for case in cases}
     if len(fixtures) != len(cases):
         raise ValueError("duplicate primary method-role fixture")
-    library = Path(os.environ["NIRS4ALL_METHODS_LIB"])
+
     shared = {
         "schema_version": 1,
         "sdk": args.sdk,
         "platform": platform.platform(),
         "abi": manifest["abi"],
         "build": manifest["build"],
-        "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+        "library_sha256": manifest["sha256"]
+        if args.sdk == "wasm"
+        else hashlib.sha256(
+            Path(os.environ["NIRS4ALL_METHODS_LIB"]).read_bytes()
+        ).hexdigest(),
         "core": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=HERE, text=True
         ).strip(),
@@ -648,7 +660,11 @@ def main():
         shared["sdk_revision"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=entry.parent, text=True
         ).strip()
-        args.runner = Host(args.sdk, args.runner, entry, manifest)
+        args.runner = (
+            browser
+            if args.sdk == "wasm"
+            else Host(args.sdk, args.runner, entry, manifest)
+        )
     args.output.mkdir(parents=True, exist_ok=True)
 
     def run_case(pair):
@@ -701,7 +717,8 @@ def main():
         (args.output / "records.jsonl").open("w") as stream,
         ThreadPoolExecutor(max_workers=6) as pool,
     ):
-        for row in pool.map(run_case, work):
+        mapper = map if args.sdk == "wasm" else pool.map
+        for row in mapper(run_case, work):
             print(
                 json.dumps({**shared, **row}, allow_nan=False), file=stream, flush=True
             )

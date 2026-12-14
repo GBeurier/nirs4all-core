@@ -191,3 +191,26 @@ runner supplies the live manifest, derives generated IDs using DAG and
 projects nested stack results by producer and identity. The host bindings
 perform the independent fits. Each output directory contains records.jsonl,
 inventory.tsv and index.json. A missing host operation fails the gate.
+
+## Chromium with the Core and Methods WASM modules
+
+Use the native runner and CLI from the commands above. Build Core's
+`bindings/wasm/native` with `npm run build:native` in `bindings/wasm`.
+Install the package dependencies including the IO peer and the built
+`@nirs4all/methods` peer with its staged `dist/n4m.wasm`. Install Python
+Playwright and its Chromium browser in the test environment.
+
+```sh
+python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/wasm" \
+  --sdk wasm --entry tests/parity/catalog/catalog_wasm.mjs
+python tests/parity/catalog/exchange_wasm.py
+```
+
+Playwright serves local modules by import map in an isolated page. Both
+paths use the same loaded Methods module. The direct path creates fresh
+estimators for each explicitly ordered fit. The SDK path consumes the
+shuffled keyed inputs, returns actual DAG results and reloads the fitted
+package for cold prediction. The Rust helper's `--project` mode only
+projects DAG memberships and generated identities. The exchange test loads
+native and browser states in both runtimes and compares predictions for five
+new, target-free rows with an absolute tolerance of 1e-12.
