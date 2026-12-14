@@ -1,9 +1,11 @@
 //! Targeted native-owner gates for Root's pooled cohort. Never skip absent native artifacts.
 use std::path::PathBuf;
 
+use nirs4all::{parse_execution_plan_str, PortableDataset};
+#[cfg(feature = "methods-dynamic")]
 use nirs4all::{
-    parse_execution_plan_str, predict_exported_portable_model_with_library,
-    run_portable_pipeline_with_exported_model, PortableDataset, PortableSession,
+    predict_exported_portable_model_with_library, run_portable_pipeline_with_exported_model,
+    PortableSession,
 };
 use serde_json::{json, Value};
 
@@ -169,6 +171,76 @@ fn training_scope_and_explicit_export_population_survive_session_replay() {
     );
     assert!(evaluated["identities"].get("metadata").is_none());
     assert!(evaluated["identities"].get("provenance").is_none());
+    #[cfg(feature = "methods-dynamic")]
+    check_path_session(recipe, dataset, library);
+    #[cfg(feature = "methods-linked")]
+    {
+        check_linked_replay(&evaluated, &dataset);
+        let ks: Value = serde_json::from_str(include_str!(
+            "parity/fixtures/portable_kennard_stone_snv_pls.json"
+        ))
+        .unwrap();
+        let holdout = nirs4all::portable_execution::run(
+            &json!({"schema_version":1,"definition":ks,"dataset":oracle["dataset"]}),
+            &library,
+        )
+        .unwrap();
+        check_linked_replay(&holdout, &dataset);
+    }
+}
+
+// Linked builds export role states. The path-opening N4MM session is dynamic only.
+#[cfg(feature = "methods-linked")]
+fn check_linked_replay(run: &Value, dataset: &PortableDataset) {
+    use nirs4all::{N4mRolePipeline, RolePredictions, RoleTarget};
+    let selected = &run["owner"]["evidence"]["selected"];
+    let selected = if run["split"]["kind"] == "KennardStone" {
+        &selected["identity"]
+    } else {
+        selected
+    };
+    let steps: Vec<_> = selected["recipe"].as_array().unwrap().iter().map(|step|
+        json!({"class":format!("n4m:{}",step["methodId"].as_str().unwrap()),"params":step["params"]})
+    ).collect();
+    let train: Vec<usize> = serde_json::from_value(run["split"]["trainIndices"].clone()).unwrap();
+    let test: Vec<usize> = serde_json::from_value(run["split"]["testIndices"].clone()).unwrap();
+    let rows = |indices: &[usize]| {
+        indices
+            .iter()
+            .flat_map(|&i| &dataset.x[i * dataset.cols..(i + 1) * dataset.cols])
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let y = RoleTarget::Values {
+        data: train.iter().map(|&i| dataset.y[i]).collect(),
+        cols: 1,
+    };
+    let fit = N4mRolePipeline::fit_recipe(
+        &json!({"pipeline":steps}),
+        &rows(&train),
+        train.len(),
+        dataset.cols,
+        None,
+        &y,
+    )
+    .unwrap();
+    let loaded = N4mRolePipeline::from_json(&fit.to_json(false).unwrap()).unwrap();
+    let RolePredictions::Values { data, .. } =
+        loaded.predict(&rows(&test), test.len(), None).unwrap()
+    else {
+        panic!("expected regression")
+    };
+    let expected: Vec<f64> =
+        serde_json::from_value(run["selected"]["predictions"].clone()).unwrap();
+    assert_eq!(data.len(), expected.len());
+    assert!(data
+        .iter()
+        .zip(expected)
+        .all(|(a, b)| (a - b).abs() < 1e-10));
+}
+
+#[cfg(feature = "methods-dynamic")]
+fn check_path_session(recipe: Value, dataset: PortableDataset, library: PathBuf) {
     let (result, bytes) =
         run_portable_pipeline_with_exported_model(&recipe.to_string(), &dataset, &library).unwrap();
     let predicted = predict_exported_portable_model_with_library(
