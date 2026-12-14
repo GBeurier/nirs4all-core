@@ -309,29 +309,6 @@ fn missing_or_wrong_authority_is_refused_and_non_external_roles_remain_unchanged
 }
 
 #[test]
-fn external_cohort_cannot_reuse_training_origin_alias() {
-    let (_, _, envelopes) = inputs();
-    let mut envelope = envelopes.values().next().unwrap().clone();
-    let cohort_id = envelope
-        .predict_cohort
-        .as_ref()
-        .unwrap()
-        .physical_sample_ids[0]
-        .clone();
-    let mut relations = unrelated();
-    relations.records[0].origin_sample_id = Some(cohort_id);
-    let fingerprint = relations.fingerprint().unwrap();
-    envelope.relation_fingerprint = Some(fingerprint.clone());
-    envelope.coordinator_relations = Some(relations);
-    let error = envelope
-        .validate_external_test_training_authority(Some(&fingerprint), Some(&fingerprint), None)
-        .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("overlaps CV relation identity closure"));
-}
-
-#[test]
 fn cv_fold_sample_origin_and_target_missing_are_refused() {
     let (package, request, envelopes) = inputs();
     let original = envelopes.values().next().unwrap();

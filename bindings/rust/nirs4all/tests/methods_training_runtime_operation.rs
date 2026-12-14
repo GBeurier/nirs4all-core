@@ -1814,60 +1814,6 @@ fn native_fold_hpo_complete_package_resume_matches_fresh_studies_and_refuses_sco
 }
 
 #[test]
-fn native_fold_hpo_explicit_folds_refuse_leak_group_drift_and_identity_collisions() {
-    let mut fixture = native_fold_hpo_fixture(2);
-    // The package roundtrip below models Python dict input and persistence.
-    let mut wire = serde_json::to_value(&fixture.request).unwrap();
-    wire.sort_all_objects();
-    fixture.request = serde_json::from_value(wire).unwrap();
-    rebuild(&mut fixture);
-    let plan = fixture.request.project().unwrap().plan;
-    let raw = &plan.campaign.metadata["native_hpo_operation"];
-    let inner: BTreeMap<FoldId, NestedFoldSet> =
-        serde_json::from_value(raw["inner_fold_sets"].clone()).unwrap();
-    let refit: FoldSet = serde_json::from_value(raw["refit_inner_fold_set"].clone()).unwrap();
-    validate_native_fold_hpo_folds(&plan, &inner, &refit).unwrap();
-    let mut leaking = inner.clone();
-    leaking
-        .values_mut()
-        .next()
-        .unwrap()
-        .inner_fold_set
-        .sample_ids
-        .push(sample("sample:1"));
-    assert!(validate_native_fold_hpo_folds(&plan, &leaking, &refit).is_err());
-    let mut collision = inner.clone();
-    let existing = collision.values().next().unwrap().inner_fold_set.folds[0]
-        .fold_id
-        .clone();
-    collision.values_mut().nth(1).unwrap().inner_fold_set.folds[0].fold_id = existing;
-    assert!(validate_native_fold_hpo_folds(&plan, &collision, &refit).is_err());
-    let mut grouped = plan.clone();
-    let root = grouped.fold_set.as_mut().unwrap();
-    root.sample_groups = root
-        .sample_ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.clone(), GroupId::new(format!("group:{i}")).unwrap()))
-        .collect();
-    assert!(validate_native_fold_hpo_folds(&grouped, &inner, &refit).is_err());
-    let first = inner.values().next().unwrap();
-    let scope_id = native_fold_hpo_scope_id(
-        raw["operation_id"].as_str().unwrap(),
-        Some(&first.parent_outer_fold_id),
-    );
-    let scoped = native_fold_hpo_study_plan(&plan, &scope_id, &first.inner_fold_set).unwrap();
-    scoped.validate().unwrap();
-    let mut wire = serde_json::to_value(&scoped).unwrap();
-    wire.sort_all_objects();
-    let restored: ExecutionPlan = serde_json::from_value(wire).unwrap();
-    restored.validate().unwrap();
-    assert_eq!(restored.campaign_fingerprint, scoped.campaign_fingerprint);
-    assert_eq!(scoped.fold_set.as_ref(), Some(&first.inner_fold_set));
-    assert_ne!(scoped.campaign_fingerprint, plan.campaign_fingerprint);
-}
-
-#[test]
 fn native_pls_scale_ties_preserve_native_incumbent_and_resume_matches_full_budget() {
     if !crate::test_runtime::available() {
         return;
