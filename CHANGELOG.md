@@ -2,6 +2,23 @@
 
 ## 0.8.0
 
+- Core now owns Methods execution, native replay, checkpoint admission,
+  artifact inspection and AOM lowering. Use `nirs4all::methods`,
+  `nirs4all_core.methods` or the `nirs4all/methods/` npm subpaths.
+  The Core CLI provides the native workflows for R and Octave.
+- Follow the [DAG-ML 0.10 wire changes](https://github.com/GBeurier/dag-ml/blob/main/CHANGELOG.md).
+  Read `native_hpo_resume_state`, `native_fold_hpo_state`,
+  `native_hpo_operation`, `native_hpo_resumed_from_package_fingerprint` and
+  `backend_abi`. Variant choices use `native_hpo`. Parallel declarations use
+  `build` and `sequential_cpu_v1`. Recreate studies with retired fields or
+  pre-rename parallel checkpoints. Native HPO and terminal plan fingerprints
+  change. Terminal ports use `procedure_result` and namespaced references.
+- Check native bank identity before dispatch and reject mismatched estimator
+  roles, formats or missing descriptors on load, export and projection.
+  Verify fold studies and checkpoint provenance when reading evidence.
+  Generic host search checks classifier and PCA feasibility at fit entry.
+  Fixed plans retain preflight admission.
+
 - Adopt Methods 1.7 (native ABI 2.29 and `n4m` 0.7), DAG-ML 0.10 and
   DMD 0.3. IO 0.5 and Formats 0.4 keep the IO bridge on a single DMD
   and Formats series. New fits use the updated Methods catalog and numerical
@@ -12,7 +29,7 @@
 - Use DAG-ML's numeric-view provider API and admit each fold set once per
   Core boundary using the campaign and split leakage policies together.
 - JavaScript/WASM: `runBrowserPipeline` forwards the IO `wavelength` axis of
-  the source and an optional `onTrainingAugmentation` callback to the DAG-ML
+  the source and an optional `onTrainingAugmentation` callback to the Core
   Methods estimator controller. A regressor's Methods `train_augmentation`
   step can then use axis-dependent augmenters, and the caller receives the
   controller's per-fold and refit augmentation receipts.
