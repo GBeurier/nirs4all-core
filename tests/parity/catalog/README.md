@@ -167,3 +167,27 @@ trained envelope and returns N4MM bytes for eligible scalar affine stacks.
 Only this optional compression check uses an error budget of
 `1e-12 * (1 + abs(graph_prediction))` because flattening affine maps changes
 the order of operations. The comparisons with the uncompressed graph are exact.
+
+## Installed R and Octave
+
+Build R's `n4m` and Octave's `+n4m` against the same full Methods image.
+Install the R SDK in the active library and add both Octave namespaces to
+the search path. With the CLI, runner and crosswalk above, run
+
+```sh
+export N4M_LIBRARY_PATH="$NIRS4ALL_METHODS_LIB"
+export OCTAVE_PATH="$PWD/bindings/matlab:$PWD/../nirs4all-methods/bindings/matlab"
+python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/r" \
+  --sdk r --entry ../nirs4all-r/tests/qualification/catalog.R
+python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/octave" \
+  --sdk octave --entry tests/parity/catalog/catalog_octave.m
+```
+
+Each worker calls its own public SDK and direct binding. The common driver
+preserves the original JSON tokens for SDK requests and supplies Octave
+with binary64 arrays for the independent direct inputs and replay probes.
+This avoids rounding differences from Octave's decimal decoder. The Rust
+runner supplies the live manifest, derives generated IDs using DAG and
+projects nested stack results by producer and identity. The host bindings
+perform the independent fits. Each output directory contains records.jsonl,
+inventory.tsv and index.json. A missing host operation fails the gate.

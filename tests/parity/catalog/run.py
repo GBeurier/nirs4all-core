@@ -398,6 +398,8 @@ def compare_data(row, fits):
 
 
 def invoke(runner, message):
+    if callable(runner):
+        return runner(message)
     reply = json.loads(
         subprocess.check_output([runner], input=json.dumps(message), text=True)
     )
@@ -615,7 +617,11 @@ def main():
     scope.add_argument(
         "--generic", action="store_true", help="require every generic method and role"
     )
+    parser.add_argument("--sdk", default="rust", choices=("rust", "r", "octave"))
+    parser.add_argument("--entry", type=Path, help="host runner script")
     args = parser.parse_args()
+    if args.sdk != "rust" and args.entry is None:
+        parser.error("--entry is required for R and Octave")
     manifest = json.loads(subprocess.check_output([args.runner, "--manifest"]))
     rows = list(inventory(json.loads(args.crosswalk.read_text()), manifest))
     cases = json.loads((HERE / "baseline.json").read_text())
@@ -626,7 +632,7 @@ def main():
     library = Path(os.environ["NIRS4ALL_METHODS_LIB"])
     shared = {
         "schema_version": 1,
-        "sdk": "rust",
+        "sdk": args.sdk,
         "platform": platform.platform(),
         "abi": manifest["abi"],
         "build": manifest["build"],
@@ -635,6 +641,14 @@ def main():
             ["git", "rev-parse", "HEAD"], cwd=HERE, text=True
         ).strip(),
     }
+    if args.sdk != "rust":
+        from hosts import Host
+
+        entry = args.entry.resolve()
+        shared["sdk_revision"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=entry.parent, text=True
+        ).strip()
+        args.runner = Host(args.sdk, args.runner, entry, manifest)
     args.output.mkdir(parents=True, exist_ok=True)
 
     def run_case(pair):
@@ -724,7 +738,7 @@ def main():
             "method_id",
             "role",
             "route",
-            "rust_parity",
+            f"{args.sdk}_parity",
             "fold_locality",
             "required_inputs",
             sep="\t",

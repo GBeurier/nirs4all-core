@@ -168,15 +168,7 @@ fn direct(case: &Value, data: Direct) -> Output {
             }
             // DAG owns generated identities. Reconstruct them from the
             // direct native parent indices and weights, independent of Core.
-            let parents: Vec<dag_ml_core::SampleId> =
-                serde_json::from_value(result["parents"].clone())?;
-            let mixing: Option<Vec<dag_ml_core::runtime::AugmentationMix>> =
-                serde_json::from_value(result["mixing"].clone())?;
-            result["generated_ids"] = json!(dag_ml_core::runtime::generated_sample_ids(
-                &dag_ml_core::NodeId::new("transform:0")?,
-                &parents,
-                mixing.as_deref()
-            )?);
+            generated_ids(&mut result)?;
             return Ok(result);
         }
         let probe_data = probe.concat();
@@ -234,6 +226,18 @@ fn direct(case: &Value, data: Direct) -> Output {
     Err("missing model".into())
 }
 
+fn generated_ids(result: &mut Value) -> Result<(), Box<dyn Error>> {
+    let parents: Vec<dag_ml_core::SampleId> = serde_json::from_value(result["parents"].clone())?;
+    let mixing: Option<Vec<dag_ml_core::runtime::AugmentationMix>> =
+        serde_json::from_value(result["mixing"].clone())?;
+    result["generated_ids"] = json!(dag_ml_core::runtime::generated_sample_ids(
+        &dag_ml_core::NodeId::new("transform:0")?,
+        &parents,
+        mixing.as_deref()
+    )?);
+    Ok(())
+}
+
 fn cell(operation: impl FnOnce() -> Output) -> Value {
     let start = std::time::Instant::now();
     let mut cell = match operation() {
@@ -255,6 +259,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let input: Value = serde_json::from_reader(std::io::stdin())?;
+    // Host results are projected without executing a Rust Methods comparator.
+    if std::env::args().nth(1).as_deref() == Some("--project") {
+        if let Some(record) = input.get("stack") {
+            println!("{}", stack::project(record, &input["replay"])?);
+        } else {
+            let mut rows = input;
+            for row in rows.as_array_mut().ok_or("missing augmentation results")? {
+                generated_ids(row)?;
+            }
+            println!("{rows}");
+        }
+        return Ok(());
+    }
     if input["schema_version"] != 1 {
         return Err("unknown runner version".into());
     }

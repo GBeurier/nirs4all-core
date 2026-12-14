@@ -57,6 +57,34 @@ pub fn direct_run(case: &Value, data: Direct) -> Output {
 }
 
 pub fn sdk(case: &Value, record: &Value, path: &std::path::Path) -> Output {
+    let source = &case["dataset"]["dataset"];
+    let replay = nirs4all::pipeline_workflow::predict_pipeline(
+        &json!({"model":record,"sample_ids":source["sample_ids"],"x":source["sources"][0]["array"]["values"]}),
+        path,
+        "cold",
+    )?;
+    let deployed = &replay["outputs"][0]["predictions"][0];
+    let bytes = nirs4all::pipeline_workflow::export_stack_affine(record, path)?;
+    let ctx = Context::new()?;
+    let x: Vec<Vec<f64>> = serde_json::from_value(source["sources"][0]["array"]["values"].clone())?;
+    let pred = n4m::Model::import_n4mm(&ctx, &bytes)?.predict(
+        &ctx,
+        MatrixRef::row_major(&x.concat(), x.len(), x[0].len())?,
+    )?;
+    for (i, p) in pred.data.iter().enumerate() {
+        let expected = deployed["values"][i][0]
+            .as_f64()
+            .ok_or("missing deployed value")?;
+        if !p.is_finite() || (p - expected).abs() > 1e-12 * (1. + expected.abs()) {
+            return Err("compressed stack prediction differs".into());
+        }
+    }
+    project(record, &replay)
+}
+
+// The same projection also accepts records returned by other public SDKs.
+// Only DAG-ML knows how to reconstruct the nested FoldSets.
+pub fn project(record: &Value, replay: &Value) -> Output {
     let plan: dag_ml_core::ExecutionPlan =
         serde_json::from_value(record["package"]["effective_plan"].clone())?;
     let nested = dag_ml_core::runtime::nested_stacking_campaign_plans(&plan)?;
@@ -65,12 +93,6 @@ pub fn sdk(case: &Value, record: &Value, path: &std::path::Path) -> Output {
     };
     let mut scopes = vec![stack.refit_fold_set.as_ref().ok_or("missing refit folds")?];
     scopes.extend(stack.outer_scopes.iter().map(|f| &f.inner.inner_fold_set));
-    let source = &case["dataset"]["dataset"];
-    let replay = nirs4all::pipeline_workflow::predict_pipeline(
-        &json!({"model":record,"sample_ids":source["sample_ids"],"x":source["sources"][0]["array"]["values"]}),
-        path,
-        "cold",
-    )?;
     let outcome = &record["training_outcome"];
     let final_fit = &outcome["outputs"][0]["predictions"][0];
     let deployed = &replay["outputs"][0]["predictions"][0];
@@ -93,21 +115,6 @@ pub fn sdk(case: &Value, record: &Value, path: &std::path::Path) -> Output {
             .collect::<Result<Vec<_>, &str>>()?;
         Ok(json!(values))
     };
-    let bytes = nirs4all::pipeline_workflow::export_stack_affine(record, path)?;
-    let ctx = Context::new()?;
-    let x: Vec<Vec<f64>> = serde_json::from_value(source["sources"][0]["array"]["values"].clone())?;
-    let pred = n4m::Model::import_n4mm(&ctx, &bytes)?.predict(
-        &ctx,
-        MatrixRef::row_major(&x.concat(), x.len(), x[0].len())?,
-    )?;
-    for (i, p) in pred.data.iter().enumerate() {
-        let expected = deployed["values"][i][0]
-            .as_f64()
-            .ok_or("missing deployed value")?;
-        if !p.is_finite() || (p - expected).abs() > 1e-12 * (1. + expected.abs()) {
-            return Err("compressed stack prediction differs".into());
-        }
-    }
     let mut results = vec![];
     for (i, scope) in scopes.iter().enumerate() {
         let membership = scope
