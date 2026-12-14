@@ -386,6 +386,11 @@ pub(crate) fn execute_dataset_package_methods_training(
     controllers
         .register(Box::new(MethodsPlsController::new(runtime.clone())))
         .map_err(|error| error.to_string())?;
+    controllers
+        .register(Box::new(crate::methods::MethodsRidgeController::new(
+            runtime.clone(),
+        )))
+        .map_err(|error| error.to_string())?;
     if let Some(study) = training_request
         .campaign
         .metadata

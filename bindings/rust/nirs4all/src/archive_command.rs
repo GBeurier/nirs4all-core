@@ -75,6 +75,8 @@ fn options(
             | "training-result-view"
             | "procedure-results-content-types"
             | "procedure-charts-run"
+            | "numerical-procedure-run"
+            | "stack-export-affine"
             | "experiment-open"
             | "experiment-save"
             | "publish-directory"
@@ -106,6 +108,9 @@ fn options(
         "publish-directory" => &["input", "destination", "output"],
         "workflow-load" | "training-result-view" => &["archive", "output"],
         "procedure-results-content-types" => &["output"],
+        "stack-export-affine" | "numerical-procedure-run" => {
+            &["input", "output", "methods-library"]
+        }
         "procedure-charts-run" => &[
             "input",
             "recipe",
@@ -646,6 +651,25 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
     if command == "training-result-view" {
         return training_result_view(values);
     }
+    if command == "stack-export-affine" {
+        let model =
+            serde_json::from_str(&read_json_transport(Path::new(required(values, "input")?))?)?;
+        let bytes = crate::pipeline_workflow::export_stack_affine(
+            &model,
+            Path::new(required(values, "methods-library")?),
+        )?;
+        return emit_json(values, &json!({"n4mm":bytes}));
+    }
+    if command == "numerical-procedure-run" {
+        let library = Path::new(required(values, "methods-library")?);
+        crate::methods::configure_methods_runtime_for_source(library)?;
+        let request =
+            serde_json::from_str(&read_json_transport(Path::new(required(values, "input")?))?)?;
+        return emit_json(
+            values,
+            &crate::procedure_charts::run_numerical_procedure(&request)?,
+        );
+    }
     if command == "procedure-charts-run" {
         return procedure_charts_run(values);
     }
@@ -795,7 +819,13 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
                 let run_id = text_option(values, "run-id")?;
                 if command == "pipeline-retrain" {
                     crate::pipeline_workflow::validate_pipeline(model)?;
-                    let mut retrain = json!({"dataset":record["dataset"], "pipeline":model["config"]["pipeline"]});
+                    let key = if model["config"].get("stack").is_some() {
+                        "stack"
+                    } else {
+                        "pipeline"
+                    };
+                    let mut retrain =
+                        json!({"dataset":record["dataset"], (key):model["config"][key]});
                     if let Some(operands) = record.get("operands") {
                         retrain["operands"] = operands.clone();
                     }

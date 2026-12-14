@@ -890,7 +890,7 @@ pub(crate) fn compose_methods_archive_matrix_predict(
 pub(crate) fn compose_methods_matrix_predict(
     package: &PortablePredictorPackage,
     input: MethodsArchiveMatrixPredictRequest,
-    allow_class_labels: bool,
+    product_pipeline: bool,
 ) -> Result<MethodsArchiveMatrixPredictComposition, NativeMethodsReplayError> {
     package.validate().map_err(|error| {
         replay_error(format!("DAG-ML rejected Core Archive V2 package: {error}"))
@@ -902,7 +902,7 @@ pub(crate) fn compose_methods_matrix_predict(
     };
     if binding.prediction_source != PredictionSource::FinalRefit
         || (binding.prediction_kind != PredictionKind::RegressionPoint
-            && !(allow_class_labels && binding.prediction_kind == PredictionKind::ClassLabel))
+            && !(product_pipeline && binding.prediction_kind == PredictionKind::ClassLabel))
     {
         return Err(replay_error(
             "Archive V2 matrix prediction requires one final-refit regression-point binding",
@@ -967,8 +967,31 @@ pub(crate) fn compose_methods_matrix_predict(
             ))
         })?;
 
-    require_exactly_one_matrix_data_requirement(package.execution_bundle.data_requirements.len())?;
-    let requirement = &package.execution_bundle.data_requirements[0];
+    let requirements = &package.execution_bundle.data_requirements;
+    if product_pipeline
+        && package
+            .template
+            .campaign
+            .metadata
+            .contains_key("native_stack_recipe")
+    {
+        let first = requirements
+            .first()
+            .ok_or_else(|| replay_error("stack lacks data requirements"))?;
+        if requirements.iter().any(|r| {
+            r.schema_fingerprint != first.schema_fingerprint
+                || r.plan_fingerprint != first.plan_fingerprint
+                || r.feature_set_id != first.feature_set_id
+                || r.output_representation != first.output_representation
+        }) {
+            return Err(replay_error(
+                "stack requires one shared numeric feature source",
+            ));
+        }
+    } else {
+        require_exactly_one_matrix_data_requirement(requirements.len())?;
+    }
+    let requirement = &requirements[0];
     let mut data_envelopes = BTreeMap::new();
     let mut methods_inputs = BTreeMap::new();
     requirement.validate().map_err(|error| {
@@ -1012,8 +1035,10 @@ pub(crate) fn compose_methods_matrix_predict(
             false,
         )
         .map_err(|error| replay_error(format!("DAG-ML rejected derived Methods input: {error}")))?;
-    data_envelopes.insert(key.clone(), envelope);
-    methods_inputs.insert(key, dataset);
+    for requirement in requirements {
+        data_envelopes.insert(requirement.key(), envelope.clone());
+        methods_inputs.insert(requirement.key(), dataset.clone());
+    }
 
     let mut request = TrainingReplayRequest {
         schema_version: TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,

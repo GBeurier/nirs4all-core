@@ -61,6 +61,10 @@ use crate::n4a::{
 };
 use crate::n4a_physical::N4aMemoryBudget;
 
+#[path = "numerical_procedure.rs"]
+pub mod numerical_procedure;
+pub use numerical_procedure::{run_numerical_procedure, NumericalProcedure};
+
 /// Default identity of the Rust chart controller. A recipe names the controller
 /// in its chart steps' `metadata.controller_id`; the host takes that name.
 pub const METHODS_PROCEDURE_CHART_CONTROLLER_ID: &str = "controller:methods.rust.diagnostic-chart";

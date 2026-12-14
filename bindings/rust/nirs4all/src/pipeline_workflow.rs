@@ -3,7 +3,10 @@
 //! DAG assembles the request; this module supplies the native manifests.
 #[path = "pipeline_result.rs"]
 mod pipeline_result;
+#[path = "stack_recipe.rs"]
+mod stack_recipe;
 pub use pipeline_result::*;
+pub use stack_recipe::{export_stack_affine, run_stack, StackKind, StackRecipe};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -235,6 +238,9 @@ pub fn run_pipeline(
     library: &Path,
     run_id: &str,
 ) -> Result<Value, String> {
+    if record.get("stack").is_some() {
+        return run_stack(record, source_id, library, run_id);
+    }
     run_pipeline_with_contract(record, source_id, library, run_id, None)
 }
 

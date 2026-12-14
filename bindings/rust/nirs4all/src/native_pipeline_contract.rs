@@ -5,6 +5,7 @@ pub use crate::methods_contracts::{NativePipelineRecipe, NativePipelineStep};
 
 /// Validate the product envelope and its signed upstream package/outcome closure.
 pub fn validate_pipeline(record: &Value) -> Result<dag_ml_core::PortablePredictorPackage, String> {
+    let stack = record["schema"] == "nirs4all.native-stack.v1";
     let keys = [
         "schema",
         "schema_version",
@@ -15,7 +16,7 @@ pub fn validate_pipeline(record: &Value) -> Result<dag_ml_core::PortablePredicto
     if record
         .as_object()
         .is_none_or(|o| o.len() != keys.len() || keys.iter().any(|k| !o.contains_key(*k)))
-        || record["schema"] != "nirs4all.native-pipeline.v1"
+        || (!stack && record["schema"] != "nirs4all.native-pipeline.v1")
         || record["schema_version"] != 1
     {
         return Err("unsupported native pipeline envelope".into());
@@ -37,6 +38,54 @@ pub fn validate_pipeline(record: &Value) -> Result<dag_ml_core::PortablePredicto
         return Err("pipeline package differs from its native training outcome".into());
     }
     let config = &record["config"];
+    if stack {
+        let campaign = &package.template.campaign;
+        if config
+            .as_object()
+            .is_none_or(|o| o.len() != 2 || !o.contains_key("stack"))
+            || campaign.metadata.get("native_stack_recipe") != Some(&config["stack"])
+            || campaign
+                .data_bindings
+                .values()
+                .flatten()
+                .any(|b| b.source_ids.len() != 1 || config["source_id"] != b.source_ids[0])
+        {
+            return Err("stack or source differs from signed recipe".into());
+        }
+        let bases = config["stack"]["bases"]
+            .as_array()
+            .ok_or("missing stack bases")?;
+        let nodes = &package.template.graph.nodes;
+        if bases.len() < 2
+            || nodes.len() != bases.len() + 1
+            || nodes.last().is_none_or(|n| {
+                n.id.as_str() != "model:ridge"
+                    || n.params.get("ridge_lambda") != config["stack"].get("ridge_lambda")
+                    || n.metadata
+                        .get("dsl_inner_cv")
+                        .and_then(|cv| cv.get("n_splits"))
+                        != config["stack"].get("inner_folds")
+            })
+        {
+            return Err("stack differs from fitted graph".into());
+        }
+        let targets = &package
+            .output_bindings
+            .first()
+            .ok_or("missing stack output")?
+            .target_names;
+        for (i, (base, node)) in bases.iter().zip(nodes).enumerate() {
+            let step: NativePipelineStep =
+                serde_json::from_value(base.clone()).map_err(|e| e.to_string())?;
+            if node.id.as_str() != format!("model:base:{i:020}")
+                || step.role != "regressor"
+                || node.params != step.bound_params(targets)?
+            {
+                return Err("stack base differs from fitted graph".into());
+            }
+        }
+        return Ok(package);
+    }
     let recipe: NativePipelineRecipe =
         serde_json::from_value(config["pipeline"].clone()).map_err(|e| e.to_string())?;
     if recipe.steps.is_empty()
