@@ -50,7 +50,39 @@ pub(crate) struct MethodsTrainingInputJson {
     x: Vec<Vec<f64>>,
     #[serde(default)]
     y: Option<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    y_validity_masks: Option<Vec<Vec<bool>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operands: Option<nirs4all::methods::MethodsDatasetOperands>,
     target_names: Vec<String>,
+}
+
+fn prepare_inputs<'a>(
+    mut inputs: BTreeMap<String, MethodsTrainingInputJson>,
+    require_targets: bool,
+    bindings: &[DataBinding],
+    envelopes: impl Fn(&str) -> Option<&'a SampleRelationSet>,
+) -> dag_ml_core::Result<(
+    BTreeMap<String, NumericView>,
+    nirs4all::methods::MethodsOperandBindings,
+)> {
+    let mut store = BTreeMap::new();
+    for binding in bindings {
+        let key = dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name);
+        if let Some(input) = inputs.get_mut(&key) {
+            let mut data = input.operands.take().unwrap_or_default();
+            data.population.extend(input.sample_ids.iter().cloned());
+            data.prepare(envelopes(&key).unwrap_or(&SampleRelationSet {
+                records: Vec::new(),
+            }))?;
+            store.insert(key, std::sync::Arc::new(data));
+        }
+    }
+    let views = inputs
+        .into_iter()
+        .map(|(key, input)| Ok((key, methods_dataset_from_json(input, require_targets)?)))
+        .collect::<dag_ml_core::Result<_>>()?;
+    Ok((views, store))
 }
 
 /// Strict X-only payload for the closed Methods terminal-prediction facade.
@@ -77,6 +109,7 @@ struct MethodsPredictInputJson {
 pub(crate) struct MethodsInputProvider<P> {
     inner: P,
     inputs: BTreeMap<String, NumericView>,
+    indices: BTreeMap<String, BTreeMap<SampleId, usize>>,
 }
 
 /// The W1 training lane's envelope-attested Methods provider.
@@ -142,21 +175,34 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
             // REFIT demand it again at the exact scheduler request below.
             dataset.validate(&format!("native Methods input `{key}`"), false)?;
         }
-        Ok(Self { inner, inputs })
+        let indices = inputs
+            .iter()
+            .map(|(key, data)| {
+                (
+                    key.clone(),
+                    data.sample_ids
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, id)| (id, i))
+                        .collect(),
+                )
+            })
+            .collect();
+        Ok(Self {
+            inner,
+            inputs,
+            indices,
+        })
     }
 
     fn dataset_for_view(
         dataset: &NumericView,
+        index_by_id: &BTreeMap<SampleId, usize>,
         sample_ids: &[SampleId],
         require_targets: bool,
         label: &str,
     ) -> dag_ml_core::Result<NumericView> {
-        let index_by_id = dataset
-            .sample_ids
-            .iter()
-            .enumerate()
-            .map(|(index, sample_id)| (sample_id, index))
-            .collect::<BTreeMap<_, _>>();
         let indices = sample_ids
             .iter()
             .map(|sample_id| {
@@ -188,7 +234,10 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
             None => None,
         };
         Ok(NumericView {
-            y_validity_masks: None,
+            y_validity_masks: dataset
+                .y_validity_masks
+                .as_ref()
+                .map(|masks| indices.iter().map(|i| masks[*i].clone()).collect()),
             sample_ids: sample_ids.to_vec(),
             x: select(&dataset.x),
             y,
@@ -200,10 +249,14 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
         request.validate()?;
         if !matches!(
             request.phase,
-            dag_ml_core::Phase::FitCv | dag_ml_core::Phase::Refit | dag_ml_core::Phase::Predict
+            dag_ml_core::Phase::Plan
+                | dag_ml_core::Phase::FitCv
+                | dag_ml_core::Phase::Refit
+                | dag_ml_core::Phase::Predict
         ) {
             return Err(dag_ml_core::DagMlError::RuntimeValidation(
-                "native Methods provider supports FIT_CV, REFIT, and PREDICT only".to_string(),
+                "native Methods provider supports PLAN, FIT_CV, REFIT, and PREDICT only"
+                    .to_string(),
             ));
         }
         if request.identity.is_none() {
@@ -233,6 +286,7 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
         let prediction = match &request.prediction_view {
             Some(view) => Some(Self::dataset_for_view(
                 dataset,
+                &self.indices[&key],
                 view.sample_ids.as_deref().ok_or_else(|| {
                     dag_ml_core::DagMlError::RuntimeValidation(
                         "native Methods training prediction view lacks scheduler-selected sample identities".to_string(),
@@ -244,7 +298,13 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
             None => None,
         };
         Ok(NumericViewData {
-            fit: Self::dataset_for_view(dataset, fit_ids, requires_targets, "fit")?,
+            fit: Self::dataset_for_view(
+                dataset,
+                &self.indices[&key],
+                fit_ids,
+                requires_targets,
+                "fit",
+            )?,
             prediction,
         })
     }
@@ -794,17 +854,18 @@ pub fn execute_methods_training_json(
         methods_inputs_json,
         "native Methods training input map",
     )?;
-    let inputs = raw_inputs
-        .into_iter()
-        .map(|(key, input)| Ok((key, methods_dataset_from_json(input, true)?)))
-        .collect::<dag_ml_core::Result<BTreeMap<_, _>>>()
-        .map_err(py_core_error)?;
+    let (inputs, operands) = prepare_inputs(raw_inputs, true, &bindings, |key| {
+        envelopes
+            .get(key)
+            .and_then(|e| e.coordinator_relations.as_ref())
+    })
+    .map_err(py_core_error)?;
     let data_provider = PyMethodsPlsTrainingProvider::attested(bindings, envelopes, inputs)
         .map_err(py_core_error)?;
     let runtime =
         runtime_from_source(std::path::Path::new(methods_library_path)).map_err(py_core_error)?;
     let mut controllers = RuntimeControllerRegistry::new();
-    register_methods_training_controllers(&projection, runtime, &mut controllers)
+    register_methods_training_controllers(&projection, runtime, &mut controllers, operands)
         .map_err(py_core_error)?;
     let run_id = RunId::new(run_id).map_err(py_core_error)?;
     let bundle_id = BundleId::new(bundle_id).map_err(py_core_error)?;
@@ -1728,6 +1789,8 @@ fn methods_predict_dataset_from_json(
             sample_ids: input.sample_ids,
             x: input.x,
             y: None,
+            operands: None,
+            y_validity_masks: None,
             target_names: input.target_names,
         },
         false,
@@ -1992,17 +2055,19 @@ pub fn execute_methods_portable_full_refit_json(
         methods_inputs_json,
         "native Methods full refit input map",
     )?;
-    let inputs = raw_inputs
-        .into_iter()
-        .map(|(key, input)| Ok((key, methods_dataset_from_json(input, true)?)))
-        .collect::<dag_ml_core::Result<BTreeMap<_, _>>>()
-        .map_err(py_core_error)?;
+    let (inputs, operands) = prepare_inputs(raw_inputs, true, &bindings, |key| {
+        envelopes
+            .get(key)
+            .and_then(|e| e.coordinator_relations.as_ref())
+    })
+    .map_err(py_core_error)?;
     let data_provider = PyMethodsPlsTrainingProvider::attested(bindings, envelopes, inputs)
         .map_err(py_core_error)?;
     let runtime =
         runtime_from_source(std::path::Path::new(methods_library_path)).map_err(py_core_error)?;
     let mut controllers = RuntimeControllerRegistry::new();
-    nirs4all::methods::register_methods(&mut controllers, runtime).map_err(py_core_error)?;
+    nirs4all::methods::register_methods_with_operands(&mut controllers, runtime, operands)
+        .map_err(py_core_error)?;
     let run_id = RunId::new(run_id).map_err(py_core_error)?;
     let bundle_id = BundleId::new(bundle_id).map_err(py_core_error)?;
     let package_id = package_id.to_string();
@@ -2049,14 +2114,16 @@ fn register_methods_training_controllers(
     projection: &dag_ml_core::TrainingContractProjection,
     runtime: nirs4all::methods::MethodsRuntime,
     controllers: &mut RuntimeControllerRegistry,
+    operands: nirs4all::methods::MethodsOperandBindings,
 ) -> dag_ml_core::Result<()> {
     match methods_hpo_controller_id(&projection.plan.campaign.metadata)? {
-        Some(hpo_controller_id) => nirs4all::methods::register_methods_runtime_controllers(
+        Some(hpo_controller_id) => nirs4all::methods::register_methods_runtime_with_operands(
             controllers,
             hpo_controller_id,
             runtime,
+            operands,
         ),
-        None => nirs4all::methods::register_methods(controllers, runtime),
+        None => nirs4all::methods::register_methods_with_operands(controllers, runtime, operands),
     }
 }
 
@@ -2141,8 +2208,13 @@ pub(crate) fn methods_dataset_from_json(
         .into_iter()
         .map(SampleId::new)
         .collect::<dag_ml_core::Result<Vec<_>>>()?;
+    if input.operands.is_some() {
+        return Err(CoreDagMlError::RuntimeValidation(
+            "this profile does not bind additional Methods operands".into(),
+        ));
+    }
     let dataset = NumericView {
-        y_validity_masks: None,
+        y_validity_masks: input.y_validity_masks,
         sample_ids,
         x: rows_to_matrix(input.x, "x")?,
         y: input.y.map(|rows| rows_to_matrix(rows, "y")).transpose()?,
@@ -2495,13 +2567,13 @@ pub fn run_cv_refit_methods_in_process<'py>(
         .values()
         .flat_map(|node_plan| node_plan.data_bindings.iter().cloned())
         .collect::<Vec<_>>();
-    let inputs = parse_strict_json::<BTreeMap<String, MethodsTrainingInputJson>>(
+    let raw = parse_strict_json::<BTreeMap<String, MethodsTrainingInputJson>>(
         methods_inputs_json,
         "native Methods CV/REFIT input map",
-    )?
-    .into_iter()
-    .map(|(key, input)| Ok((key, methods_dataset_from_json(input, false)?)))
-    .collect::<dag_ml_core::Result<BTreeMap<_, _>>>()
+    )?;
+    let (inputs, operands) = prepare_inputs(raw, false, &bindings, |_| {
+        campaign.envelope.coordinator_relations.as_ref()
+    })
     .map_err(py_core_error)?;
     let data_provider = MethodsInputProvider::new(
         InMemoryDataProvider::with_envelope(
@@ -2514,7 +2586,7 @@ pub fn run_cv_refit_methods_in_process<'py>(
     )
     .map_err(py_core_error)?;
     let mut runtime_controllers = RuntimeControllerRegistry::new();
-    nirs4all::methods::register_methods(&mut runtime_controllers, runtime)
+    nirs4all::methods::register_methods_with_operands(&mut runtime_controllers, runtime, operands)
         .map_err(py_core_error)?;
 
     let (run, payloads) = py

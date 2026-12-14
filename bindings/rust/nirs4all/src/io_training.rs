@@ -369,7 +369,19 @@ pub(crate) fn execute_dataset_package_methods_training(
     let runtime = configure_methods_runtime_for_source(methods_library_path)
         .map_err(|error| error.to_string())?;
     let mut controllers = RuntimeControllerRegistry::new();
-    crate::methods::register_methods_estimator_controllers(&mut controllers, runtime.clone())
+    let operands = training_request
+        .campaign
+        .data_bindings
+        .values()
+        .flatten()
+        .map(|binding| {
+            (
+                dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name),
+                provider.operands.clone(),
+            )
+        })
+        .collect();
+    crate::methods::register_estimators_with_operands(&mut controllers, runtime.clone(), operands)
         .map_err(|error| error.to_string())?;
     controllers
         .register(Box::new(MethodsPlsController::new(runtime.clone())))

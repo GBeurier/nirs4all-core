@@ -110,6 +110,12 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
         return Err(fail());
     }
     let last = nodes.len() - 1;
+    let names = package["template"]["campaign"]["metadata"]
+        .get("native_pipeline_target_names")
+        .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
+        .transpose()
+        .map_err(|_| fail())?
+        .unwrap_or_default();
     let mut ids = Vec::with_capacity(nodes.len());
     for (i, step) in recipe.steps.iter().enumerate() {
         let final_node = i == last;
@@ -127,8 +133,7 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
         } else {
             format!("transform:{i}")
         };
-        let mut params = step.params.clone();
-        params.insert("method_id".into(), Value::String(step.method_id.clone()));
+        let params = step.bound_params(&names)?;
         let params = serde_json::to_value(params).map_err(|_| fail())?;
         let node = &nodes[i];
         let plan = plans.get(&id).ok_or_else(fail)?;
@@ -152,7 +157,9 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
                 {
                     return false;
                 }
-                let mut effective = step.params.clone();
+                let Ok(mut effective) = step.bound_params(&names) else {
+                    return false;
+                };
                 effective.extend(candidate.clone());
                 effective.insert("method_id".into(), Value::String(step.method_id.clone()));
                 serde_json::to_value(effective).is_ok_and(|value| value == plan["params"])
@@ -266,6 +273,8 @@ mod tests {
                 method_id: "models.regularized.ridge".into(),
                 role: "regressor".into(),
                 params: BTreeMap::new(),
+                fit_inputs: BTreeMap::new(),
+                allow_training_rows_in_artifact: false,
             }],
             candidates: vec![BTreeMap::new()],
         };

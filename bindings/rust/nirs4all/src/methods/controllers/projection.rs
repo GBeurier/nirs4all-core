@@ -1,0 +1,747 @@
+//! Project auxiliary data only after the scheduler, filters and target masks
+//! have fixed the fit matrix. Feature handles retain identities, never fold indices.
+use super::*;
+use crate::methods::{
+    AxisRef, Columns, DomainMode, FitDeclarations, MethodsDatasetOperands, RowOperand,
+};
+use dag_ml_core::SampleId;
+use serde_json::Value;
+
+fn invalid(reason: impl Into<String>) -> DagMlError {
+    DagMlError::RuntimeValidation(reason.into())
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Layout {
+    pub data: Arc<MethodsDatasetOperands>,
+    columns: Option<Vec<String>>,
+    blocks: Option<Vec<i64>>,
+    parents: BTreeMap<String, String>,
+    paired: BTreeMap<String, Arc<BTreeMap<String, Vec<f64>>>>,
+}
+
+impl Layout {
+    pub fn raw(data: Arc<MethodsDatasetOperands>, rows: &NumericView) -> Result<Self> {
+        let width = rows.x.cols;
+        let columns = if data.feature_ids.is_empty() {
+            (0..width).map(|i| format!("x{i}")).collect()
+        } else {
+            data.feature_ids.clone()
+        };
+        if columns.len() != width {
+            return Err(invalid("feature identity width mismatch"));
+        }
+        let mut layout = Self {
+            data,
+            columns: Some(columns),
+            blocks: Some(vec![width as i64]),
+            ..Self::default()
+        };
+        for (name, domain) in &layout.data.domains {
+            if domain.mode != DomainMode::Paired {
+                continue;
+            }
+            let mut selected = BTreeMap::new();
+            for id in &rows.sample_ids {
+                // Rows removed by subsequent masks or filters need no paired observation.
+                if let Ok(row) = layout.get(&domain.rows, id) {
+                    selected.insert(id.to_string(), row.clone());
+                }
+            }
+            layout.paired.insert(name.clone(), Arc::new(selected));
+        }
+        Ok(layout)
+    }
+
+    pub fn transformed(
+        &self,
+        method: &NativeMethod,
+        estimator: &Estimator,
+        ctx: &Context,
+        fit: &NumericView,
+        out_width: usize,
+    ) -> Result<Self> {
+        let mut layout = self.clone();
+        if method.capabilities.contains("selected_indices") {
+            let indices = estimator
+                .selected_indices()
+                .map_err(|e| native_error("selected_indices", e))?;
+            if indices.len() != out_width {
+                return Err(invalid("selector identity count mismatch"));
+            }
+            if let Some(ids) = &self.columns {
+                layout.columns = Some(
+                    indices
+                        .iter()
+                        .map(|i| {
+                            ids.get(*i as usize)
+                                .cloned()
+                                .ok_or_else(|| invalid("selector index outside source"))
+                        })
+                        .collect::<Result<_>>()?,
+                );
+            }
+            layout.blocks = if let Some(blocks) = &self.blocks {
+                let labels = blocks
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, n)| std::iter::repeat_n(i as i64, *n as usize))
+                    .collect::<Vec<_>>();
+                let projected = indices
+                    .iter()
+                    .map(|i| {
+                        labels
+                            .get(*i as usize)
+                            .copied()
+                            .ok_or_else(|| invalid("selector index outside blocks"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                contiguous(&projected).ok()
+            } else {
+                None
+            };
+        } else if !method.capabilities.contains("column_aligned") || fit.x.cols != out_width {
+            layout.columns = None;
+            layout.blocks = None;
+        }
+        for (name, table) in &mut layout.paired {
+            let ids = fit
+                .sample_ids
+                .iter()
+                .filter(|id| table.contains_key(id.as_str()))
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                continue;
+            }
+            let flat = ids
+                .iter()
+                .flat_map(|id| table[id.as_str()].iter().copied())
+                .collect::<Vec<_>>();
+            let x = MatrixRef::row_major(&flat, ids.len(), fit.x.cols)
+                .map_err(|e| native_error("paired feature space", e))?;
+            let result = estimator
+                .transform(ctx, x)
+                .map_err(|e| native_error("paired transform", e))?;
+            if result.cols != out_width {
+                return Err(invalid(format!(
+                    "paired source {name} has incompatible output width"
+                )));
+            }
+            *table = Arc::new(
+                ids.iter()
+                    .zip(result.data.chunks(result.cols))
+                    .map(|(id, row)| (id.to_string(), row.to_vec()))
+                    .collect(),
+            );
+        }
+        Ok(layout)
+    }
+
+    pub fn joined(branches: &[Arc<FeatureSet>]) -> Result<Self> {
+        let first = &branches[0].layout;
+        let mut names = BTreeSet::new();
+        let mut columns = Vec::new();
+        let mut aligned = true;
+        for branch in branches {
+            if !Arc::ptr_eq(&branch.layout.data, &first.data) {
+                aligned = false;
+            }
+            if let Some(ids) = &branch.layout.columns {
+                for id in ids {
+                    aligned &= names.insert(id);
+                    columns.push(id.clone());
+                }
+            } else {
+                aligned = false;
+            }
+        }
+        Ok(Self {
+            data: first.data.clone(),
+            columns: aligned.then_some(columns),
+            blocks: Some(branches.iter().map(|b| b.fit.x.cols as i64).collect()),
+            ..Self::default()
+        })
+    }
+
+    pub fn append(&mut self, generated: &[SampleId], parents: &[SampleId]) {
+        self.parents.extend(
+            generated
+                .iter()
+                .zip(parents)
+                .map(|(g, p)| (g.to_string(), p.to_string())),
+        );
+    }
+
+    fn key<'a>(&'a self, id: &'a SampleId) -> &'a str {
+        self.parents
+            .get(id.as_str())
+            .map_or(id.as_str(), String::as_str)
+    }
+
+    fn get<'a, T>(&self, table: &'a BTreeMap<String, T>, id: &SampleId) -> Result<&'a T> {
+        let key = self.key(id);
+        table
+            .get(key)
+            .or_else(|| {
+                self.data
+                    .observations
+                    .get(key)
+                    .and_then(|obs| table.get(obs))
+            })
+            .or_else(|| {
+                self.data
+                    .origins
+                    .get(key)
+                    .and_then(|origin| table.get(origin))
+            })
+            .ok_or_else(|| invalid(format!("missing requested operand for sample {id}")))
+    }
+
+    fn metadata(&self, name: &str) -> Result<&BTreeMap<String, Value>> {
+        self.data
+            .metadata
+            .get(name)
+            .ok_or_else(|| invalid(format!("missing metadata {name}")))
+    }
+
+    pub fn numbers(
+        &self,
+        spec: &RowOperand<f64>,
+        rows: &NumericView,
+        weight: bool,
+    ) -> Result<Vec<f64>> {
+        if weight && !self.data.influence.is_empty() && !matches!(spec, RowOperand::Influence(true))
+        {
+            return Err(invalid("explicit weights conflict with fit influence"));
+        }
+        rows.sample_ids
+            .iter()
+            .map(|id| {
+                let value = match spec {
+                    RowOperand::Values(values) => *self.get(values, id)?,
+                    RowOperand::Metadata(name) => self
+                        .get(self.metadata(name)?, id)?
+                        .as_f64()
+                        .ok_or_else(|| invalid("non-numeric metadata"))?,
+                    RowOperand::Influence(true) if weight => *self.get(&self.data.influence, id)?,
+                    _ => return Err(invalid("incompatible numerical operand")),
+                };
+                value
+                    .is_finite()
+                    .then_some(value)
+                    .ok_or_else(|| invalid("non-finite operand"))
+            })
+            .collect()
+    }
+
+    fn codes(&self, spec: &RowOperand<i64>, rows: &NumericView, folds: bool) -> Result<Vec<i64>> {
+        let ids = &rows.sample_ids;
+        let values = match spec {
+            RowOperand::Values(values) => ids
+                .iter()
+                .map(|id| self.get(values, id).copied())
+                .collect::<Result<Vec<_>>>()?,
+            RowOperand::Relations(true) if !folds => ids
+                .iter()
+                .map(|id| Ok(self.data.group_codes[self.get(&self.data.groups, id)?]))
+                .collect::<Result<_>>()?,
+            RowOperand::InnerCv(spec) if folds => {
+                use dag_ml_core::fold::{FoldAssignment, NestedCvSpec};
+                let assignment = FoldAssignment {
+                    fold_id: dag_ml_core::FoldId::new("effective.fit")?,
+                    train_sample_ids: ids.clone(),
+                    validation_sample_ids: Vec::new(),
+                    metadata: BTreeMap::new(),
+                };
+                let mut groups = BTreeMap::new();
+                for id in ids {
+                    let key = self.key(id);
+                    let unit = self
+                        .data
+                        .groups
+                        .get(key)
+                        .or_else(|| self.data.origins.get(key))
+                        .map_or(key, String::as_str);
+                    groups.insert(id.clone(), dag_ml_core::GroupId::new(unit)?);
+                }
+                if !matches!(spec, NestedCvSpec::GroupKFold(_))
+                    && groups.values().collect::<BTreeSet<_>>().len() == ids.len()
+                {
+                    groups.clear();
+                }
+                let inner = spec.build_nested_fold_set(&assignment, &groups)?;
+                let table = inner
+                    .inner_fold_set
+                    .folds
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, fold)| {
+                        fold.validation_sample_ids
+                            .iter()
+                            .map(move |id| (id, i as i64))
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                ids.iter()
+                    .map(|id| {
+                        table
+                            .get(id)
+                            .copied()
+                            .ok_or_else(|| invalid("missing internal validation identity"))
+                    })
+                    .collect::<Result<_>>()?
+            }
+            RowOperand::Metadata(name) => {
+                let column = self.metadata(name)?;
+                let groups = column
+                    .values()
+                    .filter_map(Value::as_str)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, g)| (g, i as i64))
+                    .collect::<BTreeMap<_, _>>();
+                ids.iter()
+                    .map(|id| {
+                        let value = self.get(column, id)?;
+                        if !folds && !groups.is_empty() {
+                            return value
+                                .as_str()
+                                .map(|s| groups[s])
+                                .ok_or_else(|| invalid("ambiguous group metadata"));
+                        }
+                        value
+                            .as_i64()
+                            .ok_or_else(|| invalid("expected exact integer IDs"))
+                    })
+                    .collect::<Result<_>>()?
+            }
+            RowOperand::Folds(parts) if folds => {
+                let mut table = BTreeMap::new();
+                for (number, part) in parts {
+                    for id in part {
+                        if table.insert(id.clone(), *number).is_some() {
+                            return Err(invalid("duplicate internal fold identity"));
+                        }
+                    }
+                }
+                let result = ids
+                    .iter()
+                    .map(|id| self.get(&table, id).copied())
+                    .collect::<Result<Vec<_>>>()?;
+                if result.iter().collect::<BTreeSet<_>>().len() != parts.len() {
+                    return Err(invalid("restricted partition lost an internal fold"));
+                }
+                result
+            }
+            _ => return Err(invalid("invalid group or fold binding")),
+        };
+        if folds {
+            if values.iter().collect::<BTreeSet<_>>().len() < 2 || values.iter().any(|i| *i < 0) {
+                return Err(invalid("invalid restricted internal fold partition"));
+            }
+            let mut units = BTreeMap::new();
+            for (id, number) in ids.iter().zip(&values) {
+                let key = self.key(id);
+                for unit in [
+                    Some((false, key)),
+                    self.data.origins.get(key).map(|s| (false, s.as_str())),
+                    self.data.groups.get(key).map(|s| (true, s.as_str())),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if units
+                        .insert(unit, *number)
+                        .is_some_and(|prev| prev != *number)
+                    {
+                        return Err(invalid("internal fold splits a physical sample or group"));
+                    }
+                }
+            }
+        }
+        Ok(values)
+    }
+
+    fn features<T: Copy>(&self, table: &BTreeMap<String, T>) -> Result<Vec<T>> {
+        self.columns
+            .as_ref()
+            .ok_or_else(|| invalid("feature coordinates invalidated by transform"))?
+            .iter()
+            .map(|id| {
+                table
+                    .get(id)
+                    .copied()
+                    .ok_or_else(|| invalid(format!("missing feature assignment {id}")))
+            })
+            .collect()
+    }
+}
+
+fn contiguous(groups: &[i64]) -> Result<Vec<i64>> {
+    let mut seen = BTreeSet::new();
+    let mut sizes = Vec::new();
+    for run in groups.chunk_by(|a, b| a == b) {
+        if !seen.insert(run[0]) {
+            return Err(invalid("noncontiguous feature blocks"));
+        }
+        sizes.push(run.len() as i64);
+    }
+    Ok(sizes)
+}
+
+/// Storage borrowed for exactly one ABI call, shared with typed procedure charts.
+#[derive(Default)]
+pub(crate) struct NativeInputs<'a> {
+    pub y: Option<MatrixRef<'a>>,
+    pub labels: Option<&'a [i64]>,
+    pub groups: Option<&'a [i64]>,
+    pub weights: Option<&'a [f64]>,
+    pub blocks: Option<&'a [i64]>,
+    pub feature_groups: Option<&'a [i64]>,
+    pub axis: Option<&'a [f64]>,
+    pub target: Option<MatrixRef<'a>>,
+    pub folds: Option<&'a [i64]>,
+    pub external: Option<&'a [f64]>,
+    pub draws: Option<&'a [&'a [f64]]>,
+}
+impl<'a> NativeInputs<'a> {
+    pub fn bind(self, x: MatrixRef<'a>) -> FitInputs<'a> {
+        let mut inputs = FitInputs::new(x);
+        if let Some(v) = self.y {
+            inputs = inputs.y(v);
+        }
+        if let Some(v) = self.labels {
+            inputs = inputs.labels(v);
+        }
+        if let Some(v) = self.groups {
+            inputs = inputs.groups(v);
+        }
+        if let Some(v) = self.weights {
+            inputs = inputs.sample_weight(v);
+        }
+        if let Some(v) = self.blocks {
+            inputs = inputs.blocks(v);
+        }
+        if let Some(v) = self.feature_groups {
+            inputs = inputs.feature_groups(v);
+        }
+        if let Some(v) = self.axis {
+            inputs = inputs.axis(v);
+        }
+        if let Some(v) = self.target {
+            inputs = inputs.x_target(v);
+        }
+        if let Some(v) = self.folds {
+            inputs = inputs.fold_ids(v);
+        }
+        if let Some(v) = self.external {
+            inputs = inputs.external_parameter(v);
+        }
+        if let Some(v) = self.draws {
+            inputs = inputs.draws(v);
+        }
+        inputs
+    }
+}
+
+impl Layout {
+    /// The caller has already restricted supervised rows to observed targets.
+    pub fn invoke<T>(
+        &self,
+        method: &NativeMethod,
+        decl: &FitDeclarations,
+        rows: &NumericView,
+        task: Option<&NodeTask>,
+        split_groups: Option<&[i64]>,
+        call: impl FnOnce(&FitInputs<'_>) -> Result<T>,
+    ) -> Result<T> {
+        for target in [&decl.labels, &decl.y].into_iter().flatten() {
+            if rows.target_names.as_slice() != std::slice::from_ref(&target.target) {
+                return Err(invalid(
+                    "requested target differs from the effective target",
+                ));
+            }
+        }
+        let partial = rows
+            .y_validity_masks
+            .as_ref()
+            .is_some_and(|m| m.iter().flatten().any(|b| !*b));
+        let y = if method.uses("y") && !partial {
+            rows.y.as_ref().map(matrix).transpose()?
+        } else {
+            None
+        };
+        let labels = (method.uses("labels") && !partial && rows.y.is_some())
+            .then(|| class_labels(rows, &method.method_id))
+            .transpose()?;
+        let weights = decl
+            .sample_weight
+            .as_ref()
+            .map(|spec| self.numbers(spec, rows, true))
+            .transpose()?;
+        let external = decl
+            .external_parameter
+            .as_ref()
+            .map(|spec| self.numbers(spec, rows, false))
+            .transpose()?;
+        let groups = decl
+            .groups
+            .as_ref()
+            .map(|spec| self.codes(spec, rows, false))
+            .transpose()?;
+        if groups.is_some()
+            && split_groups.is_some()
+            && !matches!(decl.groups, Some(RowOperand::Relations(true)))
+        {
+            return Err(invalid(
+                "splitter group override conflicts with physical grouping",
+            ));
+        }
+        let folds = decl
+            .fold_ids
+            .as_ref()
+            .map(|spec| self.codes(spec, rows, true))
+            .transpose()?;
+        let feature_groups = match &decl.feature_groups {
+            Some(Columns::Sizes(v)) => Some(v.clone()),
+            Some(Columns::Source { source: true }) => {
+                Some(self.features(&self.data.feature_groups)?)
+            }
+            Some(Columns::Features { features }) => Some(self.features(features)?),
+            Some(_) => return Err(invalid("invalid feature group source")),
+            None => None,
+        };
+        let blocks = match &decl.blocks {
+            Some(Columns::Sizes(v)) => Some(v.clone()),
+            Some(Columns::Source { source: true }) => Some(
+                self.blocks
+                    .clone()
+                    .ok_or_else(|| invalid("source block layout invalidated"))?,
+            ),
+            Some(Columns::Features { features }) => Some(contiguous(&self.features(features)?)?),
+            Some(_) => return Err(invalid("invalid block source")),
+            None => None,
+        };
+        if let Some(values) = &folds {
+            if let Some(cv) = task
+                .and_then(|t| t.node_plan.params.get("cv"))
+                .or_else(|| method.param("cv").and_then(|p| p.default.as_ref()))
+                .and_then(Value::as_u64)
+            {
+                if values.iter().collect::<BTreeSet<_>>().len() != cv as usize {
+                    return Err(invalid("restricted partition does not match requested cv"));
+                }
+            }
+        }
+        let axis = decl
+            .axis
+            .as_ref()
+            .map(|spec| {
+                let (axis, required) = match spec {
+                    AxisRef::Explicit(axis) => (axis, None),
+                    AxisRef::Source { source: true, unit } => (
+                        self.data
+                            .axis
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing source axis"))?,
+                        unit.as_deref(),
+                    ),
+                    _ => return Err(invalid("invalid axis source")),
+                };
+                let from_params = |key: &str| {
+                    task.and_then(|t| t.node_plan.params.get(key))
+                        .or_else(|| method.param(key).and_then(|p| p.default.as_ref()))
+                        .and_then(Value::as_str)
+                };
+                if from_params("axis_unit")
+                    .or_else(|| from_params("source_unit"))
+                    .is_some_and(|u| u != "unspecified" && u != axis.unit)
+                    || axis.unit.is_empty()
+                    || required.is_some_and(|u| u != axis.unit)
+                    || (method.roles.contains(&N4mRole::Augmenter)
+                        && method.inputs["axis"] == "required"
+                        && axis.unit != "nm")
+                {
+                    return Err(invalid("incompatible axis unit"));
+                }
+                self.features(&axis.coordinates)
+            })
+            .transpose()?;
+        let target = decl
+            .target_domain
+            .as_ref()
+            .map(|name| -> Result<NumericMatrix> {
+                let domain = self
+                    .data
+                    .domains
+                    .get(name)
+                    .ok_or_else(|| invalid("missing target domain"))?;
+                let (values, n) = match domain.mode {
+                    DomainMode::Paired => {
+                        let table = self
+                            .paired
+                            .get(name)
+                            .ok_or_else(|| invalid("paired feature mapping unavailable"))?;
+                        let mut values = Vec::new();
+                        for id in &rows.sample_ids {
+                            values.extend_from_slice(self.get(table, id)?);
+                        }
+                        (values, rows.x.rows)
+                    }
+                    DomainMode::Independent => {
+                        let data = domain.rows.values().flatten().copied().collect();
+                        (data, domain.rows.len())
+                    }
+                };
+                Ok(NumericMatrix {
+                    cols: values.len() / n,
+                    rows: n,
+                    values,
+                })
+            })
+            .transpose()?;
+        let draws = decl
+            .draws
+            .as_ref()
+            .map(|sets| {
+                let task = task.ok_or_else(|| invalid("draws require a node scope"))?;
+                let candidate = task
+                    .node_plan
+                    .params
+                    .iter()
+                    .filter(|(k, _)| method.param(k).is_some())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                let mut matching = sets.iter().filter(|d| {
+                    d.node_id == task.node_plan.node_id.as_str()
+                        && d.phase == task.phase.as_str()
+                        && d.fold_id.as_deref() == task.fold_id.as_ref().map(|id| id.as_str())
+                        && d.candidate == candidate
+                        && d.sample_ids
+                            .iter()
+                            .map(String::as_str)
+                            .eq(rows.sample_ids.iter().map(|id| id.as_str()))
+                });
+                let set = matching
+                    .next()
+                    .ok_or_else(|| invalid("missing draws for ordered fit scope"))?;
+                if matching.next().is_some() || set.records.is_empty() {
+                    return Err(invalid("empty or ambiguous recorded draws"));
+                }
+                Ok(set.records.iter().map(Vec::as_slice).collect::<Vec<_>>())
+            })
+            .transpose()?;
+        let bound = NativeInputs {
+            y,
+            labels: labels.as_deref(),
+            weights: weights.as_deref(),
+            groups: split_groups.or(groups.as_deref()),
+            folds: folds.as_deref(),
+            feature_groups: feature_groups.as_deref(),
+            blocks: blocks.as_deref(),
+            axis: axis.as_deref(),
+            target: target.as_ref().map(matrix).transpose()?,
+            external: external.as_deref(),
+            draws: draws.as_deref(),
+        };
+        for (name, usage) in &method.inputs {
+            if usage == "required"
+                && !match name.as_str() {
+                    "x" => true,
+                    "y" => bound.y.is_some(),
+                    "labels" => bound.labels.is_some(),
+                    "groups" => bound.groups.is_some(),
+                    "sample_weight" => bound.weights.is_some(),
+                    "feature_groups" => bound.feature_groups.is_some(),
+                    "blocks" => bound.blocks.is_some(),
+                    "axis" => bound.axis.is_some(),
+                    "target_domain" => bound.target.is_some(),
+                    "fold_ids" => bound.folds.is_some(),
+                    "external_parameter" => bound.external.is_some(),
+                    "draws" => bound.draws.is_some(),
+                    _ => false,
+                }
+            {
+                return Err(invalid(format!(
+                    "{} requires fit input {name}",
+                    method.method_id
+                )));
+            }
+        }
+        call(&bound.bind(matrix(&rows.x)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn view(ids: &[&str]) -> NumericView {
+        NumericView {
+            sample_ids: ids.iter().map(|s| SampleId::new(*s).unwrap()).collect(),
+            x: NumericMatrix {
+                rows: ids.len(),
+                cols: 1,
+                values: vec![0.; ids.len()],
+            },
+            y: None,
+            target_names: vec![],
+            y_validity_masks: None,
+        }
+    }
+
+    #[test]
+    fn inner_cv_is_built_by_dag_on_effective_physical_units() {
+        let mut layout = Layout::default();
+        let data = Arc::make_mut(&mut layout.data);
+        data.groups = BTreeMap::from([
+            ("a".into(), "lot1".into()),
+            ("b".into(), "lot1".into()),
+            ("c".into(), "lot2".into()),
+            ("d".into(), "lot2".into()),
+        ]);
+        let rows = view(&["c", "a", "b", "d", "generated"]);
+        layout.append(&rows.sample_ids[4..], &rows.sample_ids[1..2]);
+        let spec = serde_json::from_value(json!({"inner_cv":{"kind":"group_kfold","n_splits":2}}))
+            .unwrap();
+        let values = layout.codes(&spec, &rows, true).unwrap();
+        assert_eq!(values[0], values[3]);
+        assert_eq!(values[1], values[2]);
+        assert_eq!(values[1], values[4]);
+        assert_ne!(values[0], values[1]);
+        for invalid in [
+            json!({"values":{"a":1,"b":1,"c":1,"d":1}}),
+            json!({"values":{"a":1,"b":2,"c":1,"d":2}}),
+            json!({"folds":{"7":["a","b"],"13":["c","d"],"19":["outside"]}}),
+        ] {
+            assert!(layout
+                .codes(&serde_json::from_value(invalid).unwrap(), &rows, true)
+                .is_err());
+        }
+        let numbered =
+            serde_json::from_value(json!({"folds":{"7":["a","b"],"13":["c","d"]}})).unwrap();
+        assert_eq!(
+            layout.codes(&numbered, &rows, true).unwrap(),
+            vec![13, 7, 7, 13, 7]
+        );
+        let weights = serde_json::from_value(json!({"values":{"a":3,"b":1,"c":5,"d":9}})).unwrap();
+        assert_eq!(
+            layout.numbers(&weights, &rows, true).unwrap(),
+            vec![5., 3., 1., 9., 3.]
+        );
+    }
+
+    #[test]
+    fn reference_population_excludes_retained_rows_and_origin_aliases() {
+        let mut data:MethodsDatasetOperands=serde_json::from_value(json!({"feature_ids":["b","a"],
+            "domains":{"library":{"mode":"independent","feature_ids":["a","b"],"rows":{"r":[1,2]},"origins":{"r":"held_out"}}}})).unwrap();
+        data.population.insert("held_out".into());
+        let relations = dag_ml_core::SampleRelationSet { records: vec![] };
+        assert!(data.prepare(&relations).is_err());
+        data.domains.get_mut("library").unwrap().origins.clear();
+        data.prepare(&relations).unwrap();
+        assert_eq!(data.domains["library"].rows["r"], [2., 1.]);
+        assert!(contiguous(&[1, 2, 1]).is_err());
+    }
+}

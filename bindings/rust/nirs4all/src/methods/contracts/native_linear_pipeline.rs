@@ -23,6 +23,10 @@ pub struct NativePipelineStep {
     pub role: String,
     #[serde(default)]
     pub params: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fit_inputs: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_training_rows_in_artifact: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +34,146 @@ pub struct NativePipelineStep {
 pub struct NativePipelineRecipe {
     pub steps: Vec<NativePipelineStep>,
     pub candidates: Vec<BTreeMap<String, Value>>,
+}
+
+impl NativePipelineStep {
+    pub fn bound_params(&self, targets: &[String]) -> Result<BTreeMap<String, Value>, String> {
+        let mut params = self.controller_params()?;
+        if matches!(self.role.as_str(), "regressor" | "classifier") {
+            if let Some(name) = self
+                .fit_inputs
+                .get("y")
+                .or_else(|| self.fit_inputs.get("labels"))
+                .and_then(|v| v["target"].as_str())
+            {
+                let index = targets
+                    .iter()
+                    .position(|v| v == name)
+                    .ok_or_else(|| format!("unknown target {name}"))?;
+                if let Some(declared) = params.get("native_target_index") {
+                    if *declared != index {
+                        return Err("target identity and native_target_index disagree".into());
+                    }
+                } else if targets.len() > 1 {
+                    params.insert("native_target_index".into(), json!(index));
+                }
+            }
+        }
+        Ok(params)
+    }
+
+    pub fn controller_params(&self) -> Result<BTreeMap<String, Value>, String> {
+        let mut params = self.params.clone();
+        if params.contains_key("method_id") || params.contains_key("unsafe_flags") {
+            return Err(
+                "method_id and unsafe_flags cannot be overridden by user parameters".into(),
+            );
+        }
+        if !self.fit_inputs.is_empty()
+            && params
+                .insert(
+                    super::METHODS_ESTIMATOR_FIT_INPUTS_PARAM.into(),
+                    json!(self.fit_inputs),
+                )
+                .is_some()
+        {
+            return Err("duplicate fit input declarations".into());
+        }
+        if self.allow_training_rows_in_artifact {
+            params.insert(
+                "unsafe_flags".into(),
+                json!(["allow_training_rows_in_artifact"]),
+            );
+        }
+        params.insert("method_id".into(), json!(self.method_id));
+        Ok(params)
+    }
+}
+
+impl NativePipelineRecipe {
+    /// Resolve every effective candidate before DAG scheduling or any native fit.
+    pub fn admit(&self, manifest: &super::N4mManifest, targets: &[String]) -> Result<(), String> {
+        for (index, step) in self.steps.iter().enumerate() {
+            let method = std::sync::Arc::new(
+                manifest
+                    .methods
+                    .iter()
+                    .find(|m| m.method_id == step.method_id)
+                    .ok_or_else(|| format!("unknown native method {}", step.method_id))?
+                    .clone(),
+            );
+            if !method.roles.iter().any(|r| r.as_str() == step.role) {
+                return Err(format!(
+                    "unsupported role {} for {}",
+                    step.role, step.method_id
+                ));
+            }
+            if method.capabilities.contains("retains_training_rows")
+                && !step.allow_training_rows_in_artifact
+            {
+                return Err(format!(
+                    "{} retains training rows; enable allow_training_rows_in_artifact explicitly",
+                    step.method_id
+                ));
+            }
+            let base = step.bound_params(targets)?;
+            for candidate in self
+                .candidates
+                .iter()
+                .take(if index + 1 == self.steps.len() {
+                    self.candidates.len()
+                } else {
+                    1
+                })
+            {
+                let mut params = base.clone();
+                if index + 1 == self.steps.len() {
+                    if candidate.contains_key("method_id")
+                        || candidate.contains_key("unsafe_flags")
+                        || candidate.contains_key("native_target_index")
+                        || (!step.fit_inputs.is_empty()
+                            && candidate.contains_key(super::METHODS_ESTIMATOR_FIT_INPUTS_PARAM))
+                    {
+                        return Err(
+                            "candidate parameters cannot override method identity or safety".into(),
+                        );
+                    }
+                    params.extend(candidate.clone());
+                }
+                let declared =
+                    super::FitDeclarations::parse(&method, &params).map_err(|e| e.to_string())?;
+                for target in [declared.y, declared.labels].into_iter().flatten() {
+                    if targets.iter().filter(|n| **n == target.target).count() != 1 {
+                        return Err(format!("unknown or ambiguous target {}", target.target));
+                    }
+                }
+                let carrier = params
+                    .remove(super::METHODS_ESTIMATOR_FIT_INPUTS_PARAM)
+                    .unwrap_or_default();
+                for key in ["native_target_index", "method_id", "unsafe_flags"] {
+                    params.remove(key);
+                }
+                let resolved = method.resolve(&params).map_err(|e| e.to_string())?;
+                for (key, usage) in &method.under(&resolved).inputs {
+                    if usage != "required" || key == "x" {
+                        continue;
+                    }
+                    let available = match key.as_str() {
+                        "y" | "labels" => !targets.is_empty(),
+                        "target_domain" => carrier
+                            .get(key)
+                            .or_else(|| carrier.get("X_target"))
+                            .is_some(),
+                        _ => carrier.get(key).is_some(),
+                    };
+                    if !available {
+                        return Err(format!("{} requires fit input {key}", step.method_id));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// IO-owned identities and declared folds for one selected training source.
@@ -107,8 +251,7 @@ pub fn native_pipeline_training_request(
             format!("transform:{index}")
         };
         NodeId::new(&id).map_err(|e| e.to_string())?;
-        let mut params = step.params.clone();
-        params.insert("method_id".into(), json!(step.method_id));
+        let params = step.bound_params(&facts.target_names)?;
         nodes.push(json!({"id":id,"kind":kind,"operator":format!("n4m:{}",step.method_id),"params":params,
             "ports":{"inputs":[{"name":"x","kind":"data","representation":"tabular_numeric","cardinality":"one","description":""}],
             "outputs":[{"name":if final_step {"oof"} else {"x_out"},"kind":if final_step {"prediction"} else {"data"},"representation":if final_step {Value::Null} else {json!("tabular_numeric")},"cardinality":"one","description":""}]},"metadata":{},"seed_label":null}));
@@ -120,10 +263,9 @@ pub fn native_pipeline_training_request(
     }
     request["campaign"]["metadata"]["native_pipeline_target_names"] =
         request["options"]["outputs"][0]["target_names"].clone();
-    if let Some(index) = recipe
-        .steps
+    if let Some(index) = nodes
         .last()
-        .and_then(|step| step.params.get("native_target_index"))
+        .and_then(|node| node["params"].get("native_target_index"))
     {
         let index = index
             .as_u64()

@@ -42,10 +42,18 @@ pub struct NativePipelineTrainingExport {
 }
 
 /// Live native catalog manifests, as the DAG request assembler requires them.
-fn native_controller_manifests(library: &Path) -> Result<Vec<ControllerManifest>, String> {
-    let runtime = crate::native_methods_replay::configure_methods_runtime_for_source(library)
+fn native_controller_manifests(
+    library: &Path,
+    recipe: &NativePipelineRecipe,
+    targets: &[String],
+) -> Result<Vec<ControllerManifest>, String> {
+    let _runtime = crate::native_methods_replay::configure_methods_runtime_for_source(library)
         .map_err(|e| e.to_string())?;
-    let specs = crate::methods::methods_estimator_host_controller_specs(&runtime)
+    let json = n4m::roles::manifest_json().map_err(|e| e.to_string())?;
+    let manifest = crate::methods::N4mManifest::from_json(&json).map_err(|e| e.to_string())?;
+    recipe.admit(&manifest, targets)?;
+    let specs = manifest
+        .host_controller_specs()
         .map_err(|e| e.to_string())?;
     specs
         .iter()
@@ -63,7 +71,7 @@ pub fn native_pipeline_training_request(
     library: &Path,
 ) -> Result<TrainingRequest, String> {
     let facts = native_linear_facts(dataset, source_id, recipe)?;
-    let manifests = native_controller_manifests(library)?;
+    let manifests = native_controller_manifests(library, recipe, &facts.target_names)?;
     crate::methods_contracts::native_pipeline_training_request(&facts, recipe, &manifests)
 }
 
@@ -125,9 +133,18 @@ fn execute_pipeline_training(
             .last()
             .is_some_and(|step| step.role == "classifier"),
     )?;
+    execute_provider_training(&provider, library, run_id, request)
+}
+
+fn execute_provider_training(
+    provider: &DatasetPackageMethodsProvider,
+    library: &Path,
+    run_id: &str,
+    request: &TrainingRequest,
+) -> Result<(TrainingOutcome, PortablePredictorPackage), String> {
     let mut artifacts = dag_ml_core::InMemoryArtifactStore::new();
     let training = crate::io_training::execute_dataset_package_methods_training(
-        &provider,
+        provider,
         request,
         &format!("outcome:{run_id}"),
         dag_ml_core::RunId::new(run_id).map_err(|e| e.to_string())?,
@@ -163,11 +180,12 @@ pub(crate) fn run_pipeline_with_contract(
     run_id: &str,
     contract: Option<&Value>,
 ) -> Result<Value, String> {
-    if record
-        .as_object()
-        .is_none_or(|o| o.len() != 2 || !o.contains_key("dataset") || !o.contains_key("pipeline"))
-    {
-        return Err("pipeline-run requires exactly dataset and pipeline".into());
+    if record.as_object().is_none_or(|o| {
+        o.len() != 2 + usize::from(o.contains_key("operands"))
+            || !o.contains_key("dataset")
+            || !o.contains_key("pipeline")
+    }) {
+        return Err("pipeline-run requires dataset and pipeline, with optional operands".into());
     }
     let recipe: NativePipelineRecipe =
         serde_json::from_value(record["pipeline"].clone()).map_err(|e| e.to_string())?;
@@ -175,7 +193,22 @@ pub(crate) fn run_pipeline_with_contract(
         &record["dataset"],
         source_id,
     )?;
-    let mut request = native_pipeline_training_request(&dataset, source_id, &recipe, library)?;
+    let supplied = record
+        .get("operands")
+        .map(serde::Deserialize::deserialize)
+        .transpose()
+        .map_err(|e: serde_json::Error| e.to_string())?;
+    let provider = DatasetPackageMethodsProvider::from_package(
+        &dataset,
+        source_id,
+        recipe.steps.last().is_some_and(|s| s.role == "classifier"),
+        true,
+        supplied,
+    )?;
+    let facts = crate::n4a_owner_portable::provider_linear_facts(&dataset, &provider)?;
+    let manifests = native_controller_manifests(library, &recipe, &facts.target_names)?;
+    let mut request =
+        crate::methods_contracts::native_pipeline_training_request(&facts, &recipe, &manifests)?;
     if let Some(contract) = contract {
         request
             .campaign
@@ -184,8 +217,7 @@ pub(crate) fn run_pipeline_with_contract(
         request.request_fingerprint = request.compute_fingerprint().map_err(|e| e.to_string())?;
         request.validate().map_err(|e| e.to_string())?;
     }
-    let (training, package) =
-        execute_pipeline_training(&dataset, source_id, &recipe, library, run_id, &request)?;
+    let (training, package) = execute_provider_training(&provider, library, run_id, &request)?;
     Ok(
         json!({"schema":"nirs4all.native-pipeline.v1","schema_version":1,
         "config":{"source_id":source_id,"pipeline":recipe},"training_outcome":training,"package":package}),
@@ -338,5 +370,109 @@ mod staged_selection_tests {
         })
         .unwrap_err();
         assert!(!error.to_string().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod operand_tests {
+    use super::*;
+
+    fn run(steps: Value, operands: Value, mut data: Value) -> Result<Value, String> {
+        let library = std::env::var("NIRS4ALL_METHODS_LIB").unwrap();
+        data["dataset"]["sources"][0]["feature_names"] =
+            json!(["f0", "f1", "f2", "f3", "f4", "f5", "f6"]);
+        run_pipeline(
+            &json!({"dataset":data,"operands":operands,"pipeline":{"steps":steps,"candidates":[{}]}}),
+            "spectra",
+            Path::new(&library),
+            "operand-test",
+        )
+    }
+
+    #[test]
+    fn mask_precedes_weight_projection_and_named_response_is_the_scored_target() {
+        if !crate::methods::test_runtime::available() {
+            return;
+        }
+        let mut data = crate::test_fixture::dense_training_record();
+        let y = data["dataset"]["y"]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|y| json!([42, y]))
+            .collect::<Vec<_>>();
+        let validity = (0..12).map(|i| [true, i != 4]).collect::<Vec<_>>();
+        data["dataset"]["y"] = json!({"dtype":"float64","shape":[12,2],"values":y});
+        data["dataset"]["target_names"] = json!(["other", "response"]);
+        data["dataset"]["target_mask"] = json!({"dtype":"bool","shape":[12,2],"values":validity});
+        let weights = (0..12)
+            .rev()
+            .filter(|i| *i != 4)
+            .map(|i| (format!("s{i}"), json!(1 + i)))
+            .collect::<BTreeMap<_, _>>();
+        let mut operands = json!({"metadata":{"w":weights}});
+        let steps = json!([{"method_id":"models.regularized.weighted_pls","role":"regressor","fit_inputs":{"y":{"target":"response"},"sample_weight":{"metadata":"w"}}}]);
+        let record = run(steps.clone(), operands.clone(), data.clone()).unwrap();
+        validate_pipeline(&record).unwrap();
+        assert_eq!(
+            record["package"]["output_bindings"][0]["target_names"],
+            json!(["response"])
+        );
+        operands["metadata"]["w"]
+            .as_object_mut()
+            .unwrap()
+            .remove("s3");
+        let failure = run(steps, operands, data).unwrap_err();
+        assert!(
+            failure.contains("missing requested operand for sample s3"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn selector_projects_identified_features_and_projection_invalidates_them() {
+        if !crate::methods::test_runtime::available() {
+            return;
+        }
+        let data = crate::test_fixture::dense_training_record();
+        let groups = json!({"feature_groups":{"f0":0,"f1":1,"f2":2,"f3":3,"f4":4,"f5":5,"f6":6}});
+        let mut steps = json!([{"method_id":"selection.variable_select","role":"selector","params":{"top_k":4}},
+            {"method_id":"models.sparse.group_sparse_pls","role":"regressor","params":{"keep_groups":[2]},"fit_inputs":{"feature_groups":{"source":true}}}]);
+        let model = run(steps.clone(), groups.clone(), data.clone()).unwrap();
+        validate_pipeline(&model).unwrap();
+        steps[0] = json!({"method_id":"models.pls.pls_regression","role":"transformer","params":{"n_components":3}});
+        let failure = run(steps, groups, data).unwrap_err();
+        assert!(failure.contains("invalidated"), "{failure}");
+    }
+
+    #[test]
+    fn defaults_conditions_and_dual_roles_are_checked_for_each_candidate() {
+        let manifest=crate::methods::N4mManifest::from_json(&json!({"abi":"2.29","methods":[{
+            "method_id":"dual","kind":"estimator","roles":["transformer","regressor"],"node_kinds":["transform","model"],
+            "params":[{"name":"mode","type":"enum","choices":["supervised","free"],"default":"supervised"},{"name":"seed","type":"int","default":null},{"name":"indices","type":"int_array","default":[]}],
+            "inputs":{"y":"optional","axis":"none"},"required_when":[{"parameter":"mode","values":["supervised"],"input":"y"}]
+        }]}).to_string()).unwrap();
+        let mut recipe:NativePipelineRecipe=serde_json::from_value(json!({"steps":[{"method_id":"dual","role":"regressor"}],"candidates":[{"mode":"free"},{}]})).unwrap();
+        assert!(recipe
+            .admit(&manifest, &[])
+            .unwrap_err()
+            .contains("requires fit input y"));
+        recipe.candidates.pop();
+        recipe.admit(&manifest, &[]).unwrap();
+        let values = manifest.methods[0]
+            .resolve(&BTreeMap::from([(
+                "indices".into(),
+                json!([9007199254740993_i64]),
+            )]))
+            .unwrap();
+        assert!(!values.contains_key("seed"));
+        assert_eq!(values["indices"][0], 9007199254740993_i64);
+        recipe.steps[0].role = "classifier".into();
+        assert!(recipe.admit(&manifest, &[]).is_err());
+        recipe.steps[0].role = "transformer".into();
+        recipe.steps[0]
+            .fit_inputs
+            .insert("axis".into(), json!({"source":true}));
+        assert!(recipe.admit(&manifest, &[]).is_err());
     }
 }

@@ -44,7 +44,7 @@ fn portable_methods_lanes_allow_only_native_methods_controllers() {
 #[test]
 fn methods_training_views_follow_scheduler_identities_not_host_positions() {
     let dataset = NumericView {
-        y_validity_masks: None,
+        y_validity_masks: Some(vec![vec![false], vec![true], vec![true]]),
         sample_ids: vec![
             SampleId::new("sample:a").unwrap(),
             SampleId::new("sample:b").unwrap(),
@@ -62,8 +62,16 @@ fn methods_training_views_follow_scheduler_identities_not_host_positions() {
         }),
         target_names: vec!["protein".to_string()],
     };
+    let indices = dataset
+        .sample_ids
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect();
     let selected = PyMethodsPlsTrainingProvider::dataset_for_view(
         &dataset,
+        &indices,
         &[
             SampleId::new("sample:c").unwrap(),
             SampleId::new("sample:a").unwrap(),
@@ -79,11 +87,16 @@ fn methods_training_views_follow_scheduler_identities_not_host_positions() {
             SampleId::new("sample:a").unwrap(),
         ]
     );
+    assert_eq!(
+        selected.y_validity_masks,
+        Some(vec![vec![true], vec![false]])
+    );
     assert_eq!(selected.x.values, vec![3.0, 1.0]);
     assert_eq!(selected.y.unwrap().values, vec![30.0, 10.0]);
 
     let error = PyMethodsPlsTrainingProvider::dataset_for_view(
         &dataset,
+        &indices,
         &[SampleId::new("sample:absent").unwrap()],
         true,
         "test",

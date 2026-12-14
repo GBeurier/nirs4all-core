@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
+use std::sync::Arc;
 
 use dag_ml_core::controller::{ControllerCapability, OperatorSelector, RngPolicy};
 use dag_ml_core::controller_adapter::{manifest_kind_template, HostControllerSpec};
@@ -23,9 +24,7 @@ use dag_ml_core::terminal_procedure::{
 
 /// Operator reference prefix naming one native method: `n4m:<method_id>`.
 pub const N4M_OPERATOR_REF_PREFIX: &str = "n4m:";
-/// Reserved, fingerprinted model-node parameter carrying declared per-column
-/// fit inputs (`{"blocks": [...]}` or `{"feature_groups": [...]}`). It is never
-/// an ordinary native parameter; Methods validates widths at the actual fit.
+/// Reserved, fingerprinted operand declarations, separate from numerical parameters.
 pub const METHODS_ESTIMATOR_FIT_INPUTS_PARAM: &str = "fit_inputs_v1";
 /// Data-only native feature join; available to pure compilation as well.
 pub const METHODS_FEATURE_JOIN_CONTROLLER: &str = "controller:n4m.feature_join";
@@ -63,10 +62,8 @@ pub const N4M_GRAPH_ROLES: [N4mRole; 7] = [
     N4mRole::Augmenter,
 ];
 
-/// Roles executed natively by the estimator controllers. Splitters are
-/// derived as controller specs but have no native execution path; train-only
-/// augmenter procedures are registered separately by the methods estimator
-/// registration (see `register_methods_estimator_controllers`).
+/// Stateful graph roles. Splitters execute during PLAN via `invoke_split`;
+/// train-only augmenters are registered separately with the same feature store.
 pub const METHODS_ESTIMATOR_EXECUTABLE_ROLES: [N4mRole; 5] = [
     N4mRole::Transformer,
     N4mRole::Selector,
@@ -86,13 +83,132 @@ pub struct N4mManifest {
 pub struct N4mManifestMethod {
     pub method_id: String,
     pub roles: Vec<N4mRole>,
+    #[serde(default)]
     pub node_kinds: Vec<NodeKind>,
+    #[serde(default)]
+    pub capabilities: BTreeSet<String>,
+    #[serde(default)]
+    pub required_when: Vec<InputCondition>,
+    #[serde(default)]
+    pub params: Vec<NativeParam>,
     /// `estimator` or `procedure`; absent in manifests before ABI 2.26.
     #[serde(default)]
     pub kind: Option<String>,
     /// Usage (`none`, `optional`, `required`) of each fit input other than X.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+}
+
+/// `input` is required when `parameter` takes one of `values` (enum labels,
+/// booleans or integers, as the manifest writes them).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct InputCondition {
+    pub input: String,
+    pub parameter: String,
+    pub values: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct NativeParam {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(rename = "type")]
+    pub param_type: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
+}
+
+impl N4mManifestMethod {
+    /// This method under one node's parameters: each `required_when` input
+    /// whose parameter (or, when unset, its declared default) takes a listed
+    /// value becomes required, so every input check sees it before routing.
+    pub fn under(self: &Arc<Self>, values: &BTreeMap<String, serde_json::Value>) -> Arc<Self> {
+        let raised = self
+            .required_when
+            .iter()
+            .filter(|condition| {
+                values
+                    .get(&condition.parameter)
+                    .or_else(|| {
+                        self.param(&condition.parameter)
+                            .and_then(|param| param.default.as_ref())
+                    })
+                    .is_some_and(|value| condition.values.contains(value))
+            })
+            .map(|condition| condition.input.clone())
+            .collect::<Vec<_>>();
+        if raised.is_empty() {
+            return Arc::clone(self);
+        }
+        let mut method = (**self).clone();
+        for input in raised {
+            method.inputs.insert(input, "required".into());
+        }
+        Arc::new(method)
+    }
+
+    /// Whether fitting reads the named input (`y`, `labels`, ...).
+    pub fn uses(&self, input: &str) -> bool {
+        self.inputs
+            .get(input)
+            .is_some_and(|requirement| requirement != "none")
+    }
+
+    pub fn param(&self, name: &str) -> Option<&NativeParam> {
+        self.params.iter().find(|param| param.name == name)
+    }
+
+    /// Bind defaults for admission without materializing omitted optional values
+    /// into the recipe, or converting integer seeds through floating point.
+    pub fn resolve(
+        &self,
+        values: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, serde_json::Value>> {
+        let invalid = |key: &str| {
+            DagMlError::ControllerValidation(format!(
+                "invalid or missing parameter `{key}` of `{}`",
+                self.method_id
+            ))
+        };
+        let mut resolved = BTreeMap::new();
+        for p in &self.params {
+            if let Some(value) = values.get(&p.name).or(p.default.as_ref()) {
+                if values.contains_key(&p.name) {
+                    let integer = |v: &serde_json::Value| {
+                        v.as_i64().is_some()
+                            || v.as_f64()
+                                .is_some_and(|x| x.fract() == 0. && x.abs() <= 2f64.powi(53))
+                    };
+                    let valid = match p.param_type.as_str() {
+                        "bool" => value.is_boolean(),
+                        "enum" => value
+                            .as_str()
+                            .is_some_and(|s| p.choices.iter().any(|label| label == s)),
+                        "int" => integer(value),
+                        "double" => value.is_number(),
+                        "int_array" => value.as_array().is_some_and(|a| a.iter().all(integer)),
+                        "double_array" => value
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(serde_json::Value::is_number)),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(invalid(&p.name));
+                    }
+                }
+                resolved.insert(p.name.clone(), value.clone());
+            } else if p.required {
+                return Err(invalid(&p.name));
+            }
+        }
+        if let Some(name) = values.keys().find(|k| self.param(k).is_none()) {
+            return Err(invalid(name));
+        }
+        Ok(resolved)
+    }
 }
 
 impl N4mManifest {
@@ -159,89 +275,95 @@ impl N4mManifest {
 /// manifest JSON. Roles without a method are omitted; generic procedures have
 /// no node kind and never get a controller.
 pub fn n4m_host_controller_specs(manifest_json: &str) -> Result<Vec<HostControllerSpec>> {
-    let manifest = N4mManifest::from_json(manifest_json)?;
-    let version = format!("n4m-abi-{}", manifest.abi);
-    let mut specs = Vec::new();
-    let mut claimed = BTreeMap::<&str, Vec<(NodeKind, N4mRole)>>::new();
-    for role in N4M_GRAPH_ROLES {
-        let (Some(kind), Some(controller_id)) = (role.node_kind(), n4m_controller_id(role)) else {
-            continue;
-        };
-        let method_ids = manifest.method_ids(role).collect::<Vec<_>>();
-        if method_ids.is_empty() {
-            continue;
-        }
-        for method_id in &method_ids {
-            let claims = claimed.entry(method_id).or_default();
-            if let Some((_, other)) = claims
-                .iter()
-                .find(|(claimed_kind, _)| *claimed_kind == kind)
-            {
-                return Err(DagMlError::ControllerValidation(format!(
+    N4mManifest::from_json(manifest_json)?.host_controller_specs()
+}
+impl N4mManifest {
+    pub fn host_controller_specs(&self) -> Result<Vec<HostControllerSpec>> {
+        let manifest = self;
+        let version = format!("n4m-abi-{}", manifest.abi);
+        let mut specs = Vec::new();
+        let mut claimed = BTreeMap::<&str, Vec<(NodeKind, N4mRole)>>::new();
+        for role in N4M_GRAPH_ROLES {
+            let (Some(kind), Some(controller_id)) = (role.node_kind(), n4m_controller_id(role))
+            else {
+                continue;
+            };
+            let method_ids = manifest.method_ids(role).collect::<Vec<_>>();
+            if method_ids.is_empty() {
+                continue;
+            }
+            for method_id in &method_ids {
+                let claims = claimed.entry(method_id).or_default();
+                if let Some((_, other)) = claims
+                    .iter()
+                    .find(|(claimed_kind, _)| *claimed_kind == kind)
+                {
+                    return Err(DagMlError::ControllerValidation(format!(
                     "n4m method `{method_id}` is both {} and {}, which lower to the same node kind {kind:?}",
                     other.as_str(),
                     role.as_str()
                 )));
+                }
+                claims.push((kind.clone(), role));
             }
-            claims.push((kind.clone(), role));
+            let mut spec = HostControllerSpec::new(controller_id, version.clone(), kind.clone());
+            spec.rng_policy = RngPolicy::ExternallyDeterministic;
+            spec.operator_selectors = vec![OperatorSelector {
+                refs: method_ids
+                    .iter()
+                    .map(|method_id| format!("{N4M_OPERATOR_REF_PREFIX}{method_id}"))
+                    .collect(),
+                ..OperatorSelector::default()
+            }];
+            if matches!(role, N4mRole::Transformer | N4mRole::Selector) {
+                // A fitted transform is replayed from its exported N4ME state.
+                spec.added_capabilities = BTreeSet::from([
+                    ControllerCapability::Stateful,
+                    ControllerCapability::EmitsArtifacts,
+                ]);
+                let mut outputs = manifest_kind_template(&kind).output_ports;
+                outputs.push(PortSpec {
+                    name: "model".to_string(),
+                    kind: PortKind::Artifact,
+                    representation: None,
+                    cardinality: PortCardinality::One,
+                    unit_level: None,
+                    alignment_key: None,
+                    target_level: None,
+                    description: String::new(),
+                });
+                spec.output_ports = Some(outputs);
+            }
+            if role == N4mRole::Augmenter {
+                // The policy selects in-place or appended rows (one per origin).
+                spec.added_capabilities
+                    .insert(ControllerCapability::AppendsSamples);
+            }
+            if matches!(
+                role,
+                N4mRole::Transformer | N4mRole::Selector | N4mRole::Regressor | N4mRole::Classifier
+            ) {
+                // These native roles export their actual REFIT state as N4ME and
+                // hydrate it for PREDICT. Train-only filters/augmenters and split
+                // controllers do not share that durable-state contract.
+                spec.added_capabilities
+                    .insert(ControllerCapability::SupportsPortableFullRefit);
+            }
+            specs.push(spec);
         }
-        let mut spec = HostControllerSpec::new(controller_id, version.clone(), kind.clone());
-        spec.rng_policy = RngPolicy::ExternallyDeterministic;
-        spec.operator_selectors = vec![OperatorSelector {
-            refs: method_ids
-                .iter()
-                .map(|method_id| format!("{N4M_OPERATOR_REF_PREFIX}{method_id}"))
-                .collect(),
-            ..OperatorSelector::default()
-        }];
-        if matches!(role, N4mRole::Transformer | N4mRole::Selector) {
-            // A fitted transform is replayed from its exported N4ME state.
-            spec.added_capabilities = BTreeSet::from([
-                ControllerCapability::Stateful,
-                ControllerCapability::EmitsArtifacts,
-            ]);
-            let mut outputs = manifest_kind_template(&kind).output_ports;
-            outputs.push(PortSpec {
-                name: "model".to_string(),
-                kind: PortKind::Artifact,
-                representation: None,
-                cardinality: PortCardinality::One,
-                unit_level: None,
-                alignment_key: None,
-                target_level: None,
-                description: String::new(),
-            });
-            spec.output_ports = Some(outputs);
-        }
-        if role == N4mRole::Augmenter {
-            // The policy selects in-place or appended rows (one per origin).
-            spec.added_capabilities
-                .insert(ControllerCapability::AppendsSamples);
-        }
-        if matches!(
-            role,
-            N4mRole::Transformer | N4mRole::Selector | N4mRole::Regressor | N4mRole::Classifier
-        ) {
-            // These native roles export their actual REFIT state as N4ME and
-            // hydrate it for PREDICT. Train-only filters/augmenters and split
-            // controllers do not share that durable-state contract.
-            spec.added_capabilities
-                .insert(ControllerCapability::SupportsPortableFullRefit);
-        }
-        specs.push(spec);
+        let mut join = HostControllerSpec::new(
+            METHODS_FEATURE_JOIN_CONTROLLER,
+            "1.0.0",
+            NodeKind::FeatureJoin,
+        );
+        // Existing host joins keep precedence when their specs are composed with
+        // these native roles. The portable graph registers only native specs.
+        join.priority = u32::MAX;
+        join.rng_policy = RngPolicy::ExternallyDeterministic;
+        join.output_ports = Some(manifest_kind_template(&NodeKind::Transform).output_ports);
+        specs.push(join);
+        Ok(specs)
     }
-    let mut join = HostControllerSpec::new(
-        METHODS_FEATURE_JOIN_CONTROLLER,
-        "1.0.0",
-        NodeKind::FeatureJoin,
-    );
-    // Existing host joins keep precedence when their specs are composed with
-    // these native roles. The portable graph registers only native specs.
-    join.priority = u32::MAX;
-    join.rng_policy = RngPolicy::ExternallyDeterministic;
-    join.output_ports = Some(manifest_kind_template(&NodeKind::Transform).output_ports);
-    specs.push(join);
-    Ok(specs)
 }
 
 /// The portable method ID of an `n4m:<method_id>` operator reference.

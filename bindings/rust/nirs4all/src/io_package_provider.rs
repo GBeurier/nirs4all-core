@@ -6,8 +6,9 @@
 //! `n4a_owner_portable`, into `wasm-native`; each crate uses a subset of it.
 #![allow(dead_code)]
 
+use crate::methods_contracts::{FeatureAxis, MethodsDatasetOperands};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use dag_ml_core::{
     data_binding_requirement_key, BundleDataRequirement, ConformalCalibrationTruth, ControllerId,
@@ -54,6 +55,7 @@ pub(crate) struct ProviderTrainingMatrices {
 /// resulting typed `f64` block, and releases all provider handles explicitly.
 pub struct DatasetPackageMethodsProvider {
     pub(crate) provider: PackageProvider,
+    pub(crate) operands: Arc<MethodsDatasetOperands>,
     external_envelope: ExternalDataPlanEnvelope,
     pub(crate) relations: SampleRelationSet,
     source_id: String,
@@ -67,7 +69,7 @@ impl DatasetPackageMethodsProvider {
     /// Select one source from a dense numeric package. Fusion, N-D tensors and
     /// named processing stacks remain fail-closed in the IO owner.
     pub fn new(package: &DatasetPackage, source_id: &str) -> Result<Self, String> {
-        let result = Self::from_package(package, source_id, false, false)?;
+        let result = Self::from_package(package, source_id, false, false, None)?;
         result.require_complete_targets()?;
         Ok(result)
     }
@@ -91,14 +93,15 @@ impl DatasetPackageMethodsProvider {
         source_id: &str,
         classification: bool,
     ) -> Result<Self, String> {
-        Self::from_package(package, source_id, classification, true)
+        Self::from_package(package, source_id, classification, true, None)
     }
 
-    fn from_package(
+    pub(crate) fn from_package(
         package: &DatasetPackage,
         source_id: &str,
         classification: bool,
         training_scope: bool,
+        supplied: Option<MethodsDatasetOperands>,
     ) -> Result<Self, String> {
         if package.task_type
             != if classification {
@@ -124,6 +127,54 @@ impl DatasetPackageMethodsProvider {
                 .as_ref()
                 .ok_or("Core Methods package training requires coordinator relations")?,
         )?;
+        let mut content = provider.envelope().data_content_fingerprint.clone();
+        if let Some(values) = &supplied {
+            use sha2::{Digest, Sha256};
+            let identity = serde_json::to_vec(&(&content, values)).map_err(|e| e.to_string())?;
+            content = Some(format!("{:x}", Sha256::digest(identity)));
+        }
+        let mut operands = supplied.unwrap_or_default();
+        let partition = package
+            .partitions
+            .get("train")
+            .or_else(|| package.partitions.values().next());
+        if let Some(source) = partition.and_then(|part| {
+            part.payloads.iter().find_map(|(_, payload)| match payload {
+                nirs4all_io_core::materialize::PayloadBlock::FeatureMatrix(m)
+                    if m.source_id == source_id =>
+                {
+                    Some(m)
+                }
+                _ => None,
+            })
+        }) {
+            if !operands.feature_ids.is_empty() && operands.feature_ids != source.headers {
+                return Err("provider feature IDs disagree with IO".into());
+            }
+            operands.feature_ids = source.headers.clone();
+            for axis in &source.axes {
+                if let (Some(unit), Some(coords)) =
+                    (axis["unit"].as_str(), axis["coordinates"].as_array())
+                {
+                    if coords.len() == source.headers.len() && coords.iter().all(|v| v.is_number())
+                    {
+                        if operands.axis.is_some() {
+                            return Err("ambiguous feature axis".into());
+                        }
+                        operands.axis = Some(FeatureAxis {
+                            unit: unit.into(),
+                            coordinates: source
+                                .headers
+                                .iter()
+                                .cloned()
+                                .zip(coords.iter().map(|v| v.as_f64().unwrap()))
+                                .collect(),
+                        });
+                    }
+                }
+            }
+        }
+        operands.prepare(&relations).map_err(|e| e.to_string())?;
         let mut target_masks = None;
         for audit in &package.audits {
             if let Some(mask) = audit.get("target_mask").filter(|mask| !mask.is_null()) {
@@ -201,7 +252,7 @@ impl DatasetPackageMethodsProvider {
             schema_fingerprint: provider.envelope().schema_fingerprint.clone(),
             plan_fingerprint: provider.envelope().plan_fingerprint.clone(),
             relation_fingerprint: Some(relation_fingerprint),
-            data_content_fingerprint: provider.envelope().data_content_fingerprint.clone(),
+            data_content_fingerprint: content,
             target_content_fingerprint: provider.envelope().target_content_fingerprint.clone(),
             coordinator_relations: Some(relations.clone()),
             predict_cohort: None,
@@ -217,6 +268,7 @@ impl DatasetPackageMethodsProvider {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             provider,
+            operands: Arc::new(operands),
             external_envelope,
             relations,
             source_id: source_id.to_string(),

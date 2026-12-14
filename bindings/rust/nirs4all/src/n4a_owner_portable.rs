@@ -1624,6 +1624,13 @@ pub(crate) fn native_linear_facts(
         .is_some_and(|step| step.role == "classifier");
     let provider =
         DatasetPackageMethodsProvider::for_product_pipeline(dataset, source_id, classification)?;
+    provider_linear_facts(dataset, &provider)
+}
+
+pub(crate) fn provider_linear_facts(
+    dataset: &DatasetPackage,
+    provider: &DatasetPackageMethodsProvider,
+) -> Result<NativeLinearPipelineFacts, String> {
     let input_sample_ids = training_input_sample_ids(dataset, provider.relations())?;
     let mixed = provider
         .provider

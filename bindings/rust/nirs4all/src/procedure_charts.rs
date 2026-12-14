@@ -49,7 +49,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use dag_ml_core as dag;
-use n4m::roles::{self, FitInputs, MethodKind, ResultEntryKind};
+use n4m::roles::{self, MethodKind, ResultEntryKind};
 use n4m::{Context, MatrixRef};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -487,26 +487,26 @@ fn run_typed_procedure(
         .collect::<serde_json::Map<_, _>>();
     let params = crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?;
     let matrix = MatrixRef::row_major(x, rows, cols).map_err(owner)?;
-    let mut inputs = FitInputs::new(matrix);
-    if let Some(axis) = operands.axis {
-        inputs = inputs.axis(axis);
+    let inputs = crate::methods::NativeInputs {
+        axis: operands.axis,
+        y: operands
+            .y
+            .as_ref()
+            .map(|(y, w)| MatrixRef::row_major(y, rows, *w))
+            .transpose()
+            .map_err(owner)?,
+        target: operands
+            .target_domain
+            .as_ref()
+            .map(|(v, n)| MatrixRef::row_major(v, *n, cols))
+            .transpose()
+            .map_err(owner)?,
+        labels: operands.labels.as_deref(),
+        groups: operands.groups.as_deref(),
+        folds: operands.fold_ids.as_deref(),
+        ..Default::default()
     }
-    if let Some((y, y_cols)) = &operands.y {
-        inputs = inputs.y(MatrixRef::row_major(y, rows, *y_cols).map_err(owner)?);
-    }
-    if let Some((reference, reference_rows)) = &operands.target_domain {
-        inputs =
-            inputs.x_target(MatrixRef::row_major(reference, *reference_rows, cols).map_err(owner)?);
-    }
-    if let Some(labels) = &operands.labels {
-        inputs = inputs.labels(labels);
-    }
-    if let Some(groups) = &operands.groups {
-        inputs = inputs.groups(groups);
-    }
-    if let Some(folds) = &operands.fold_ids {
-        inputs = inputs.fold_ids(folds);
-    }
+    .bind(matrix);
     let result = roles::run_procedure(&ctx, method_id, Some(&params), &inputs).map_err(owner)?;
     result
         .entries()

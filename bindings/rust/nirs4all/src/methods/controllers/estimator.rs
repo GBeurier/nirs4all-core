@@ -24,6 +24,12 @@
 //! attest class probabilities on the report-only CV surfaces when their method
 //! defines them.
 
+#[path = "projection.rs"]
+mod projection;
+use crate::methods::{FitDeclarations, MethodsDatasetOperands};
+use projection::Layout;
+pub(crate) use projection::NativeInputs;
+
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,83 +128,9 @@ fn lock_poisoned(what: &str) -> DagMlError {
     DagMlError::RuntimeValidation(format!("native Methods estimator {what} lock poisoned"))
 }
 
-/// One method of the native manifest JSON: exactly the fields native
-/// execution reads. Other keys (for example ABI 2.14's per-parameter
-/// `recorded` flag, or a `null` default marking an optional seed) are
-/// additive and ignored.
-#[derive(Clone, Debug, Deserialize)]
-struct NativeMethod {
-    method_id: String,
-    kind: String,
-    roles: Vec<N4mRole>,
-    capabilities: BTreeSet<String>,
-    inputs: BTreeMap<String, String>,
-    /// ABI 2.29 conditional requirements; absent from older manifests.
-    #[serde(default)]
-    required_when: Vec<InputCondition>,
-    params: Vec<NativeParam>,
-}
-
-/// `input` is required when `parameter` takes one of `values` (enum labels,
-/// booleans or integers, as the manifest writes them).
-#[derive(Clone, Debug, Deserialize)]
-struct InputCondition {
-    input: String,
-    parameter: String,
-    values: Vec<serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct NativeParam {
-    name: String,
-    #[serde(rename = "type")]
-    param_type: String,
-    #[serde(default)]
-    choices: Vec<String>,
-    #[serde(default)]
-    default: Option<serde_json::Value>,
-}
+use crate::methods::{N4mManifestMethod as NativeMethod, NativeParam};
 
 impl NativeMethod {
-    /// This method under one node's parameters: each `required_when` input
-    /// whose parameter (or, when unset, its declared default) takes a listed
-    /// value becomes required, so every input check sees it before routing.
-    fn under(self: &Arc<Self>, values: &BTreeMap<String, serde_json::Value>) -> Arc<Self> {
-        let raised = self
-            .required_when
-            .iter()
-            .filter(|condition| {
-                values
-                    .get(&condition.parameter)
-                    .or_else(|| {
-                        self.param(&condition.parameter)
-                            .and_then(|param| param.default.as_ref())
-                    })
-                    .is_some_and(|value| condition.values.contains(value))
-            })
-            .map(|condition| condition.input.clone())
-            .collect::<Vec<_>>();
-        if raised.is_empty() {
-            return Arc::clone(self);
-        }
-        let mut method = (**self).clone();
-        for input in raised {
-            method.inputs.insert(input, "required".into());
-        }
-        Arc::new(method)
-    }
-
-    /// Whether fitting reads the named input (`y`, `labels`, ...).
-    fn uses(&self, input: &str) -> bool {
-        self.inputs
-            .get(input)
-            .is_some_and(|requirement| requirement != "none")
-    }
-
-    fn param(&self, name: &str) -> Option<&NativeParam> {
-        self.params.iter().find(|param| param.name == name)
-    }
-
     fn procedure_params(
         &self,
         context: &Context,
@@ -293,7 +225,18 @@ pub fn register_methods_estimator_controllers(
     registry: &mut RuntimeControllerRegistry,
     runtime: MethodsRuntime,
 ) -> Result<()> {
+    register_estimators_with_operands(registry, runtime, BTreeMap::new())
+}
+
+pub type MethodsOperandBindings = BTreeMap<String, Arc<MethodsDatasetOperands>>;
+
+pub fn register_estimators_with_operands(
+    registry: &mut RuntimeControllerRegistry,
+    runtime: MethodsRuntime,
+    operands: MethodsOperandBindings,
+) -> Result<()> {
     let shared = Arc::new(SharedState {
+        operands,
         catalog: NativeCatalog::live()?,
         next_handle: AtomicU64::default(),
         features: Mutex::default(),
@@ -402,6 +345,7 @@ fn inspect_descriptor(
 /// `TrainPool`, `Final`) read `fit_scoring`, so no candidate is scored on
 /// augmented rows.
 struct FeatureSet {
+    layout: Layout,
     fit: NumericView,
     prediction: Option<NumericView>,
     fit_scoring: Option<NumericView>,
@@ -414,6 +358,7 @@ type FittedClasses =
     Mutex<BTreeMap<(dag_ml_core::NodeId, Phase, Option<dag_ml_core::FoldId>), Vec<i64>>>;
 
 struct SharedState {
+    operands: MethodsOperandBindings,
     catalog: NativeCatalog,
     next_handle: AtomicU64,
     features: Mutex<BTreeMap<u64, (RunId, Arc<FeatureSet>)>>,
@@ -455,8 +400,7 @@ struct NodeMethod {
     params: Vec<(String, ParamValue)>,
     allow_training_rows: bool,
     target_index: Option<usize>,
-    blocks: Option<Vec<i64>>,
-    feature_groups: Option<Vec<i64>>,
+    declared: FitDeclarations,
 }
 
 impl NodeMethod {
@@ -493,7 +437,7 @@ impl NodeMethod {
             .method(&method_id)
             .map_err(|error| invalid(format!("names an unknown method: {error}")))?
             .under(params);
-        if info.kind != "estimator" || !info.roles.contains(&role) {
+        if info.kind.as_deref() != Some("estimator") || !info.roles.contains(&role) {
             return Err(invalid(format!(
                 "method `{method_id}` is not a {} estimator",
                 role.as_str()
@@ -533,39 +477,7 @@ impl NodeMethod {
                 "native_target_index is supported only by target model nodes".into(),
             ));
         }
-        let (mut blocks, mut feature_groups) = (None, None);
-        if let Some(carrier) = params.get(METHODS_ESTIMATOR_FIT_INPUTS_PARAM) {
-            if !matches!(role, N4mRole::Regressor | N4mRole::Classifier) {
-                return Err(invalid(format!(
-                    "`{METHODS_ESTIMATOR_FIT_INPUTS_PARAM}` is supported only by model nodes"
-                )));
-            }
-            let carrier = carrier
-                .as_object()
-                .filter(|c| !c.is_empty())
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "`{METHODS_ESTIMATOR_FIT_INPUTS_PARAM}` must be a nonempty object"
-                    ))
-                })?;
-            for (key, values) in carrier {
-                let Some(ParamValue::IntArray(values)) = param_value(ParamType::IntArray, values)
-                else {
-                    return Err(invalid(format!(
-                        "`{METHODS_ESTIMATOR_FIT_INPUTS_PARAM}.{key}` must be an array of exact integers"
-                    )));
-                };
-                match key.as_str() {
-                    "blocks" => blocks = Some(values),
-                    "feature_groups" => feature_groups = Some(values),
-                    _ => {
-                        return Err(invalid(format!(
-                            "`{METHODS_ESTIMATOR_FIT_INPUTS_PARAM}` has unknown fit input `{key}`"
-                        )))
-                    }
-                }
-            }
-        }
+        let declared = FitDeclarations::parse(&info, params)?;
         let mut typed = Vec::new();
         for (name, value) in params {
             if name == ESTIMATOR_METHOD_PARAM
@@ -595,8 +507,7 @@ impl NodeMethod {
             params: typed,
             allow_training_rows,
             target_index,
-            blocks,
-            feature_groups,
+            declared,
         })
     }
 
@@ -612,15 +523,42 @@ impl NodeMethod {
             .map_err(|error| native_error("create", error))
     }
 
-    fn fit(&self, context: &Context, data: &NumericView) -> Result<Estimator> {
-        if data.y.is_none()
-            && ["y", "labels"].iter().any(|input| {
-                self.info
-                    .inputs
-                    .get(*input)
-                    .is_some_and(|v| v == "required")
-            })
-        {
+    fn supervised(&self) -> bool {
+        self.declared.y.is_some()
+            || self.declared.labels.is_some()
+            || ["y", "labels"]
+                .iter()
+                .any(|key| self.info.inputs.get(*key).is_some_and(|v| v == "required"))
+    }
+
+    fn target_rows<'a>(&self, data: &'a NumericView) -> Result<Cow<'a, NumericView>> {
+        let Some(target) = self.declared.y.as_ref().or(self.declared.labels.as_ref()) else {
+            return Ok(Cow::Borrowed(data));
+        };
+        let index = data
+            .target_names
+            .iter()
+            .position(|name| name == &target.target)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!("missing requested target {}", target.target))
+            })?;
+        if data.target_names.len() == 1 {
+            Ok(Cow::Borrowed(data))
+        } else {
+            target_column(data, index).map(Cow::Owned)
+        }
+    }
+
+    fn fit(
+        &self,
+        context: &Context,
+        data: &NumericView,
+        layout: &Layout,
+        task: &NodeTask,
+    ) -> Result<Estimator> {
+        let projected = self.target_rows(data)?;
+        let data = projected.as_ref();
+        if data.y.is_none() && self.supervised() {
             return Err(DagMlError::RuntimeValidation(format!(
                 "native method `{}` requires targets under its parameters, but the fit rows carry none",
                 self.method_id
@@ -632,13 +570,7 @@ impl NodeMethod {
             .as_ref()
             .filter(|masks| masks.iter().any(|row| row.contains(&false)))
         {
-            if self.info.inputs.get("y").is_some_and(|v| v == "required")
-                || self
-                    .info
-                    .inputs
-                    .get("labels")
-                    .is_some_and(|v| v == "required")
-            {
+            if self.supervised() {
                 if data.target_names.len() != 1 {
                     return Err(DagMlError::RuntimeValidation(
                         "partial targets require one native model node per target".into(),
@@ -659,45 +591,17 @@ impl NodeMethod {
             data
         };
         let mut estimator = self.estimator(context)?;
-        let x = matrix(&data.x)?;
-        let partial = data
-            .y_validity_masks
-            .as_ref()
-            .is_some_and(|rows| rows.iter().any(|row| row.contains(&false)));
-        let labels = if self.info.uses("labels")
-            && !(partial
-                && self
-                    .info
-                    .inputs
-                    .get("labels")
-                    .is_some_and(|v| v == "optional"))
-        {
-            Some(class_labels(data, &self.method_id)?)
-        } else {
-            None
-        };
-        let mut inputs = FitInputs::new(x);
-        // Optional targets are omitted when partial: placeholder storage must
-        // never become an observed label for an optional supervised path.
-        if self.info.uses("y")
-            && !(partial && self.info.inputs.get("y").is_some_and(|v| v == "optional"))
-        {
-            if let Some(y) = &data.y {
-                inputs = inputs.y(matrix(y)?);
-            }
-        }
-        if let Some(labels) = &labels {
-            inputs = inputs.labels(labels);
-        }
-        // Per-column inputs; Methods checks their width and use on this matrix.
-        if let Some(blocks) = &self.blocks {
-            inputs = inputs.blocks(blocks);
-        }
-        if let Some(groups) = &self.feature_groups {
-            inputs = inputs.feature_groups(groups);
-        }
-        operator_clock(|| estimator.fit(context, &inputs))
-            .map_err(|error| native_error("fit", error))?;
+        layout.invoke(
+            &self.info,
+            &self.declared,
+            data,
+            Some(task),
+            None,
+            |inputs| {
+                operator_clock(|| estimator.fit(context, inputs))
+                    .map_err(|error| native_error("fit", error))
+            },
+        )?;
         Ok(estimator)
     }
 
@@ -1103,6 +1007,12 @@ impl MethodsEstimatorController {
         }
     }
 
+    fn layout(&self, binding: &dag_ml_core::DataBinding, rows: &NumericView) -> Result<Layout> {
+        let key = dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name);
+        let data = self.shared.operands.get(&key).cloned().unwrap_or_default();
+        Layout::raw(data, rows)
+    }
+
     fn input_features(
         &self,
         task: &NodeTask,
@@ -1127,6 +1037,7 @@ impl MethodsEstimatorController {
             }
             data.validate_for(&request)?;
             return Ok(Arc::new(FeatureSet {
+                layout: self.layout(&request.binding, &data.fit)?,
                 fit: data.fit,
                 prediction: data.prediction,
                 fit_scoring: None,
@@ -1389,7 +1300,7 @@ impl MethodsEstimatorController {
         let context = Context::new().map_err(|error| native_error("context_create", error))?;
         let (estimator, artifact) = match task.phase {
             Phase::FitCv | Phase::Refit => {
-                let estimator = method.fit(&context, &features.fit)?;
+                let estimator = method.fit(&context, &features.fit, &features.layout, task)?;
                 let artifact = (task.phase == Phase::Refit)
                     .then(|| self.refit_artifact(task, &context, &estimator, method))
                     .transpose()?;
@@ -1398,18 +1309,59 @@ impl MethodsEstimatorController {
             Phase::Predict => (self.hydrated_estimator(task, &context, method)?, None),
             phase => return Err(unsupported_phase(task, phase)),
         };
+        // ABI 2.28 exposes row-aware application on RolePipeline. Reuse
+        // the fitted state, never refit on the new observations.
+        let row_aware =
+            if method.declared.external_parameter.is_some() && task.phase != Phase::Predict {
+                let params = estimator
+                    .params(&context)
+                    .map_err(|e| native_error("params", e))?;
+                let mut pipeline =
+                    roles::RolePipeline::new(&context, &[(&method.method_id, Some(&params))])
+                        .map_err(|e| native_error("row transform", e))?;
+                let state = estimator
+                    .to_n4me(&context, method.allow_training_rows)
+                    .map_err(|e| native_error("row transform export", e))?;
+                pipeline
+                    .import_states(&context, &[&state])
+                    .map_err(|e| native_error("row transform import", e))?;
+                Some(pipeline)
+            } else {
+                None
+            };
         let apply = |dataset: &NumericView| -> Result<NumericView> {
             let x = matrix(&dataset.x)?;
-            let transformed = operator_clock(|| estimator.transform(&context, x))
-                .map_err(|error| native_error("transform", error))?;
+            let transformed = if let (Some(pipeline), Some(spec)) =
+                (&row_aware, &method.declared.external_parameter)
+            {
+                let values = features.layout.numbers(spec, dataset, false)?;
+                operator_clock(|| {
+                    pipeline.transform_with_inputs(
+                        &context,
+                        &FitInputs::new(x).external_parameter(&values),
+                        None,
+                    )
+                })
+            } else {
+                operator_clock(|| estimator.transform(&context, x))
+            }
+            .map_err(|error| native_error("transform", error))?;
             let output = with_features(dataset, owned(transformed));
             output.validate("transform output", false)?;
             Ok(output)
         };
         // Fitted on (possibly augmented) fit rows; the same learned state
         // transforms the raw scoring view and the prediction rows.
+        let fit = apply(&features.fit)?;
         let output = Arc::new(FeatureSet {
-            fit: apply(&features.fit)?,
+            layout: features.layout.transformed(
+                &method.info,
+                &estimator,
+                &context,
+                &features.fit,
+                fit.x.cols,
+            )?,
+            fit,
             prediction: features.prediction.as_ref().map(apply).transpose()?,
             fit_scoring: features.fit_scoring.as_ref().map(apply).transpose()?,
             mixed_targets: features.mixed_targets,
@@ -1431,17 +1383,17 @@ impl MethodsEstimatorController {
             Phase::FitCv | Phase::Refit => {
                 let context =
                     Context::new().map_err(|error| native_error("context_create", error))?;
-                let estimator = method.fit(&context, &features.fit)?;
+                let estimator = method.fit(&context, &features.fit, &features.layout, task)?;
                 // Masked placeholder targets are never observations. As in
                 // `fit`, a required target restricts judgement to observed
                 // rows (masked rows pass unchanged; the downstream fit omits
                 // them) and an optional target is omitted when partial.
-                let partial = features
-                    .fit
+                let judged_rows = method.target_rows(&features.fit)?;
+                let partial = judged_rows
                     .y_validity_masks
                     .as_ref()
                     .filter(|masks| masks.iter().any(|row| row.contains(&false)));
-                let y_required = method.info.inputs.get("y").is_some_and(|v| v == "required");
+                let y_required = method.supervised();
                 let apply = |rows: &NumericView, with_y: bool| -> Result<Vec<bool>> {
                     let y = if with_y {
                         rows.y.as_ref().map(matrix).transpose()?
@@ -1455,7 +1407,7 @@ impl MethodsEstimatorController {
                 let keep = match partial {
                     Some(masks) if y_required => {
                         let observed = masks.iter().map(|row| row[0]).collect::<Vec<_>>();
-                        let rows = keep_rows(&features.fit, &observed);
+                        let rows = keep_rows(&judged_rows, &observed);
                         let judged = apply(&rows, true)?;
                         if judged.len() != rows.sample_ids.len() {
                             return Err(DagMlError::RuntimeValidation(format!(
@@ -1470,7 +1422,7 @@ impl MethodsEstimatorController {
                             .collect()
                     }
                     Some(_) => apply(&features.fit, false)?,
-                    None => apply(&features.fit, method.info.uses("y"))?,
+                    None => apply(&judged_rows, method.info.uses("y"))?,
                 };
                 if !keep.contains(&true) {
                     return Err(DagMlError::RuntimeValidation(format!(
@@ -1503,6 +1455,7 @@ impl MethodsEstimatorController {
                     .map(|(id, _)| id.clone())
                     .collect();
                 let output = Arc::new(FeatureSet {
+                    layout: features.layout.clone(),
                     fit,
                     prediction: features.prediction.clone(),
                     fit_scoring,
@@ -1527,9 +1480,7 @@ impl MethodsEstimatorController {
     }
 
     /// Train-only augmentation of the actual FIT_CV/REFIT fit rows by one live
-    /// Methods augmenter procedure. Every manifest parameter, the seed
-    /// included, is explicit: no native default and no task or root seed is
-    /// used. Rows keep their ids, order, targets and masks; the first
+    /// Methods augmenter procedure. Omitted values retain native defaults. Rows keep their ids, order, targets and masks; the first
     /// augmenter keeps the raw rows as the scoring view. PREDICT passes rows
     /// unchanged; there is no state and no artifact.
     fn augment(&self, task: &NodeTask, features: &Arc<FeatureSet>) -> Result<NodeResult> {
@@ -1554,7 +1505,7 @@ impl MethodsEstimatorController {
             .method(method_id)
             .map_err(|error| invalid(format!("names an unknown method: {error}")))?
             .under(params);
-        if info.kind != "procedure" || !info.roles.contains(&N4mRole::Augmenter) {
+        if info.kind.as_deref() != Some("procedure") || !info.roles.contains(&N4mRole::Augmenter) {
             return Err(invalid(format!(
                 "method `{method_id}` is not an augmenter procedure"
             )));
@@ -1597,21 +1548,26 @@ impl MethodsEstimatorController {
         }
         if let Some(name) = params.keys().find(|name| {
             name.as_str() != ESTIMATOR_METHOD_PARAM
+                && name.as_str() != METHODS_ESTIMATOR_FIT_INPUTS_PARAM
                 && (info.param(name).is_none() || (mixes && name.as_str() == "return_lineage"))
         }) {
             return Err(invalid(format!(
                 "sets unknown or DAG-owned parameter `{name}` of `{method_id}`"
             )));
         }
+        let declared = FitDeclarations::parse(&info, params)?;
         let mut typed = Vec::new();
         for param in &info.params {
             if mixes && param.name == "return_lineage" {
                 typed.push((param.name.clone(), ParamValue::Bool(true)));
                 continue;
             }
-            let value = params
-                .get(&param.name)
-                .ok_or_else(|| invalid(format!("requires explicit parameter `{}`", param.name)))?;
+            let Some(value) = params.get(&param.name) else {
+                if param.required {
+                    return Err(invalid(format!("requires parameter `{}`", param.name)));
+                }
+                continue;
+            };
             let value = param
                 .native_type()
                 .and_then(|param_type| param_value(param_type, value))
@@ -1647,24 +1603,24 @@ impl MethodsEstimatorController {
                         .set(name, value)
                         .map_err(|error| native_error("params_set", error))?;
                 }
-                let mut inputs = FitInputs::new(matrix(&fit.x)?);
-                if mixes {
-                    if fit
-                        .y_validity_masks
-                        .as_ref()
-                        .is_some_and(|masks| masks.iter().flatten().any(|valid| !valid))
-                    {
-                        return Err(invalid("mixes targets of target-missing rows".into()));
-                    }
-                    let y = fit.y.as_ref().ok_or_else(|| {
-                        invalid("mixes targets but the fit rows have none".into())
-                    })?;
-                    inputs = inputs.y(matrix(y)?);
+                if mixes
+                    && (fit.y.is_none()
+                        || fit
+                            .y_validity_masks
+                            .as_ref()
+                            .is_some_and(|m| m.iter().flatten().any(|v| !*v)))
+                {
+                    return Err(invalid("mixes targets of target-missing rows".into()));
                 }
-                let result = operator_clock(|| {
-                    roles::run_procedure(&context, method_id, Some(&native), &inputs)
-                })
-                .map_err(|error| native_error("augmentation", error))?;
+                let result =
+                    features
+                        .layout
+                        .invoke(&info, &declared, fit, Some(task), None, |inputs| {
+                            operator_clock(|| {
+                                roles::run_procedure(&context, method_id, Some(&native), inputs)
+                            })
+                            .map_err(|error| native_error("augmentation", error))
+                        })?;
                 let entry = |name: &str| {
                     result
                         .double_matrix(name)
@@ -1679,6 +1635,7 @@ impl MethodsEstimatorController {
                     )));
                 }
                 let raw = features.fit_scoring.clone().unwrap_or_else(|| fit.clone());
+                let mut layout = features.layout.clone();
                 let augmented = if append {
                     let (y, mixing) = if mixes {
                         let y = entry("Y")?;
@@ -1725,6 +1682,9 @@ impl MethodsEstimatorController {
                         &fit.sample_ids,
                         mixing.as_deref(),
                     )?;
+                    if !mixes {
+                        layout.append(&generated, &fit.sample_ids);
+                    }
                     let stack = |base: &NumericMatrix, rows: &NumericMatrix| NumericMatrix {
                         values: [base.values.as_slice(), rows.values.as_slice()].concat(),
                         rows: base.rows + rows.rows,
@@ -1753,6 +1713,7 @@ impl MethodsEstimatorController {
                 };
                 augmented.validate("augmentation output", false)?;
                 Arc::new(FeatureSet {
+                    layout,
                     fit: augmented,
                     prediction: features.prediction.clone(),
                     fit_scoring: Some(raw),
@@ -1802,6 +1763,7 @@ impl MethodsEstimatorController {
                 }
             };
             selected = FeatureSet {
+                layout: features.layout.clone(),
                 fit: project(&features.fit)?,
                 prediction: features.prediction.as_ref().map(project).transpose()?,
                 fit_scoring: features.fit_scoring.as_ref().map(project).transpose()?,
@@ -1817,7 +1779,7 @@ impl MethodsEstimatorController {
         let scoring = features.fit_scoring.as_ref().unwrap_or(&features.fit);
         let (estimator, artifact, surfaces) = match task.phase {
             Phase::FitCv => {
-                let estimator = method.fit(&context, &features.fit)?;
+                let estimator = method.fit(&context, &features.fit, &features.layout, task)?;
                 if self.role == N4mRole::Classifier {
                     let classes = estimator
                         .classes()
@@ -1853,7 +1815,7 @@ impl MethodsEstimatorController {
                 (estimator, None, surfaces)
             }
             Phase::Refit => {
-                let estimator = method.fit(&context, &features.fit)?;
+                let estimator = method.fit(&context, &features.fit, &features.layout, task)?;
                 if self.role == N4mRole::Classifier {
                     let classes = estimator
                         .classes()
@@ -2078,18 +2040,17 @@ impl RuntimeController for MethodsEstimatorController {
                 method.method_id
             )))
         };
-        if method.uses("axis") {
-            return refuse("requires a feature axis the native data view does not carry");
-        }
-        if method.param("seed").is_some() && !task.params.contains_key("seed") {
-            return refuse("requires an explicit seed");
-        }
+        let declared = FitDeclarations::parse(&method, &task.params)?;
+
         // Grouped relations are split by group or not at all.
         match (&task.group_codes, method.uses("groups")) {
             (Some(_), false) => {
                 return refuse("declares no groups input but the training relations carry groups")
             }
-            (None, _) if method.inputs.get("groups").is_some_and(|v| v == "required") => {
+            (None, _)
+                if declared.groups.is_none()
+                    && method.inputs.get("groups").is_some_and(|v| v == "required") =>
+            {
                 return refuse("requires groups but the training relations carry none")
             }
             _ => {}
@@ -2128,33 +2089,25 @@ impl RuntimeController for MethodsEstimatorController {
         {
             return refuse("received target-missing samples; declare their fold set instead");
         }
-        let mut inputs = FitInputs::new(matrix(&rows.x)?);
-        if method.uses("y") {
-            let y = rows
-                .y
-                .as_ref()
-                .ok_or_else(|| DagMlError::CampaignValidation("split targets are absent".into()))?;
-            inputs = inputs.y(matrix(y)?);
-        }
-        let labels = method
-            .uses("labels")
-            .then(|| class_labels(rows, &method.method_id))
-            .transpose()?;
-        if let Some(labels) = &labels {
-            inputs = inputs.labels(labels);
-        }
-        if let Some(groups) = &task.group_codes {
-            inputs = inputs.groups(groups);
-        }
-        let context = Context::new().map_err(|error| native_error("context_create", error))?;
+        let context = Context::new().map_err(|e| native_error("context_create", e))?;
         let mut params = task.params.clone();
         params.remove(ESTIMATOR_METHOD_PARAM);
+        params.remove(METHODS_ESTIMATOR_FIT_INPUTS_PARAM);
         let params = method.procedure_params(&context, &params)?;
-        let folds = operator_clock(|| {
-            roles::run_procedure(&context, &method.method_id, Some(&params), &inputs)
-        })
-        .and_then(|result| result.folds())
-        .map_err(|error| native_error("split", error))?;
+        let folds = self.layout(binding, rows)?.invoke(
+            &method,
+            &declared,
+            rows,
+            None,
+            task.group_codes.as_deref(),
+            |inputs| {
+                operator_clock(|| {
+                    roles::run_procedure(&context, &method.method_id, Some(&params), inputs)
+                })
+                .and_then(|result| result.folds())
+                .map_err(|error| native_error("split", error))
+            },
+        )?;
         let indices = |values: Vec<i64>| -> Result<Vec<usize>> {
             values
                 .into_iter()
@@ -2252,6 +2205,17 @@ impl RuntimeController for MethodsEstimatorController {
         }
         let method = NodeMethod::from_task(task, self.role, &self.shared.catalog)?;
         let features = self.input_features(task, provider)?;
+        if features.mixed_targets
+            && (method.declared.sample_weight.is_some()
+                || method.declared.external_parameter.is_some()
+                || method.declared.groups.is_some()
+                || method.declared.fold_ids.is_some()
+                || method.declared.target_domain.is_some())
+        {
+            return Err(DagMlError::RuntimeValidation(
+                "mixed-parent operands need an explicit inheritance policy".into(),
+            ));
+        }
         let result = match self.role {
             N4mRole::Transformer | N4mRole::Selector => self.transform(task, &method, &features),
             N4mRole::Regressor | N4mRole::Classifier => {
@@ -2334,13 +2298,7 @@ impl RuntimeController for MethodsEstimatorController {
         }
         let method =
             NodeMethod::from_params(&node.params, &node.node_id, self.role, &self.shared.catalog)?;
-        Ok(["y", "labels"].iter().any(|key| {
-            method
-                .info
-                .inputs
-                .get(*key)
-                .is_some_and(|usage| usage == "required")
-        }))
+        Ok(method.supervised())
     }
 
     fn hydrate_artifact_payload(
@@ -2433,6 +2391,7 @@ mod tests {
     #[test]
     fn feature_leases_release_only_the_last_owner_of_their_run() {
         let shared = Arc::new(SharedState {
+            operands: BTreeMap::new(),
             catalog: NativeCatalog(BTreeMap::new()),
             next_handle: AtomicU64::default(),
             features: Mutex::default(),
@@ -2444,6 +2403,7 @@ mod tests {
         let first_run = RunId::new("run:first").unwrap();
         let second_run = RunId::new("run:second").unwrap();
         let features = Arc::new(FeatureSet {
+            layout: Layout::default(),
             fit: NumericView {
                 y_validity_masks: None,
                 sample_ids: vec![SampleId::new("a").unwrap()],
@@ -3183,13 +3143,18 @@ mod tests {
             .collect::<Vec<_>>();
         rows_seen.sort_unstable();
         assert_eq!(rows_seen, (0..n).collect::<Vec<_>>());
-        // A seeded splitter needs its seed explicitly; then it is reproducible.
+        // Omission uses the published native seed.
         let unseeded = split_task(
             json!({"method_id": "splitters.kmeans", "test_size": 0.25}),
             n,
             None,
         );
-        assert!(splitter.invoke_split(&unseeded, &provider).is_err());
+        let mut default_seed = unseeded.clone();
+        default_seed.params.insert("seed".into(), json!(0));
+        assert_eq!(
+            splitter.invoke_split(&unseeded, &provider).unwrap(),
+            splitter.invoke_split(&default_seed, &provider).unwrap()
+        );
         let seeded = split_task(
             json!({"method_id": "splitters.kmeans", "test_size": 0.25, "seed": 11}),
             n,
@@ -6332,7 +6297,7 @@ mod tests {
             assert!(error.contains("incompatible length"), "{error}");
             assert!(error.contains(name), "{error}");
         }
-        // A carried input the method does not use is refused by Methods.
+        // Reject unused inputs at admission before any native fit.
         let mut unused = admit(json!({"class":"n4m.PLS","params":{"n_components":2}}));
         let carrier = json!({"blocks":[4, 4, 4]});
         unused.recipe[0]["params"][crate::methods::METHODS_ESTIMATOR_FIT_INPUTS_PARAM] =
@@ -6345,9 +6310,8 @@ mod tests {
         }
         unused.profile = crate::methods::PORTABLE_FEATURE_PROFILE.into();
         unused.owner_profile = "feature_graph.v1".into();
-        preflight_methods_feature_graph(&unused.recipe, &unused.candidates).unwrap();
-        let error = run_portable_graph_fold(&unused, &provider, &ids, nfit, 0, 7)
-            .expect_err("Methods refuses an unused fit input")
+        let error = preflight_methods_feature_graph(&unused.recipe, &unused.candidates)
+            .expect_err("unused input")
             .to_string();
         assert!(error.contains("not used by this method"), "{error}");
         // A carrier key outside the closed set is refused before any fit.
@@ -6522,7 +6486,7 @@ pub fn preflight_methods_feature_graph_for(
         if info.inputs.iter().any(|(name, requirement)| {
             requirement == "required"
                 && !matches!(name.as_str(), "x" | "y" | "labels")
-                && !(model && supplied.contains(name))
+                && !supplied.contains(name)
         }) {
             return Err(invalid(
                 "required physical axis or auxiliary fit input is unavailable in the feature graph"
@@ -6568,7 +6532,7 @@ pub fn preflight_methods_feature_graph_for(
             .0
             .values()
             .filter(|method| {
-                method.kind == "procedure"
+                method.kind.as_deref() == Some("procedure")
                     && method.roles.contains(&N4mRole::Augmenter)
                     && method.method_id.rsplit('.').next() == Some(leaf)
             })
@@ -6942,6 +6906,7 @@ impl RuntimeController for MethodsFeatureJoinController {
                 (
                     task.run_id.clone(),
                     Arc::new(FeatureSet {
+                        layout: Layout::joined(&branches)?,
                         fit,
                         prediction,
                         fit_scoring: None,
