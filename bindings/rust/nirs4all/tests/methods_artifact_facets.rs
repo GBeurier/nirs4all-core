@@ -41,7 +41,7 @@ fn actual_methods_inspector_reports_n4mm3_without_generic_dag_decoding() {
     .unwrap()
     .export_n4mm()
     .unwrap();
-    let owner = ControllerId::new(hpo::METHODS_PLS_CONTROLLER_ID).unwrap();
+    let owner = ControllerId::new(nirs4all::methods::METHODS_PLS_CONTROLLER_ID).unwrap();
     let descriptor = inspect_methods_native_predictor_bytes_v1(&owner, &state).unwrap();
     assert_eq!(descriptor.format_version, 3);
     assert_eq!(descriptor.dimensions.n_features, 4);
@@ -372,7 +372,8 @@ fn actual_n4mm3_package(runtime: &MethodsRuntime) -> PortablePredictorPackage {
         ),
     ]);
     let manifest = request.controller_manifests.first_mut().unwrap();
-    manifest.controller_id = ControllerId::new(hpo::METHODS_PLS_CONTROLLER_ID).unwrap();
+    manifest.controller_id =
+        ControllerId::new(nirs4all::methods::METHODS_PLS_CONTROLLER_ID).unwrap();
     manifest.controller_version = "libn4m-2.5".into();
     manifest.operator_selectors =
         serde_json::from_value(json!([{"refs":["pls"],"types":["pls"]}])).unwrap();
@@ -914,4 +915,665 @@ fn js_v2_role_facets_keep_state_inventory_opaque_and_bounded() {
             "{case}: {refusal}"
         );
     }
+}
+
+fn add_model_reference(
+    export: &mut ArtifactFacetExport,
+    id: &str,
+    package: &PortablePredictorPackage,
+) {
+    let proof = proof(
+        FACET_PREDICTOR_PACKAGE,
+        package.schema_version,
+        &serde_json::to_vec(package).unwrap(),
+    );
+    let mut artifact = export
+        .graph
+        .artifacts
+        .iter()
+        .find(|a| a.id == "model")
+        .unwrap()
+        .clone();
+    artifact.id = id.into();
+    artifact.identity = proof.identity().clone();
+    artifact.storage = ArtifactFacetStorage::Reference {
+        root_sha256: Some(proof.raw_sha256().into()),
+    };
+    export.graph.artifacts.push(artifact);
+    export.context.owner_proofs.insert(id.into(), proof);
+}
+
+fn refit_verdict(export: &ArtifactFacetExport) -> FacetSemanticStatus {
+    let edge = export
+        .graph
+        .links
+        .iter()
+        .find(|edge| edge.relation == ArtifactFacetRelation::RefitOf)
+        .unwrap();
+    inspect_artifact_facet_links(&export.graph, &export.context)
+        .unwrap()
+        .into_iter()
+        .find(|v| v.link_id == edge.id)
+        .unwrap()
+        .verdict
+        .status
+}
+
+#[test]
+fn actual_owner_child_refit_preserves_distinct_target_and_source_scope() {
+    let (parent, package, child) = role_source();
+    let export = build_refit_artifact_facets(&child, &parent, &package).unwrap();
+    export.validate().unwrap();
+    let child_proof = proof(FACET_REFIT_V3, 3, ROLE_CHILD.as_bytes());
+    assert_eq!(child_proof.original_bytes(), ROLE_CHILD.as_bytes());
+    assert_eq!(refit_verdict(&export), FacetSemanticStatus::Validated);
+    assert_ne!(
+        parent.training_request_fingerprint,
+        child.outcome.target_training_request.request_fingerprint
+    );
+    assert_ne!(parent.data_identities, child.outcome.data_identities);
+    assert!(export
+        .graph
+        .links
+        .iter()
+        .filter(|link| link.relation == ArtifactFacetRelation::Evaluates)
+        .all(|link| link.target_artifact == "result"));
+    assert!(!child
+        .outcome
+        .execution_bundle
+        .raw_artifact_payloads
+        .is_empty());
+    let mut wrong_parent = parent.clone();
+    wrong_parent.outcome_id.push_str("-another-owner-outcome");
+    wrong_parent.outcome_fingerprint = wrong_parent.compute_fingerprint().unwrap();
+    wrong_parent.validate().unwrap();
+    assert!(matches!(
+        build_refit_artifact_facets(&child, &wrong_parent, &package),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+    let mut wrong = export;
+    replace_proof(
+        &mut wrong,
+        "evidence",
+        proof(
+            FACET_TRAINING_OUTCOME,
+            2,
+            &serde_json::to_vec(&wrong_parent).unwrap(),
+        ),
+    );
+    assert_eq!(refit_verdict(&wrong), FacetSemanticStatus::Mismatch);
+    assert!(matches!(
+        wrong.validate(),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn refit_requires_declared_exact_parent_package_without_fabricated_ambiguity() {
+    let (parent, package, child) = role_source();
+    let mut export = build_refit_artifact_facets(&child, &parent, &package).unwrap();
+    let mut alias = package.clone();
+    alias.package_id.push_str("-another-export-id");
+    alias.package_fingerprint = alias.compute_fingerprint().unwrap();
+    alias.validate().unwrap();
+    assert_ne!(alias.package_fingerprint, package.package_fingerprint);
+    assert_eq!(alias.training_outcome, package.training_outcome);
+    add_model_reference(&mut export, "other_export", &alias);
+    export.graph.links.push(ArtifactFacetLink {
+        id: "other-export-evidence".into(),
+        owner: "dag-ml".into(),
+        relation: ArtifactFacetRelation::EvidenceFor,
+        source_artifact: "evidence".into(),
+        target_artifact: "other_export".into(),
+    });
+    assert_eq!(refit_verdict(&export), FacetSemanticStatus::Validated);
+    export.graph.links.retain(|link| {
+        !(link.relation == ArtifactFacetRelation::EvidenceFor && link.target_artifact == "model")
+    });
+    // The exact package proof remains valid and present but is unlinked.
+    assert!(export.context.owner_proofs.contains_key("model"));
+    assert_eq!(refit_verdict(&export), FacetSemanticStatus::Unverified);
+    export
+        .graph
+        .links
+        .retain(|link| link.relation != ArtifactFacetRelation::EvidenceFor);
+    assert_eq!(refit_verdict(&export), FacetSemanticStatus::Unverified);
+    // A genuinely different validated parent package is conflicting declared
+    // evidence, not a fake same-hash/different-identity ambiguity.
+    let mut foreign = parent.clone();
+    foreign.outcome_id.push_str("-foreign");
+    foreign.outcome_fingerprint = foreign.compute_fingerprint().unwrap();
+    foreign.validate().unwrap();
+    let foreign = foreign
+        .to_portable_predictor_package(
+            "package:foreign-role",
+            FittedArtifactMode::PortableRequired,
+            ArtifactLoadMode::NativePortable,
+        )
+        .unwrap();
+    add_model_reference(&mut export, "foreign_model", &foreign);
+    export.graph.links.push(ArtifactFacetLink {
+        id: "conflicting-evidence".into(),
+        owner: "dag-ml".into(),
+        relation: ArtifactFacetRelation::EvidenceFor,
+        source_artifact: "evidence".into(),
+        target_artifact: "foreign_model".into(),
+    });
+    assert!(matches!(
+        validate_artifact_facet_links(&export.graph, &export.context),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn initial_full_refit_cannot_claim_an_actual_cv_parent() {
+    let initial =
+        InitialFullRefitPackage::from_json(std::str::from_utf8(INITIAL).unwrap()).unwrap();
+    let mut export = build_initial_refit_artifact_facets(&initial).unwrap();
+    let parent = TrainingOutcome::from_json(ROLE_OUTCOME).unwrap();
+    let parent = proof(
+        FACET_TRAINING_OUTCOME,
+        2,
+        &serde_json::to_vec(&parent).unwrap(),
+    );
+    export.graph.artifacts.push(ArtifactFacet {
+        id: "evidence".into(),
+        kind: ArtifactFacetKind::TrainingEvidence,
+        owner: parent.identity().owner.clone(),
+        content_type: parent.content_type().clone(),
+        identity: parent.identity().clone(),
+        storage: ArtifactFacetStorage::Reference {
+            root_sha256: Some(parent.raw_sha256().into()),
+        },
+        requirements: None,
+    });
+    export
+        .context
+        .owner_proofs
+        .insert("evidence".into(), parent);
+    export.graph.links.push(ArtifactFacetLink {
+        id: "invalid-initial-parent".into(),
+        owner: "dag-ml".into(),
+        relation: ArtifactFacetRelation::RefitOf,
+        source_artifact: "full_refit".into(),
+        target_artifact: "evidence".into(),
+    });
+    assert_eq!(refit_verdict(&export), FacetSemanticStatus::Mismatch);
+    assert!(matches!(
+        export.validate(),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+fn genuine_role_export() -> ArtifactFacetExport {
+    build_training_artifact_facets_from_bytes(ROLE_OUTCOME.as_bytes(), ROLE_PACKAGE.as_bytes())
+        .unwrap()
+}
+
+fn append_physical_member(export: &mut ArtifactFacetExport, id: &str, path: &str, bytes: Vec<u8>) {
+    let artifact = export
+        .graph
+        .artifacts
+        .iter_mut()
+        .find(|artifact| artifact.id == id)
+        .unwrap();
+    let ArtifactFacetStorage::Embedded { member_paths, .. } = &mut artifact.storage else {
+        panic!("expected embedded owner facet")
+    };
+    member_paths.push(path.into());
+    assert!(export.members.insert(path.into(), bytes).is_none());
+}
+
+#[test]
+fn every_genuine_proven_non_state_facet_refuses_smuggled_support_members() {
+    for id in ["result", "score", "recipe", "bundle", "plan", "prediction"] {
+        let mut export = genuine_role_export();
+        export.validate().unwrap();
+        let artifact = export.graph.artifacts.iter().find(|a| a.id == id).unwrap();
+        assert!(validate_facet_members(
+            artifact,
+            &export.context.owner_proofs[id],
+            &export.members
+        )
+        .unwrap()
+        .is_empty());
+        append_physical_member(
+            &mut export,
+            id,
+            &format!("smuggled/{id}.bin"),
+            b"not owner bytes".to_vec(),
+        );
+        let artifact = export.graph.artifacts.iter().find(|a| a.id == id).unwrap();
+        assert!(
+            matches!(
+                validate_facet_members(artifact, &export.context.owner_proofs[id], &export.members),
+                Err(FacetRefusal::Mismatch { .. })
+            ),
+            "reader accepted {id}"
+        );
+        assert!(
+            matches!(export.validate(), Err(FacetRefusal::Mismatch { .. })),
+            "export accepted {id}"
+        );
+    }
+}
+
+#[test]
+fn actual_model_wrapper_cannot_supply_raw_closure_to_result_attachment_or_run() {
+    let mut export = genuine_role_export();
+    let model = export
+        .graph
+        .artifacts
+        .iter()
+        .find(|a| a.id == "model")
+        .unwrap();
+    let expected = validate_facet_members(
+        model,
+        &export.context.owner_proofs["model"],
+        &export.members,
+    )
+    .unwrap();
+    assert!(!expected.is_empty());
+    let raw = export.members[&expected[0].member_path].clone();
+    assert_eq!(
+        raw,
+        include_bytes!(
+            "fixtures/methods/artifact_facets/native_role/source_role_pipeline_0.raw.json"
+        )
+    );
+    let wrong = format!(
+        "dagml/facets/{}/states/{}.bin",
+        "0".repeat(64),
+        "f".repeat(64)
+    );
+    append_physical_member(&mut export, "result", &wrong, raw);
+    let result = export
+        .graph
+        .artifacts
+        .iter()
+        .find(|a| a.id == "result")
+        .unwrap();
+    for kind in [
+        ArtifactFacetKind::Result,
+        ArtifactFacetKind::Attachment,
+        ArtifactFacetKind::Run,
+    ] {
+        let mut descriptor = result.clone();
+        descriptor.kind = kind;
+        // Outcome legitimately supports Result and Run; Attachment is storage
+        // only. None may claim external states merely because its body has raw.
+        assert!(matches!(
+            validate_facet_members(
+                &descriptor,
+                &export.context.owner_proofs["result"],
+                &export.members
+            ),
+            Err(FacetRefusal::Mismatch { .. })
+        ));
+        assert!(matches!(
+            validate_facet_state_members(
+                &descriptor,
+                &export.context.owner_proofs["result"],
+                &export.members
+            ),
+            Err(FacetRefusal::Mismatch { .. })
+        ));
+        let ArtifactFacetStorage::Embedded {
+            root_member,
+            member_paths,
+        } = &mut descriptor.storage
+        else {
+            unreachable!()
+        };
+        *member_paths = vec![root_member.clone()];
+        assert!(validate_facet_members(
+            &descriptor,
+            &export.context.owner_proofs["result"],
+            &export.members
+        )
+        .unwrap()
+        .is_empty());
+    }
+    assert!(matches!(
+        export.validate(),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+    // Descriptor/proof agreement is checked before physical closure, including
+    // when the root bytes themselves would otherwise be acceptable.
+    let mut wrong_descriptor = result.clone();
+    wrong_descriptor.content_type.version += 1;
+    assert!(matches!(
+        validate_facet_members(
+            &wrong_descriptor,
+            &export.context.owner_proofs["result"],
+            &BTreeMap::new()
+        ),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn opaque_unproven_embedded_content_does_not_become_owner_proof() {
+    let mut export = genuine_role_export();
+    let mut opaque = reference("future-attachment", ArtifactFacetKind::Attachment);
+    opaque.storage = ArtifactFacetStorage::Embedded {
+        root_member: "future/root.bin".into(),
+        member_paths: vec!["future/root.bin".into(), "future/support.bin".into()],
+    };
+    export.graph.artifacts.push(opaque);
+    export.members.insert("future/root.bin".into(), vec![1]);
+    export.members.insert("future/support.bin".into(), vec![2]);
+    export.validate().unwrap(); // physical storage only; no owner proof exists
+    assert!(matches!(
+        require_facet_operation(
+            "inspect",
+            "future-attachment",
+            &[],
+            &export.graph,
+            &export.context
+        ),
+        Err(FacetRefusal::UnresolvedOwnerContent { .. })
+    ));
+    export.context.owner_proofs.remove("model");
+    assert!(matches!(
+        export.validate(),
+        Err(FacetRefusal::UnresolvedOwnerContent { .. })
+    ));
+}
+
+fn assert_cross_run_mismatch(mut export: ArtifactFacetExport, source: &str, target: &str) {
+    let id = "adversarial-produced-by";
+    export.graph.links.push(ArtifactFacetLink {
+        id: id.into(),
+        owner: "dag-ml".into(),
+        relation: ArtifactFacetRelation::ProducedBy,
+        source_artifact: source.into(),
+        target_artifact: target.into(),
+    });
+    let report = inspect_artifact_facet_links(&export.graph, &export.context).unwrap();
+    assert_eq!(
+        report
+            .iter()
+            .find(|link| link.link_id == id)
+            .unwrap()
+            .verdict
+            .status,
+        FacetSemanticStatus::Mismatch,
+        "{source} -> {target}"
+    );
+    assert!(matches!(
+        validate_artifact_facet_links(&export.graph, &export.context),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+    assert!(matches!(
+        export.validate(),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn live_parent_and_child_proofs_refuse_cross_run_producer_claims() {
+    let (parent, package, child) = role_source();
+    assert_ne!(parent.run_id, child.outcome.run_id);
+    for source in ["score", "model", "result", "prediction", "evidence"] {
+        let export = build_refit_artifact_facets(&child, &parent, &package).unwrap();
+        export.validate().unwrap();
+        assert_cross_run_mismatch(export, source, "refit_run");
+    }
+    let export = build_refit_artifact_facets(&child, &parent, &package).unwrap();
+    assert_cross_run_mismatch(export, "full_refit", "run");
+}
+
+fn child_export_with_initial_references() -> ArtifactFacetExport {
+    let (parent, package, child) = role_source();
+    let initial =
+        InitialFullRefitPackage::from_json(std::str::from_utf8(INITIAL).unwrap()).unwrap();
+    assert_ne!(initial.run_id, parent.run_id);
+    assert_ne!(initial.run_id, child.outcome.run_id);
+    let initial = build_initial_refit_artifact_facets(&initial).unwrap();
+    initial.validate().unwrap();
+    let mut export = build_refit_artifact_facets(&child, &parent, &package).unwrap();
+    for (source_id, id) in [
+        ("run", "initial_run"),
+        ("full_refit", "initial_refit"),
+        ("model", "initial_model"),
+    ] {
+        let proof = initial.context.owner_proofs[source_id].clone();
+        let mut artifact = initial
+            .graph
+            .artifacts
+            .iter()
+            .find(|a| a.id == source_id)
+            .unwrap()
+            .clone();
+        artifact.id = id.into();
+        artifact.storage = ArtifactFacetStorage::Reference {
+            root_sha256: Some(proof.raw_sha256().into()),
+        };
+        export.graph.artifacts.push(artifact);
+        export.context.owner_proofs.insert(id.into(), proof);
+    }
+    export
+}
+
+#[test]
+fn genuine_initial_refit_run_accepts_its_package_and_refuses_foreign_sources() {
+    for source in ["initial_refit", "initial_model"] {
+        let mut export = child_export_with_initial_references();
+        export.graph.links.push(ArtifactFacetLink {
+            id: "same-initial-package".into(),
+            owner: "dag-ml".into(),
+            relation: ArtifactFacetRelation::ProducedBy,
+            source_artifact: source.into(),
+            target_artifact: "initial_run".into(),
+        });
+        let report = export.validate().unwrap();
+        assert_eq!(
+            report
+                .iter()
+                .find(|link| link.link_id == "same-initial-package")
+                .unwrap()
+                .verdict
+                .status,
+            FacetSemanticStatus::Validated
+        );
+    }
+    for source in [
+        "score",
+        "model",
+        "result",
+        "prediction",
+        "evidence",
+        "full_refit",
+    ] {
+        assert_cross_run_mismatch(
+            child_export_with_initial_references(),
+            source,
+            "initial_run",
+        );
+    }
+    for (source, target) in [
+        ("initial_refit", "run"),
+        ("initial_model", "run"),
+        ("initial_refit", "refit_run"),
+        ("initial_model", "refit_run"),
+    ] {
+        assert_cross_run_mismatch(child_export_with_initial_references(), source, target);
+    }
+}
+
+#[test]
+fn reference_candidate_root_sha_disagreement_is_a_typed_mismatch() {
+    let mut export = genuine_role_export();
+    let mut candidate = reference("dataset", ArtifactFacetKind::Dataset);
+    candidate.storage = ArtifactFacetStorage::Reference {
+        root_sha256: Some("a".repeat(64)),
+    };
+    export.graph.artifacts.push(candidate);
+    export
+        .context
+        .external_bytes
+        .insert("dataset".into(), b"candidate".to_vec());
+    assert!(matches!(
+        inspect_artifact_facet_links(&export.graph, &export.context),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+    assert!(matches!(
+        validate_artifact_facet_links(&export.graph, &export.context),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn declared_content_version_disagreement_is_structural() {
+    let (_, package, _) = role_source();
+    assert_eq!(package.schema_version, 2);
+    assert!(matches!(
+        validate_owner_facet_bytes(
+            &FacetContentType::new(FACET_PREDICTOR_PACKAGE, 1),
+            ROLE_PACKAGE.as_bytes()
+        ),
+        Err(FacetRefusal::InvalidStructure { .. })
+    ));
+}
+
+#[test]
+fn refit_packages_cannot_be_produced_by_cv_bundle_but_matching_score_is_unverified() {
+    for source in ["full_refit", "initial_refit"] {
+        let mut export = child_export_with_initial_references();
+        export
+            .graph
+            .artifacts
+            .iter_mut()
+            .find(|artifact| artifact.id == "bundle")
+            .unwrap()
+            .kind = ArtifactFacetKind::Run;
+        export.validate().unwrap();
+        assert_cross_run_mismatch(export, source, "bundle");
+    }
+
+    let mut export = child_export_with_initial_references();
+    export
+        .graph
+        .artifacts
+        .iter_mut()
+        .find(|artifact| artifact.id == "bundle")
+        .unwrap()
+        .kind = ArtifactFacetKind::Run;
+    export.graph.links.push(ArtifactFacetLink {
+        id: "matching-score-by-cv-bundle".into(),
+        owner: "dag-ml".into(),
+        relation: ArtifactFacetRelation::ProducedBy,
+        source_artifact: "score".into(),
+        target_artifact: "bundle".into(),
+    });
+    let report = inspect_artifact_facet_links(&export.graph, &export.context).unwrap();
+    assert_eq!(
+        report
+            .iter()
+            .find(|link| link.link_id == "matching-score-by-cv-bundle")
+            .unwrap()
+            .verdict
+            .status,
+        FacetSemanticStatus::Unverified
+    );
+    validate_artifact_facet_links(&export.graph, &export.context).unwrap();
+    export.validate().unwrap();
+}
+
+#[test]
+fn entrypoint_root_requirement_is_independent_and_full_refit_is_predictable() {
+    let mut graph = combined_graph();
+    graph.links.clear();
+    let contract = FacetDatasetContract {
+        owner: "nirs4all-io",
+        content_types: &[("nirs4all.dataset.v1", 1)],
+    };
+    let root = graph
+        .artifacts
+        .iter_mut()
+        .find(|a| a.id == "model")
+        .unwrap();
+    root.kind = ArtifactFacetKind::FullRefit;
+    root.requirements = Some(FacetRequirementReference {
+        artifact_id: "result".into(),
+    });
+    let input = vec!["dataset".into()];
+    assert!(resolve_facet_entrypoint(
+        "dag-ml", "predict", "model", &input, None, &graph, &contract
+    )
+    .is_ok());
+    assert!(matches!(
+        resolve_facet_entrypoint(
+            "dag-ml",
+            "calibrate-external",
+            "model",
+            &[],
+            Some("result"),
+            &graph,
+            &contract
+        ),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+    assert!(matches!(
+        resolve_facet_entrypoint(
+            "dag-ml",
+            "predict",
+            "model",
+            &["score".into()],
+            None,
+            &graph,
+            &contract
+        ),
+        Err(FacetRefusal::Mismatch { .. })
+    ));
+}
+
+// Immutable run02 capture from the public synthetic parity oracle; see provenance.json.
+
+const INITIAL: &[u8] = include_bytes!("fixtures/methods/artifact_facets/initial_refit.json");
+fn replace_proof(export: &mut ArtifactFacetExport, id: &str, proof: ValidatedOwnerArtifact) {
+    let artifact = export
+        .graph
+        .artifacts
+        .iter_mut()
+        .find(|artifact| artifact.id == id)
+        .unwrap();
+    artifact.identity = proof.identity().clone();
+    artifact.content_type = proof.content_type().clone();
+    if let ArtifactFacetStorage::Embedded { root_member, .. } = &artifact.storage {
+        export
+            .members
+            .insert(root_member.clone(), proof.original_bytes().to_vec());
+    } else {
+        artifact.storage = ArtifactFacetStorage::Reference {
+            root_sha256: Some(proof.raw_sha256().into()),
+        };
+    }
+    export.context.owner_proofs.insert(id.into(), proof);
+}
+fn reference(id: &str, kind: ArtifactFacetKind) -> ArtifactFacet {
+    ArtifactFacet {
+        id: id.into(),
+        kind,
+        owner: "external-owner".into(),
+        content_type: FacetContentType::new("owner.contract", 1),
+        identity: OwnerIdentity {
+            owner: "external-owner".into(),
+            schema: "owner.contract".into(),
+            schema_version: 1,
+            fingerprint_profile: "owner-semantic-v1".into(),
+            fingerprint: "semantic-content".into(),
+        },
+        storage: ArtifactFacetStorage::Reference { root_sha256: None },
+        requirements: None,
+    }
+}
+fn combined_graph() -> ArtifactFacetGraph {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/methods/artifact_facets/combined-manifest.json"
+    ))
+    .unwrap();
+    serde_json::from_value(json!({"artifacts": manifest["artifacts"], "links": manifest["links"]}))
+        .unwrap()
 }

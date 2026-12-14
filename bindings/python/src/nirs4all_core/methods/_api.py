@@ -41,8 +41,7 @@ def validate_plan(plan: Any) -> None:
 def configure_methods_runtime(library_path: str | PathLike[str]) -> str:
     """Configure the exact dynamically loaded Methods library for this process.
 
-    The extension must have been built with its optional ``methods-optimizer``
-    feature.  This performs no controller registration and never searches a
+    This performs no controller registration and never searches a
     sibling checkout or the process ``PATH``.
     """
 

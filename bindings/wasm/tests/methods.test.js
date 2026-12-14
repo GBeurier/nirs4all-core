@@ -12,7 +12,7 @@ test('Core derives estimator roles before DAG-ML builds generic manifests', asyn
       method_id: 'models.pls.pls_regression',
       roles: ['transformer', 'regressor'],
       node_kinds: ['model', 'transform'],
-    }],
+    }, { method_id: 'filters.y_outlier', roles: ['sample_filter'], node_kinds: ['exclude'] }],
   };
   const controllers = new N4mWasmEstimatorControllers({
     coreNative, dagMl: { derive_controller_manifest_list_json },
@@ -21,7 +21,7 @@ test('Core derives estimator roles before DAG-ML builds generic manifests', asyn
     resolveFeatures: assert.fail, resolveTargets: assert.fail,
   });
   assert.deepEqual(controllers.manifests.map(item => item.controller_id), [
-    'controller:n4m.feature_join', 'controller:n4m.regressor', 'controller:n4m.transformer',
+    'controller:n4m.feature_join', 'controller:n4m.regressor', 'controller:n4m.sample_filter', 'controller:n4m.transformer',
   ]);
   controllers.close();
 });

@@ -2764,3 +2764,6 @@ fn runtime_from_source(
     nirs4all::methods::configure_methods_runtime_for_source(path)
         .map_err(|error| CoreDagMlError::RuntimeValidation(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests;
