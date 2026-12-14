@@ -1,4 +1,6 @@
+import sys
 import unittest
+from runpy import run_module
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,6 +28,21 @@ class UpstreamRegistryTests(unittest.TestCase):
     def test_methods_candidates_include_current_python_bindings(self) -> None:
         self.assertIn("nirs4all_methods", n4core.upstreams["methods"].candidates)
         self.assertIn("pls4all", n4core.upstreams["methods"].candidates)
+
+    def test_missing_multimodal_dependencies_point_to_core_extra(self) -> None:
+        hint = r"nirs4all-core\[multimodal\]"
+        for name in ("multimodal", "multimodal_replay"):
+            module = f"nirs4all_core.methods.{name}"
+            with self.subTest(module=module), patch.dict(sys.modules, {"numpy": None}):
+                sys.modules.pop(module, None)
+                with self.assertRaisesRegex(ImportError, hint):
+                    run_module(module)
+
+        with patch.dict(sys.modules, {"n4m": None, "numpy": SimpleNamespace()}):
+            sys.modules.pop("nirs4all_core.methods.multimodal", None)
+            controller = run_module("nirs4all_core.methods.multimodal")
+            with self.assertRaisesRegex(ImportError, hint):
+                controller["_methods_pipeline"]()
 
     def test_require_upstream_resolves_an_owner_submodule(self) -> None:
         owner = SimpleNamespace(__name__="json")

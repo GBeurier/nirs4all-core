@@ -12,7 +12,7 @@ try:
     import numpy as np
 except ImportError as error:
     raise ImportError(
-        "Python Methods multimodal execution requires dag-ml[multimodal] "
+        "Python Methods multimodal execution requires nirs4all-core[multimodal] "
         "(nirs4all-methods, NumPy and scikit-learn)"
     ) from error
 
@@ -31,7 +31,7 @@ def _methods_pipeline() -> Any:
         from n4m import MultimodalPipeline
     except ImportError as error:
         raise ImportError(
-            "Python Methods multimodal execution requires dag-ml[multimodal] "
+            "Python Methods multimodal execution requires nirs4all-core[multimodal] "
             "(nirs4all-methods, NumPy and scikit-learn)"
         ) from error
     return MultimodalPipeline

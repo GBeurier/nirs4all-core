@@ -2,7 +2,7 @@
 
 No dependency on the Python nirs4all SDK. Core owns reading the archive ZIP.
 
-Install ``dag-ml[multimodal]`` for the optional Python Methods controller.
+Install ``nirs4all-core[multimodal]`` for the optional Python Methods controller.
 Metadata rows use lossless object storage. Published Methods 1.3.2 accepts
 archives whose metadata schema declares ``object``; an archive with fixed-width
 Unicode metadata needs a Methods binding that supports logical text storage.
@@ -19,7 +19,7 @@ try:
     import numpy as np
 except ImportError as error:
     raise ImportError(
-        "Python Methods multimodal execution requires dag-ml[multimodal] "
+        "Python Methods multimodal execution requires nirs4all-core[multimodal] "
         "(nirs4all-methods, NumPy and scikit-learn)"
     ) from error
 
