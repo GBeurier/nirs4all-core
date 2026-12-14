@@ -356,6 +356,79 @@ fn registry(classification: bool) -> Result<dag::ControllerRegistry, String> {
 
 /// Check the owner guarantees of the selected bank before either training
 /// or holdout dispatch. DAG-ML checks the graph, recipe axes and fold scope.
+fn execute_holdout(
+    plan: &dag::ExecutionPlan,
+    feature_graph: bool,
+    classification: bool,
+    run_id: &dag::RunId,
+    seed: Option<u64>,
+    controllers: &dag::RuntimeControllerRegistry,
+    provider: &dyn dag::RuntimeDataProvider,
+) -> Result<dag::SingleHoldoutBankResult, String> {
+    let target = dag::NodeId::new("model:portable").map_err(|e| e.to_string())?;
+    assert_bank_owner(plan, &target, feature_graph, classification)?;
+    if feature_graph && classification {
+        dag::execute_single_holdout_graph_classification_bank(
+            plan,
+            &dag::ClassificationBankRequest {
+                schema_version: 1,
+                profile: dag::SINGLE_HOLDOUT_GRAPH_CLASSIFICATION_BANK_PROFILE.into(),
+                failure_group_dimension: "chain".into(),
+                target_node: target,
+            },
+            run_id,
+            seed,
+            controllers,
+            provider,
+        )
+    } else if feature_graph {
+        dag::execute_single_holdout_graph_bank(
+            plan,
+            &dag::SingleHoldoutBankRequest {
+                schema_version: 1,
+                profile: dag::SINGLE_HOLDOUT_GRAPH_BANK_PROFILE.into(),
+                report_profile: dag::RegressionReportProfile::PopulationRmseRatiosV1,
+                failure_group_dimension: "chain".into(),
+                target_node: target,
+            },
+            run_id,
+            seed,
+            controllers,
+            provider,
+        )
+    } else if classification {
+        dag::execute_single_holdout_bank_v2(
+            plan,
+            &dag::ClassificationBankRequest {
+                schema_version: 1,
+                profile: dag::SINGLE_HOLDOUT_BANK_V2_PROFILE.into(),
+                failure_group_dimension: "chain".into(),
+                target_node: target,
+            },
+            run_id,
+            seed,
+            controllers,
+            provider,
+        )
+    } else {
+        dag::execute_single_holdout_bank(
+            plan,
+            &dag::SingleHoldoutBankRequest {
+                schema_version: 1,
+                profile: dag::SINGLE_HOLDOUT_BANK_PROFILE.into(),
+                report_profile: dag::RegressionReportProfile::PopulationRmseRatiosV1,
+                failure_group_dimension: "chain".into(),
+                target_node: target,
+            },
+            run_id,
+            seed,
+            controllers,
+            provider,
+        )
+    }
+    .map_err(|e| e.to_string())
+}
+
 fn assert_bank_owner(
     plan: &dag::ExecutionPlan,
     target: &dag::NodeId,
@@ -661,8 +734,6 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
     }
     let run_id = dag::RunId::new("run:portable").map_err(|e| e.to_string())?;
-    let target = dag::NodeId::new("model:portable").map_err(|e| e.to_string())?;
-    assert_bank_owner(&plan, &target, feature_graph, classification)?;
     let scoped_provider = PortableProvider {
         inner: &provider,
         ordered_ids: sample_ids.clone(),
@@ -673,66 +744,15 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     let metric = if classification { "accuracy" } else { "rmse" };
     let mut unseen = Vec::new();
     let (owner, selected_ordinal) = if admission.splitter.is_some() {
-        let bank = if feature_graph && classification {
-            dag::execute_single_holdout_graph_classification_bank(
-                &plan,
-                &dag::ClassificationBankRequest {
-                    schema_version: 1,
-                    profile: dag::SINGLE_HOLDOUT_GRAPH_CLASSIFICATION_BANK_PROFILE.into(),
-                    failure_group_dimension: "chain".into(),
-                    target_node: target,
-                },
-                &run_id,
-                admission.root_seed,
-                &controllers,
-                &scoped_provider,
-            )
-        } else if feature_graph {
-            dag::execute_single_holdout_graph_bank(
-                &plan,
-                &dag::SingleHoldoutBankRequest {
-                    schema_version: 1,
-                    profile: dag::SINGLE_HOLDOUT_GRAPH_BANK_PROFILE.into(),
-                    report_profile: dag::RegressionReportProfile::PopulationRmseRatiosV1,
-                    failure_group_dimension: "chain".into(),
-                    target_node: target,
-                },
-                &run_id,
-                admission.root_seed,
-                &controllers,
-                &scoped_provider,
-            )
-        } else if classification {
-            dag::execute_single_holdout_bank_v2(
-                &plan,
-                &dag::ClassificationBankRequest {
-                    schema_version: 1,
-                    profile: dag::SINGLE_HOLDOUT_BANK_V2_PROFILE.into(),
-                    failure_group_dimension: "chain".into(),
-                    target_node: target,
-                },
-                &run_id,
-                admission.root_seed,
-                &controllers,
-                &scoped_provider,
-            )
-        } else {
-            dag::execute_single_holdout_bank(
-                &plan,
-                &dag::SingleHoldoutBankRequest {
-                    schema_version: 1,
-                    profile: dag::SINGLE_HOLDOUT_BANK_PROFILE.into(),
-                    report_profile: dag::RegressionReportProfile::PopulationRmseRatiosV1,
-                    failure_group_dimension: "chain".into(),
-                    target_node: target,
-                },
-                &run_id,
-                admission.root_seed,
-                &controllers,
-                &scoped_provider,
-            )
-        }
-        .map_err(|e| e.to_string())?;
+        let bank = execute_holdout(
+            &plan,
+            feature_graph,
+            classification,
+            &run_id,
+            admission.root_seed,
+            &controllers,
+            &scoped_provider,
+        )?;
         let winner = bank.selected.as_ref().ok_or_else(|| {
             format!(
                 "portable candidate chain refused: {}",
@@ -775,6 +795,8 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
             ordinal,
         )
     } else {
+        let target = dag::NodeId::new("model:portable").map_err(|e| e.to_string())?;
+        assert_bank_owner(&plan, &target, feature_graph, classification)?;
         let bank = if feature_graph && classification {
             dag::execute_training_graph_classification_bank(
                 &plan,
@@ -1046,10 +1068,30 @@ mod tests {
 
     #[test]
     fn regression_bank_refuses_classifier_controller() {
-        let (plan, target) = bank_plan(true);
-        assert!(assert_bank_owner(&plan, &target, false, false)
-            .unwrap_err()
-            .contains("controller version 1.1.0"));
+        let (plan, _) = bank_plan(true);
+        struct NoFit;
+        impl dag::RuntimeDataProvider for NoFit {
+            fn materialize(
+                &self,
+                _: &dag::DataMaterializationRequest,
+            ) -> dag::Result<dag::HandleRef> {
+                panic!("owner mismatch must precede data access")
+            }
+            fn make_view(&self, _: &dag::DataViewRequest) -> dag::Result<dag::HandleRef> {
+                panic!("owner mismatch must precede fitting")
+            }
+        }
+        assert!(execute_holdout(
+            &plan,
+            false,
+            false,
+            &dag::RunId::new("run:guard").unwrap(),
+            None,
+            &dag::RuntimeControllerRegistry::new(),
+            &NoFit
+        )
+        .unwrap_err()
+        .contains("controller version 1.1.0"));
     }
 
     #[test]
