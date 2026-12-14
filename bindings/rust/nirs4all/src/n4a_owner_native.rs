@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::methods::facets::*;
 use dag_ml_core::artifact_facets::*;
 #[cfg(test)]
 use dag_ml_core::{ArtifactLoadMode, SampleId};

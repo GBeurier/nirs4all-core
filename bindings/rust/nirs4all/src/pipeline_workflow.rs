@@ -45,7 +45,7 @@ pub struct NativePipelineTrainingExport {
 fn native_controller_manifests(library: &Path) -> Result<Vec<ControllerManifest>, String> {
     let runtime = crate::native_methods_replay::configure_methods_runtime_for_source(library)
         .map_err(|e| e.to_string())?;
-    let specs = dag_ml_core::methods_estimator_host_controller_specs(&runtime)
+    let specs = crate::methods::methods_estimator_host_controller_specs(&runtime)
         .map_err(|e| e.to_string())?;
     specs
         .iter()

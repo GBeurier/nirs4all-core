@@ -196,7 +196,7 @@ fn live_format_three_v2_v3_native_roundtrip_and_replay() {
         let runtime =
             crate::native_methods_replay::configure_methods_runtime_for_source(&library).unwrap();
         let mut controllers = RuntimeControllerRegistry::new();
-        dag_ml_core::register_methods_native_controllers(&mut controllers, runtime).unwrap();
+        crate::methods::register_methods(&mut controllers, runtime).unwrap();
         let execution = execute_portable_full_refit(PortableFullRefitExecutionInput {
             recipe: &recipe,
             source_package: &parent,

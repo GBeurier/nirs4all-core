@@ -197,7 +197,7 @@ pub fn calibrated_methods_points_json(
     descriptor: &str,
 ) -> Result<String, String> {
     let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
-    let result = dag_ml_core::public_robustness::calibrated_frozen_methods_points(
+    let result = crate::methods_robustness::calibrated_frozen_methods_points(
         &package,
         archive_sha256,
         serde_json::from_str(sample_ids).map_err(|e| e.to_string())?,

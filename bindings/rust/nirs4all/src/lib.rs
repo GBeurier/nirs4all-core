@@ -65,10 +65,10 @@ pub mod robustness_json;
 mod test_fixture;
 pub mod tuning;
 mod workflow;
+pub use crate::methods::{MethodsRuntime, MethodsRuntimeIdentity, MethodsRuntimeLinkage};
 pub use archive_storage::ArchiveStoreError;
 pub use archive_view::{native_package_view, ArchiveViewError};
 pub use dag_ml_core::NativePredictorDescriptorV1;
-pub use dag_ml_core::{MethodsRuntimeIdentity, MethodsRuntimeLinkage};
 pub use formats_io::{
     load_spectrum_dataset_package, load_spectrum_methods_provider, FormatsIoError,
     LoadedSpectrumDataset,
@@ -80,6 +80,7 @@ pub use io_training::{
     DatasetPackageMethodsConformalArchiveV2Outcome, DatasetPackageMethodsConformalArchiveV2Request,
     DatasetPackageMethodsProvider,
 };
+pub(crate) use methods::robustness as methods_robustness;
 pub use n4m_roles::{
     n4m_role_capabilities, n4m_role_method_id, resolve_n4m_role, CalibrationRetention, ClassLabel,
     ComponentScores, IntegerRowValues, N4mRolePipeline, OrderedDraws, RolePredictions, RoleTarget,
@@ -613,7 +614,7 @@ pub(crate) fn inspect_portable_model_descriptor(
         .map_err(|error| format!("cannot configure Methods for N4MM inspection: {error}"))?;
     let controller = dag_ml_core::ControllerId::new("controller:methods.pls")
         .map_err(|error| error.to_string())?;
-    dag_ml_core::inspect_methods_native_predictor_bytes_v1(&controller, model_n4mm)
+    crate::methods::inspect_methods_native_predictor_bytes_v1(&controller, model_n4mm)
         .map_err(|error| format!("native Methods predictor inspection failed: {error}"))
 }
 

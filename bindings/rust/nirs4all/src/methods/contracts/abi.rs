@@ -45,7 +45,7 @@ fn validate_methods_pipeline(
 }
 
 /// Validate declared predictor metadata even on archive paths without a live runtime.
-fn validate_methods_predictor_descriptor(
+pub(crate) fn validate_methods_predictor_descriptor(
     descriptor: &dag_ml_core::NativePredictorDescriptorV1,
 ) -> dag_ml_core::Result<()> {
     use dag_ml_core::{

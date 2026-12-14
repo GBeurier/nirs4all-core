@@ -199,7 +199,7 @@ fn training_scope_and_explicit_export_population_survive_session_replay() {
     let ks = include_str!("parity/fixtures/portable_kennard_stone_snv_pls.json");
     let (result, bytes) =
         run_portable_pipeline_with_exported_model(ks, &dataset, &library).unwrap();
-    let descriptor = nirs4all::dag_ml::inspect_methods_native_predictor_bytes_v1(
+    let descriptor = nirs4all::methods::inspect_methods_native_predictor_bytes_v1(
         &nirs4all::dag_ml::ControllerId::new("controller:methods.pls").unwrap(),
         &bytes,
     )

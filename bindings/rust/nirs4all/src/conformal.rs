@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::methods::MethodsPlsController;
 use dag_ml_core::{
     calibrate_attached_training_replay_with_derived_context, execute_attached_training_replay,
     ArtifactLoadMode, AttachedTrainingReplayInput, ConformalMultiTargetPolicy,
-    ConformalSmallSamplePolicy, FittedArtifactMode, InMemoryArtifactStore, MethodsPlsController,
-    Phase, PortablePredictorPackage, RunId, RuntimeControllerRegistry, TrainingReplayRequest,
+    ConformalSmallSamplePolicy, FittedArtifactMode, InMemoryArtifactStore, Phase,
+    PortablePredictorPackage, RunId, RuntimeControllerRegistry, TrainingReplayRequest,
     TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
@@ -306,7 +307,7 @@ pub fn calibrate_archive_from_file(
     if pkg.execution_bundle.native_hpo_resume_state.is_some() {
         controllers
             .register(Box::new(
-                dag_ml_core::MethodsNativeRegressionController::new(runtime),
+                crate::methods::MethodsNativeRegressionController::new(runtime),
             ))
             .map_err(|e| e.to_string())?;
     }

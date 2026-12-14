@@ -18,6 +18,8 @@ include = [
     "LICENSES/AGPL-3.0-or-later.txt",
     "src/**/*.rs",
     "tests/fixtures/methods/**",
+    "tests/methods_*.rs",
+    "tests/support/methods.rs",
     "tests/n4a_container.rs",
     "tests/n4a_owner_roundtrip.rs",
     "tests/n4a_owned.rs",
@@ -72,18 +74,17 @@ datasets = []
 #
 # `methods-dynamic` (default): callers select one exact libn4m file at run time;
 # Core attests its bytes and loads a private snapshot of it.
-methods-dynamic = ["dag_ml_core/methods-runtime-dynamic", "n4m/dynamic", "dep:libloading"]
+methods-dynamic = ["n4m/dynamic", "dep:libloading"]
 # `methods-linked`: the system loader maps libn4m before `main` (build with
 # `--no-default-features --features methods-linked` and N4M_LIB_DIR). Core never
 # opens, copies or configures a library file; a path argument is accepted only
 # when it names the mapped image. Linux only: the attestation reads /proc/self/maps.
-methods-linked = ["dag_ml_core/methods-runtime-linked", "n4m/linked"]
+methods-linked = ["n4m/linked"]
 
 [dependencies]
 base64 = "0.23"
 crc32fast = "1.5"
 dag_ml_crate = { package = "dag-ml", version = "0.10" }
-# The Methods runtime feature is selected through the Core features above.
 dag_ml_core = { package = "dag-ml-core", version = "0.10" }
 dag_ml_results = { package = "dag-ml-results", version = "0.10" }
 dag_ml_data_crate = { package = "dag-ml-data", version = "0.3" }

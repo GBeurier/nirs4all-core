@@ -8,6 +8,8 @@
 #[allow(dead_code, unused_imports)]
 #[path = "../../rust/nirs4all/src/methods/contracts/mod.rs"]
 mod methods_contracts;
+#[path = "../../rust/nirs4all/src/methods/robustness.rs"]
+mod methods_robustness;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::methods_contracts::{

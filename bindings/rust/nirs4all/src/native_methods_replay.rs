@@ -13,19 +13,22 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::methods::{
+    execute_loaded_methods_portable_refit_replay_v3, execute_loaded_methods_predictor_replay,
+    inspect_methods_native_predictor_descriptor_v1, MethodsPortablePredictorReplayInput,
+    MethodsPortableRefitReplayInputV3, MethodsRuntime, MethodsRuntimeIdentity,
+    MethodsRuntimeLinkage,
+};
 use dag_ml_core::training::PredictionSource;
 use dag_ml_core::{
     build_conformal_presentation_v1, build_conformal_presentation_v2,
-    deserialize_external_contract, execute_loaded_methods_portable_refit_replay_v3,
-    execute_loaded_methods_predictor_replay, inspect_methods_native_predictor_descriptor_v1,
-    numeric_predict_feature_content_fingerprint, ConformalPresentationV1, ConformalPresentationV2,
-    ExternalDataPlanEnvelope, MethodsPortablePredictorReplayInput,
-    MethodsPortableRefitReplayInputV3, MethodsRuntime, MethodsRuntimeIdentity,
-    MethodsRuntimeLinkage, NativePredictorDescriptorV1, NumericMatrix, NumericView, ObservationId,
-    Phase, PortablePredictorPackage, PortableRefitReplayOutcomeV3, PredictionKind,
-    PredictionPartition, RunId, RuntimeControllerRegistry, SampleId, SampleRelation,
-    SampleRelationSet, TrainingReplayOutcome, TrainingReplayRequest,
-    EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V1, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
+    deserialize_external_contract, numeric_predict_feature_content_fingerprint,
+    ConformalPresentationV1, ConformalPresentationV2, ExternalDataPlanEnvelope,
+    NativePredictorDescriptorV1, NumericMatrix, NumericView, ObservationId, Phase,
+    PortablePredictorPackage, PortableRefitReplayOutcomeV3, PredictionKind, PredictionPartition,
+    RunId, RuntimeControllerRegistry, SampleId, SampleRelation, SampleRelationSet,
+    TrainingReplayOutcome, TrainingReplayRequest, EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V1,
+    TRAINING_REPLAY_REQUEST_SCHEMA_VERSION,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[cfg(feature = "methods-dynamic")]
@@ -1519,7 +1522,7 @@ fn require_configured_archive_methods_abi(
 }
 
 fn require_native_methods_abi_for_runtime(
-    requirements: &[dag_ml_core::NativeRuntimeRequirement],
+    requirements: &[crate::methods::NativeRuntimeRequirement],
     label: &str,
     major: u32,
     minor: u32,
@@ -1834,7 +1837,7 @@ mod json_tests {
 
     #[test]
     fn selected_owner_abi_requirements_refuse_before_native_import() {
-        let requirements = vec![dag_ml_core::NativeRuntimeRequirement {
+        let requirements = vec![crate::methods::NativeRuntimeRequirement {
             artifact_id: dag_ml_core::ArtifactId::new("artifact:typed-abi").unwrap(),
             artifact_kind: "n4m_model".into(),
             abi_major: 2,

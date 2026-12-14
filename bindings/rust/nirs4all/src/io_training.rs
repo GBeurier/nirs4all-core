@@ -8,14 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::methods::MethodsPlsController;
 use dag_ml_core::{
     calibrate_attached_training_replay_with_derived_context, execute_attached_training_replay,
     execute_training, ArtifactLoadMode, AttachedTrainingReplayInput, BundleId,
     ConformalCalibration, ConformalMultiTargetPolicy, ConformalSmallSamplePolicy, DataBinding,
-    FittedArtifactMode, GraphSpec, InMemoryArtifactStore, MethodsPlsController, Phase, RunId,
-    RuntimeControllerRegistry, TrainingDataIdentity, TrainingExecutionInput,
-    TrainingInfluenceManifest, TrainingOutcome, TrainingReplayOutcome, TrainingReplayRequest,
-    TrainingRequest, TRAINING_REPLAY_REQUEST_SCHEMA_VERSION, TRAINING_REQUEST_SCHEMA_VERSION,
+    FittedArtifactMode, GraphSpec, InMemoryArtifactStore, Phase, RunId, RuntimeControllerRegistry,
+    TrainingDataIdentity, TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome,
+    TrainingReplayOutcome, TrainingReplayRequest, TrainingRequest,
+    TRAINING_REPLAY_REQUEST_SCHEMA_VERSION, TRAINING_REQUEST_SCHEMA_VERSION,
 };
 pub use nirs4all_io_dagml::DatasetPackage;
 
@@ -357,6 +358,8 @@ pub(crate) fn execute_dataset_package_methods_training(
     let projection = training_request
         .project()
         .map_err(|error| error.to_string())?;
+    crate::methods::validate_methods_classification_plan(&projection.plan)
+        .map_err(|error| error.to_string())?;
     let influence = TrainingInfluenceManifest::derive_for_projection(
         &projection,
         training_request,
@@ -366,7 +369,7 @@ pub(crate) fn execute_dataset_package_methods_training(
     let runtime = configure_methods_runtime_for_source(methods_library_path)
         .map_err(|error| error.to_string())?;
     let mut controllers = RuntimeControllerRegistry::new();
-    dag_ml_core::register_methods_estimator_controllers(&mut controllers, runtime.clone())
+    crate::methods::register_methods_estimator_controllers(&mut controllers, runtime.clone())
         .map_err(|error| error.to_string())?;
     controllers
         .register(Box::new(MethodsPlsController::new(runtime.clone())))
@@ -379,7 +382,7 @@ pub(crate) fn execute_dataset_package_methods_training(
     {
         controllers
             .register(Box::new(
-                dag_ml_core::MethodsNativeRegressionController::new(runtime.clone()),
+                crate::methods::MethodsNativeRegressionController::new(runtime.clone()),
             ))
             .map_err(|error| error.to_string())?;
         let id = study
@@ -387,7 +390,7 @@ pub(crate) fn execute_dataset_package_methods_training(
             .and_then(serde_json::Value::as_str)
             .ok_or("native HPO study lacks controller_id")?;
         controllers
-            .register(Box::new(dag_ml_core::MethodsHpoController::new(
+            .register(Box::new(crate::methods::MethodsHpoController::new(
                 dag_ml_core::ControllerId::new(id).map_err(|error| error.to_string())?,
                 runtime,
             )))

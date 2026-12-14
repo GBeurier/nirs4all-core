@@ -1,5 +1,6 @@
 //! Host-neutral native scenario/report bridge.
-use dag_ml_core::public_robustness::{frozen_robustness_report, FrozenRobustnessScenario};
+use crate::methods_robustness::frozen_robustness_report;
+use dag_ml_core::public_robustness::FrozenRobustnessScenario;
 use dag_ml_core::{ConformalCalibrationTruth, PortablePredictorPackage, TrainingReplayOutcome};
 
 pub fn validate_robustness_scenarios_json(scenarios: &str) -> Result<String, String> {
@@ -66,7 +67,7 @@ pub fn robustness_methods_points_json(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let truth = serde_json::from_str(truth).map_err(|e| e.to_string())?;
-    let report = dag_ml_core::public_robustness::frozen_methods_points_robustness_report(
+    let report = crate::methods_robustness::frozen_methods_points_robustness_report(
         &package, &scenarios, &points, &truth,
     )
     .map_err(|e| e.to_string())?;
@@ -82,7 +83,7 @@ pub fn frozen_methods_points_json(
     descriptor: &str,
 ) -> Result<String, String> {
     let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
-    let point = dag_ml_core::public_robustness::frozen_methods_points(
+    let point = crate::methods_robustness::frozen_methods_points(
         &package,
         archive_sha,
         serde_json::from_str(sample_ids).map_err(|e| e.to_string())?,

@@ -6,10 +6,12 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use dag_ml_core::{
+use crate::methods_contracts::{
     build_native_predictor_facets, build_native_refit_facets, validate_selected_native_closure,
-    ArtifactFacetExport, ArtifactFacetGraph, FacetMemberSource, FacetRefusal, FacetResult,
-    NativePackageClosure, NativeRuntimeRequirement, PortablePredictorPackage,
+    FacetMemberSource, NativePackageClosure, NativeRuntimeRequirement,
+};
+use dag_ml_core::{
+    ArtifactFacetExport, ArtifactFacetGraph, FacetRefusal, FacetResult, PortablePredictorPackage,
     PortableRefitPackageV3,
 };
 use serde_json::{json, Value};

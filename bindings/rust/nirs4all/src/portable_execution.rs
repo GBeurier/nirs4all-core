@@ -354,6 +354,67 @@ fn registry(classification: bool) -> Result<dag::ControllerRegistry, String> {
     Ok(registry)
 }
 
+/// Check the owner guarantees of the selected bank before either training
+/// or holdout dispatch. DAG-ML checks the graph, recipe axes and fold scope.
+fn assert_bank_owner(
+    plan: &dag::ExecutionPlan,
+    target: &dag::NodeId,
+    feature_graph: bool,
+    classification: bool,
+) -> Result<(), String> {
+    use crate::methods_contracts::*;
+    let node = plan
+        .node_plans
+        .get(target)
+        .ok_or("holdout bank score target is absent")?;
+    let id = node.controller_id.as_str();
+    let version = node.controller_version.as_str();
+    if feature_graph {
+        let role = if classification {
+            N4mRole::Classifier
+        } else {
+            N4mRole::Regressor
+        };
+        if Some(id) != n4m_controller_id(role) || !version.starts_with("n4m-abi-") {
+            return Err(if classification {
+                "graph classification bank requires the native per-estimator classifier controller"
+            } else {
+                "graph bank requires the native per-estimator regressor controller"
+            }
+            .into());
+        }
+        for join in plan
+            .node_plans
+            .values()
+            .filter(|n| n.params.contains_key("branch_inputs_v1"))
+        {
+            if join.controller_id.as_str() != METHODS_FEATURE_JOIN_CONTROLLER {
+                return Err("graph bank requires the native feature join controller".into());
+            }
+        }
+        return Ok(());
+    }
+    if classification {
+        if id != PORTABLE_CLASSIFIER_CONTROLLER || version != PORTABLE_CLASSIFIER_VERSION {
+            return Err("classification bank requires the pipeline_steps_classifier controller version 1.0.0".into());
+        }
+    } else if id != PORTABLE_STEPS_CONTROLLER || version != PORTABLE_STEPS_VERSION {
+        return Err("holdout bank requires the pipeline_steps_v1 controller version 1.1.0".into());
+    }
+    let operator = plan
+        .graph_plan
+        .graph
+        .nodes
+        .iter()
+        .find(|n| &n.id == target)
+        .and_then(|n| n.operator.as_ref())
+        .ok_or("holdout bank requires a native pipeline operator")?;
+    if operator.get("type").and_then(Value::as_str) != Some("N4mRolePipeline") {
+        return Err("holdout bank target requires N4mRolePipeline".into());
+    }
+    Ok(())
+}
+
 fn in_order(
     block: &dag::PredictionBlock,
     targets: &dag::RegressionTargetBlock,
@@ -481,7 +542,7 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     // canonical identities and the response keep the declared recipe.
     let mut executable = admission.clone();
     if feature_graph {
-        executable.recipe = dag::preflight_methods_feature_graph_for(
+        executable.recipe = crate::methods::preflight_methods_feature_graph_for(
             &admission.profile,
             &admission.recipe,
             &admission.candidates,
@@ -492,13 +553,15 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
             let mut selected =
                 BTreeMap::from([("pipeline_steps_v1".into(), json!(admission.recipe))]);
             selected.extend(params.clone());
-            let steps = dag::pipeline_steps_recipe(&selected).map_err(|e| e.to_string())?;
+            let steps =
+                crate::methods::pipeline_steps_recipe(&selected).map_err(|e| e.to_string())?;
             let terminal = if classification {
-                dag::PortableTerminal::Classifier
+                crate::methods::PortableTerminal::Classifier
             } else {
-                dag::PortableTerminal::Regressor
+                crate::methods::PortableTerminal::Regressor
             };
-            dag::preflight_pipeline_steps_for(&steps, terminal).map_err(|e| e.to_string())?;
+            crate::methods::preflight_pipeline_steps_for(&steps, terminal)
+                .map_err(|e| e.to_string())?;
         }
     }
     let (train, test) = if let Some(splitter) = &admission.splitter {
@@ -563,7 +626,8 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         "output_representation":provider.provider.envelope().plan.output_representation,"feature_set_id":provider.provider.feature_set_id(),"source_ids":[request.source_id],"require_relations":true,
         "view_policy":{"fit_partition":"fold_train","predict_partition":"fold_validation","include_augmented_train":false,"include_augmented_validation":false,"include_excluded":false,"require_sample_ids":true},"metadata":{}})).map_err(|e|e.to_string())?;
     let registry = if feature_graph {
-        dag::methods_estimator_controller_registry(&runtime).map_err(|e| e.to_string())?
+        crate::methods::methods_estimator_controller_registry(&runtime)
+            .map_err(|e| e.to_string())?
     } else {
         registry(classification)?
     };
@@ -583,19 +647,22 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let mut controllers = dag::RuntimeControllerRegistry::new();
     if feature_graph {
-        dag::register_methods_estimator_controllers(&mut controllers, runtime)
+        crate::methods::register_methods_estimator_controllers(&mut controllers, runtime)
             .map_err(|e| e.to_string())?;
     } else {
         controllers
             .register(Box::new(if classification {
-                dag::MethodsNativeRegressionController::pipeline_steps_classifier(runtime)
+                crate::methods::MethodsNativeRegressionController::pipeline_steps_classifier(
+                    runtime,
+                )
             } else {
-                dag::MethodsNativeRegressionController::pipeline_steps_v1(runtime)
+                crate::methods::MethodsNativeRegressionController::pipeline_steps_v1(runtime)
             }))
             .map_err(|e| e.to_string())?;
     }
     let run_id = dag::RunId::new("run:portable").map_err(|e| e.to_string())?;
     let target = dag::NodeId::new("model:portable").map_err(|e| e.to_string())?;
+    assert_bank_owner(&plan, &target, feature_graph, classification)?;
     let scoped_provider = PortableProvider {
         inner: &provider,
         ordered_ids: sample_ids.clone(),
@@ -950,6 +1017,92 @@ pub(crate) fn admission_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bank_plan(classification: bool) -> (dag::ExecutionPlan, dag::NodeId) {
+        let model = if classification {
+            "n4m.SparsePLSDA"
+        } else {
+            "n4m.PLS"
+        };
+        let admission = crate::methods_contracts::admit_portable_pipeline(&json!({"pipeline":[
+          {"model":{"class":model},"param":"n_components","_range_":[1,3,1]}]}))
+        .unwrap();
+        let registry = registry(classification).unwrap();
+        let hash = "0".repeat(64);
+        let binding=serde_json::from_value(json!({"node_id":"model:portable","input_name":"x","request_id":"test:opaque",
+           "schema_fingerprint":hash,"plan_fingerprint":hash,"relation_fingerprint":hash,"output_representation":"tabular_numeric","source_ids":["x"],"require_relations":true})).unwrap();
+        let compiled =
+            crate::methods_contracts::compile_portable_linear(&admission, binding, None, &registry)
+                .unwrap();
+        let plan = dag::build_execution_plan(
+            "plan:bank.test",
+            compiled.graph,
+            compiled.campaign_template,
+            &registry,
+        )
+        .unwrap();
+        (plan, dag::NodeId::new("model:portable").unwrap())
+    }
+
+    #[test]
+    fn regression_bank_refuses_classifier_controller() {
+        let (plan, target) = bank_plan(true);
+        assert!(assert_bank_owner(&plan, &target, false, false)
+            .unwrap_err()
+            .contains("controller version 1.1.0"));
+    }
+
+    #[test]
+    fn v2_and_v1_require_distinct_controllers() {
+        for classification in [false, true] {
+            let (mut plan, target) = bank_plan(classification);
+            assert_bank_owner(&plan, &target, false, classification).unwrap();
+            let expected = if classification {
+                "holdout bank requires the pipeline_steps_v1 controller version 1.1.0"
+            } else {
+                "classification bank requires the pipeline_steps_classifier controller version 1.0.0"
+            };
+            assert_eq!(
+                assert_bank_owner(&plan, &target, false, !classification).unwrap_err(),
+                expected
+            );
+            let mut impostor = plan.clone();
+            impostor.node_plans.get_mut(&target).unwrap().controller_id =
+                dag::ControllerId::new("controller:other").unwrap();
+            assert!(assert_bank_owner(&impostor, &target, false, classification).is_err());
+            plan.graph_plan
+                .graph
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == target)
+                .unwrap()
+                .operator = Some(json!({"type":"Other"}));
+            assert_eq!(
+                assert_bank_owner(&plan, &target, false, classification).unwrap_err(),
+                "holdout bank target requires N4mRolePipeline"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_bank_requires_the_terminal_role_and_abi_version() {
+        for classification in [false, true] {
+            let (mut plan, target) = bank_plan(classification);
+            let role = if classification {
+                dag::EstimatorRole::Classifier
+            } else {
+                dag::EstimatorRole::Regressor
+            };
+            let node = plan.node_plans.get_mut(&target).unwrap();
+            node.controller_id =
+                dag::ControllerId::new(crate::methods_contracts::n4m_controller_id(role).unwrap())
+                    .unwrap();
+            assert!(assert_bank_owner(&plan, &target, true, classification).is_err());
+            plan.node_plans.get_mut(&target).unwrap().controller_version = "n4m-abi-2.29".into();
+            assert_bank_owner(&plan, &target, true, classification).unwrap();
+            assert!(assert_bank_owner(&plan, &target, true, !classification).is_err());
+        }
+    }
     #[test]
     fn portable_methods_abi_floor_refuses_228_and_accepts_229() {
         assert_eq!(

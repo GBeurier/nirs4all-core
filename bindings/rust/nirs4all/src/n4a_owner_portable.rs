@@ -442,7 +442,7 @@ fn validate_closed_native_profile(
         return Err(FacetRefusal::MissingTrust.into());
     }
     // Controller family checks are static and precede MethodsRuntime loading.
-    let native = dag_ml_core::hpo::methods_native_controller_ids();
+    let native = crate::methods_contracts::methods_native_controller_ids();
     if package
         .effective_plan
         .node_plans

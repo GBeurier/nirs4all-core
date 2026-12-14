@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 
 use dag_ml_core::artifact_facets::{
     inspect_facet_model_states, validate_artifact_facet_links, validate_facet_members,
-    validate_owner_facet_bytes, ArtifactFacet, ArtifactFacetGraph, ArtifactFacetKind,
-    ArtifactFacetLink, ArtifactFacetRelation, FacetLinkValidation, FacetModelStateInspection,
-    FacetRefusal, FacetResult, FacetStateMember, FacetValidationContext,
+    ArtifactFacet, ArtifactFacetGraph, ArtifactFacetKind, ArtifactFacetLink, ArtifactFacetRelation,
+    FacetLinkValidation, FacetModelStateInspection, FacetRefusal, FacetResult, FacetStateMember,
+    FacetValidationContext,
 };
 
 use crate::n4a::{N4aError, N4aMemberBytes, N4aMemoryBudget, N4aStorage};
@@ -240,7 +240,10 @@ pub(crate) fn owner_snapshot<C: N4aMemberBytes>(
                         .charge(bytes.len() as u64)
                         .map_err(|error| read_refusal(&artifact.id, error))?;
                 }
-                if let Some(proof) = validate_owner_facet_bytes(&artifact.content_type, &root)? {
+                if let Some(proof) = crate::methods_contracts::validate_methods_facet_bytes(
+                    &artifact.content_type,
+                    &root,
+                )? {
                     // DAG requires owned maps. Copy only this facet's exact members,
                     // transiently; no archive clone or idle-handle proof cache.
                     let members = member_paths

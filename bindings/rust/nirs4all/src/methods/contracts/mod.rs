@@ -19,3 +19,9 @@ pub use multimodal_replay_inputs::*;
 pub mod abi;
 pub use abi::*;
 pub(crate) mod classification_state;
+
+pub mod facets_native;
+pub(crate) mod role_payload;
+pub use facets_native::*;
+mod composites;
+pub use composites::validate_methods_facet_bytes;

@@ -1,8 +1,9 @@
 //! Frozen audit transport over Methods perturbations and DAG-ML report semantics.
 use crate::conformal::{resolve_uncertainty_cohort, UncertaintyCohortInput};
+use crate::methods_robustness::frozen_robustness_report;
 use crate::native_methods_replay::configure_methods_runtime_for_source;
 use crate::{predict_methods_archive_v2_matrix, MethodsArchiveMatrixPredictRequest};
-use dag_ml_core::public_robustness::{frozen_robustness_report, FrozenRobustnessScenario};
+use dag_ml_core::public_robustness::FrozenRobustnessScenario;
 use dag_ml_core::{ConformalCalibrationTruth, RunId, SampleId};
 use n4m::roles::{run_procedure, FitInputs, Params};
 use n4m::{Context, MatrixRef};

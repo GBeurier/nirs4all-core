@@ -258,7 +258,7 @@ fn package(record: &Value) -> DatasetPackage {
 fn live_manifests(library: &std::path::Path) -> Vec<ControllerManifest> {
     let runtime =
         crate::native_methods_replay::configure_methods_runtime_for_source(library).unwrap();
-    let mut manifests = dag_ml_core::methods_estimator_host_controller_specs(&runtime)
+    let mut manifests = crate::methods::methods_estimator_host_controller_specs(&runtime)
         .unwrap()
         .iter()
         .map(|spec| spec.derive())
