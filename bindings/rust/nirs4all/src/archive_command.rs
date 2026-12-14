@@ -35,6 +35,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod roles;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn options(
@@ -76,6 +77,10 @@ fn options(
             | "procedure-results-content-types"
             | "procedure-charts-run"
             | "numerical-procedure-run"
+            | "role-fit"
+            | "role-select"
+            | "role-apply"
+            | "methods-manifest"
             | "stack-export-affine"
             | "experiment-open"
             | "experiment-save"
@@ -108,9 +113,12 @@ fn options(
         "publish-directory" => &["input", "destination", "output"],
         "workflow-load" | "training-result-view" => &["archive", "output"],
         "procedure-results-content-types" => &["output"],
-        "stack-export-affine" | "numerical-procedure-run" => {
-            &["input", "output", "methods-library"]
-        }
+        "stack-export-affine"
+        | "numerical-procedure-run"
+        | "role-fit"
+        | "role-select"
+        | "role-apply"
+        | "methods-manifest" => &["input", "output", "methods-library"],
         "procedure-charts-run" => &[
             "input",
             "recipe",
@@ -659,6 +667,21 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
             Path::new(required(values, "methods-library")?),
         )?;
         return emit_json(values, &json!({"n4mm":bytes}));
+    }
+    if matches!(
+        command,
+        "role-fit" | "role-select" | "role-apply" | "methods-manifest"
+    ) {
+        crate::methods::configure_methods_runtime_for_source(Path::new(required(
+            values,
+            "methods-library",
+        )?))?;
+        let input = if command == "methods-manifest" {
+            String::new()
+        } else {
+            read_json_transport(Path::new(required(values, "input")?))?
+        };
+        return emit_json(values, &roles::run(command, &input)?);
     }
     if command == "numerical-procedure-run" {
         let library = Path::new(required(values, "methods-library")?);
