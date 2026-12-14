@@ -22,6 +22,18 @@ Preserve existing edits and work on a topic branch from the requested base.
 
 ## Implement and verify
 
+For a catalog change, follow the [five-host procedure](tests/parity/catalog/README.md).
+Start with the weighted PLS case in `operands.json`. Reorder the keyed weights
+and expect unchanged predictions. Remove a training weight and expect refusal.
+Exercise the linked runtime with role-state export and cold replay. The
+path-opening portable N4MM session requires the dynamic build.
+
+```sh
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo test --locked -p nirs4all --no-default-features --features methods-linked
+```
+
 Keep shared [native contracts](bindings/rust/nirs4all/src/methods/contracts)
 usable from WASM. Match sample, target and origin identities. Check train-only
 fit scopes and validation-only selection before comparing predictions.

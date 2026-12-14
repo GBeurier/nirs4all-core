@@ -2,6 +2,17 @@
 
 ## 0.8.0
 
+- Native steps now carry named fit inputs, an augmentation policy and
+  explicit permission for state retaining training rows. Update Rust
+  struct literals. JSON recipes can omit unused fields. Bind row operands
+  by identity and project them after fold selection and training filters.
+- Run fixed operations, typed procedures and nested stacks through Core.
+  The Python extension exposes `run_numerical_procedure_json`. Browser
+  callers must distinguish a fitted model from a split or data result.
+  Declare training augmentation as a recipe step. Browser training and
+  prediction preserve binary64 input, which can change earlier rounded
+  results. See the [catalog comparisons](tests/parity/catalog/README.md).
+
 - Core now owns Methods execution, native replay, checkpoint admission,
   artifact inspection and AOM lowering. Use `nirs4all::methods`,
   `nirs4all_core.methods` or the `nirs4all/methods/` npm subpaths.

@@ -5,6 +5,15 @@ core behind multiple host-language APIs.
 
 ## Tiers
 
+The [catalog runner](../tests/parity/catalog/README.md) compares public
+workflows with same-host bindings in Rust, Python, R, Octave and Chromium.
+Core 0.8 lowers manifest roles and gathers named operands on each effective
+training population. DAG-ML owns the split, OOF joins and refit. Two AOM
+campaigns use native regressors. The two stack recipes use held-out base
+predictions. Keep the direct primitive comparisons and nested isolation checks
+when changing these paths. A fitted Package V2 replay test covers a different
+operation from archive validation.
+
 1. **Upstream native vs upstream binding**: each upstream project proves its own
    binding parity first, especially `nirs4all-methods`.
 2. **nirs4all-core native vs core-owned bindings**: portable aggregate pipelines

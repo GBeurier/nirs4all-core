@@ -214,3 +214,46 @@ package for cold prediction. The Rust helper's `--project` mode only
 projects DAG memberships and generated identities. The exchange test loads
 native and browser states in both runtimes and compares predictions for five
 new, target-free rows with an absolute tolerance of 1e-12.
+
+## Complete five-host comparison
+
+Start with the same Methods commit for the native library, Python wheels,
+R and Octave bindings, Rust crate and browser build. Use the same Core CLI,
+projection helper and fixtures for the entire run. Install the Python SDK
+with Core's native extension and the R package. Put both Octave packages
+on the search path and stage the browser peers as above.
+
+```sh
+out="$TMPDIR/catalog-cohort"
+mkdir -p "$out"
+python ../nirs4all-methods/catalog/scripts/render_profile_crosswalk.py --output "$out/crosswalk.json"
+"$runner" --manifest > "$out/manifest.json"
+driver=tests/parity/catalog
+python "$driver/run.py" "$out/crosswalk.json" "$runner" "$out/rust"
+python "$driver/run.py" "$out/crosswalk.json" "$runner" "$out/python" --sdk python --entry ../nirs4all/tests/parity/catalog_runner.py
+python "$driver/run.py" "$out/crosswalk.json" "$runner" "$out/r" --sdk r --entry ../nirs4all-r/tests/qualification/catalog.R
+python "$driver/run.py" "$out/crosswalk.json" "$runner" "$out/octave" --sdk octave --entry "$driver/catalog_octave.m"
+python "$driver/run.py" "$out/crosswalk.json" "$runner" "$out/wasm" --sdk wasm --entry "$driver/catalog_wasm.mjs"
+python "$driver/aggregate.py" "$out"
+python "$driver/exchange_native.py" r
+python "$driver/exchange_native.py" octave
+python "$driver/exchange_wasm.py"
+```
+
+The Python entry is imported in process. Run only trusted qualification
+scripts. The Python runner blocks historical runner construction and
+Python operator callbacks during pure native execution.
+
+The aggregate checks the live method-role inventory, fixture identities,
+direct inputs, requests, native digest, source revisions and additional
+EPO and paired-transfer checks. Its `index.json` links each row to a
+one-based line in a host's `records.jsonl`. A splitter exercises PLAN only.
+Other rows require a passing scope check. A direct same-host match measures
+transport and execution agreement. Independent numerical references remain
+a separate qualification.
+
+The exchange scripts transfer fitted packages in both directions between
+Python and R, Rust and Octave, and native Rust and Chromium. Standard scaling
+precedes Ridge, WVC selection and PLS regression, or PLS-LDA classification.
+Each receiver predicts on five new observations without refitting. Training
+filters and augmentation have no application step on the prediction cohort.
