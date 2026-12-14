@@ -363,7 +363,7 @@ pub(crate) fn validate_native_pls_hpo_space(
 
 /// The optimizer winner exists only after a study. Check it on archive admission
 /// and resume, in addition to the pre-data search-space check.
-pub(crate) fn validate_methods_fold_studies(state: &dag_ml_core::NativeFoldHpoState) -> Result<()> {
+pub fn validate_methods_fold_studies(state: &dag_ml_core::NativeFoldHpoState) -> Result<()> {
     let plan = &state.base_plan;
     let raw = plan
         .campaign
@@ -388,6 +388,8 @@ pub(crate) fn validate_methods_fold_studies(state: &dag_ml_core::NativeFoldHpoSt
     validate_native_pls_hpo_space(&study.search_space, &paths)?;
     for scope in state.outer_scopes.iter().chain([&state.refit_scope]) {
         validate_native_pls_model_controls(&scope.winner_params)?;
+        super::validate_methods_checkpoint(&scope.resume_state.checkpoint)
+            .map_err(|error| DagMlError::RuntimeValidation(error.to_string()))?;
     }
     Ok(())
 }

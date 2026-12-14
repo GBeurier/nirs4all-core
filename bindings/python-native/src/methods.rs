@@ -2601,17 +2601,24 @@ fn n4m_terminal_procedure_role_refs_json(manifest_json: &str) -> PyResult<String
 
 #[pyfunction]
 fn validate_native_fold_hpo_state_json(json: &str) -> PyResult<()> {
-    validate_json::<dag_ml_core::NativeFoldHpoState>(
-        json,
-        dag_ml_core::NativeFoldHpoState::validate,
-    )
+    validate_json::<dag_ml_core::NativeFoldHpoState>(json, |state| {
+        state.validate()?;
+        nirs4all::methods::validate_methods_fold_studies(state)
+    })
 }
 
 /// Read scope evidence after complete containing-package validation.
 #[pyfunction]
 fn native_fold_hpo_state_from_package_json(package_json: &str) -> PyResult<String> {
-    let state = dag_ml_core::native_fold_hpo_state_from_package_json(package_json)
-        .map_err(py_core_error)?;
+    let state = nirs4all::methods::read_methods_predictor_package(package_json)
+        .map_err(py_core_error)?
+        .execution_bundle
+        .native_fold_hpo_state
+        .ok_or_else(|| {
+            py_core_error(CoreDagMlError::RuntimeValidation(
+                "package has no typed native fold HPO state".into(),
+            ))
+        })?;
     serde_json::to_string(&state).map_err(py_serde_error)
 }
 

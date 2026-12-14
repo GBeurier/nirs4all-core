@@ -295,18 +295,12 @@ pub(crate) fn validate_methods_bundle_controls(
     for record in &bundle.refit_artifacts {
         validate_methods_artifact(&record.artifact)?;
     }
-    let check = |state: &dag_ml_core::NativeHpoResumeState| {
-        super::validate_methods_checkpoint(&state.checkpoint)
-            .map_err(|error| dag_ml_core::DagMlError::RuntimeValidation(error.to_string()))
-    };
     if let Some(state) = &bundle.native_hpo_resume_state {
-        check(state)?;
+        validate_methods_checkpoint(&state.checkpoint)
+            .map_err(|error| dag_ml_core::DagMlError::RuntimeValidation(error.to_string()))?;
     }
     if let Some(state) = &bundle.native_fold_hpo_state {
         super::phase_controls::validate_methods_fold_studies(state)?;
-        for scope in state.outer_scopes.iter().chain([&state.refit_scope]) {
-            check(&scope.resume_state)?;
-        }
     }
     Ok(())
 }
