@@ -4,8 +4,8 @@ use dag_ml_core::{
     calibrate_attached_training_replay_with_derived_context, regression_conformal_metrics,
     ArtifactLoadMode, ConformalCalibration, ConformalCalibrationTruth, ConformalIntervalBlock,
     ConformalMultiTargetPolicy, FittedArtifactMode, NamedSourceAlignmentRequest,
-    NamedSourceSampleOrder, PortablePredictorPackage, PredictionBlock, SampleId, SampleRelationSet,
-    TrainingOutcome, TrainingReplayOutcome, TrainingReplayRequest,
+    NamedSourceSampleOrder, PredictionBlock, SampleId, SampleRelationSet, TrainingOutcome,
+    TrainingReplayOutcome, TrainingReplayRequest,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -121,7 +121,8 @@ pub fn calibrated_prediction_json(
     request: &str,
     replay: &str,
 ) -> Result<String, String> {
-    let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
+    let package = crate::methods_contracts::read_methods_predictor_package(package)
+        .map_err(|e| e.to_string())?;
     let request = TrainingReplayRequest::from_json(request).map_err(|e| e.to_string())?;
     let replay = TrainingReplayOutcome::from_json(replay).map_err(|e| e.to_string())?;
     for output in &replay.outputs {
@@ -154,7 +155,7 @@ pub fn conformal_metrics_json(
     // integer/float distinctions that JSON.stringify cannot retain.
     let raw: serde_json::Value = serde_json::from_str(calibration).map_err(|e| e.to_string())?;
     let calibration = if raw.get("package_fingerprint").is_some() {
-        PortablePredictorPackage::from_json(calibration)
+        crate::methods_contracts::read_methods_predictor_package(calibration)
             .map_err(|e| e.to_string())?
             .conformal_calibration
             .ok_or("native package has no calibration")?
@@ -196,7 +197,8 @@ pub fn calibrated_methods_points_json(
     values: &str,
     descriptor: &str,
 ) -> Result<String, String> {
-    let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
+    let package = crate::methods_contracts::read_methods_predictor_package(package)
+        .map_err(|e| e.to_string())?;
     let result = crate::methods_robustness::calibrated_frozen_methods_points(
         &package,
         archive_sha256,

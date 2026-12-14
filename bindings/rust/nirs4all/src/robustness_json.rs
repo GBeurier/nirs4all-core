@@ -1,7 +1,7 @@
 //! Host-neutral native scenario/report bridge.
 use crate::methods_robustness::frozen_robustness_report;
 use dag_ml_core::public_robustness::FrozenRobustnessScenario;
-use dag_ml_core::{ConformalCalibrationTruth, PortablePredictorPackage, TrainingReplayOutcome};
+use dag_ml_core::{ConformalCalibrationTruth, TrainingReplayOutcome};
 
 pub fn validate_robustness_scenarios_json(scenarios: &str) -> Result<String, String> {
     let scenarios: Vec<FrozenRobustnessScenario> =
@@ -25,7 +25,8 @@ pub fn robustness_report_json(
     replays: &str,
     truth: &str,
 ) -> Result<String, String> {
-    let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
+    let package = crate::methods_contracts::read_methods_predictor_package(package)
+        .map_err(|e| e.to_string())?;
     let scenarios: Vec<FrozenRobustnessScenario> =
         serde_json::from_str(scenarios).map_err(|e| e.to_string())?;
     let raw: Vec<serde_json::Value> = serde_json::from_str(replays).map_err(|e| e.to_string())?;
@@ -52,7 +53,8 @@ pub fn robustness_methods_points_json(
     points: &str,
     truth: &str,
 ) -> Result<String, String> {
-    let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
+    let package = crate::methods_contracts::read_methods_predictor_package(package)
+        .map_err(|e| e.to_string())?;
     let scenarios: Vec<FrozenRobustnessScenario> =
         serde_json::from_str(scenarios).map_err(|e| e.to_string())?;
     let raw_points: Vec<serde_json::Value> =
@@ -82,7 +84,8 @@ pub fn frozen_methods_points_json(
     values: &str,
     descriptor: &str,
 ) -> Result<String, String> {
-    let package = PortablePredictorPackage::from_json(package).map_err(|e| e.to_string())?;
+    let package = crate::methods_contracts::read_methods_predictor_package(package)
+        .map_err(|e| e.to_string())?;
     let point = crate::methods_robustness::frozen_methods_points(
         &package,
         archive_sha,

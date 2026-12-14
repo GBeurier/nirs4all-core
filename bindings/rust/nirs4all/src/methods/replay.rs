@@ -125,6 +125,9 @@ pub fn execute_loaded_methods_portable_refit_replay_v3(
     input: MethodsPortableRefitReplayInputV3<'_>,
 ) -> Result<PortableRefitReplayOutcomeV3> {
     input.package.validate()?;
+    for record in &input.package.outcome.execution_bundle.refit_artifacts {
+        crate::methods::validate_methods_artifact(&record.artifact)?;
+    }
     input.request.validate()?;
     if input.request.phase != Phase::Predict {
         return Err(DagMlError::RuntimeValidation(

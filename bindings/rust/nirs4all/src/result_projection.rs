@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn read_training_outcome(outcome_json: &str) -> Result<TrainingOutcome, String> {
     let outcome = TrainingOutcome::from_json(outcome_json).map_err(|error| error.to_string())?;
-    crate::methods_contracts::validate_methods_training_controls(&outcome)
-        .map_err(|error| error.to_string())?;
     Ok(outcome)
 }
 
@@ -76,6 +74,8 @@ pub fn project_training_predictions(
     dataset_label: &str,
     task_type_label: &str,
 ) -> Result<Vec<Value>, String> {
+    crate::methods_contracts::validate_methods_training_controls(outcome)
+        .map_err(|error| error.to_string())?;
     let ids = outcome
         .effective_plan
         .campaign

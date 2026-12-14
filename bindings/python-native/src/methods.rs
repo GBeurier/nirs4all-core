@@ -1947,8 +1947,8 @@ pub fn execute_methods_portable_full_refit_json(
     run_id: &str,
     bundle_id: &str,
 ) -> PyResult<String> {
-    let source_package =
-        PortablePredictorPackage::from_json(source_package_json).map_err(py_core_error)?;
+    let source_package = nirs4all::methods::read_methods_predictor_package(source_package_json)
+        .map_err(py_core_error)?;
     let recipe = PortableRefitRecipe::derive_from_package(&source_package, recipe_id)
         .map_err(py_core_error)?;
     let target_request = TrainingRequest::from_json(target_request_json).map_err(py_core_error)?;
