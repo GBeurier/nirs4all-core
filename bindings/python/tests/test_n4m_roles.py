@@ -189,8 +189,16 @@ class N4mRoleRecipeTests(unittest.TestCase):
         replayed = n4core.N4mRolePipeline.from_json(fitted.to_json())
         self.assertEqual(replayed.predict(METHODS["x_test"]).tolist(), predicted.tolist())
 
+    def test_transform_only_pipeline_requires_a_model_for_prediction(self) -> None:
+        steps = METHODS_CASES["missing_terminal"]["steps"]
+        fitted = n4core.N4mRolePipeline.fit_recipe({"pipeline": steps}, METHODS["x_train"], METHODS["y_train"])
+        x = METHODS["x_test"]
+        self.assertEqual(fitted.transform(x).shape, (len(x), len(x[0])))
+        with self.assertRaisesRegex(Exception, "prediction requires a terminal"):
+            fitted.predict(x)
+
     def test_refuses_invalid_recipes(self) -> None:
-        for name in ("empty_recipe", "wrong_role_order", "missing_terminal"):
+        for name in ("empty_recipe", "wrong_role_order"):
             case = METHODS_CASES[name]
             with self.subTest(name), self.assertRaisesRegex(Exception, re.escape(case["message"])):
                 n4core.N4mRolePipeline.fit_recipe({"pipeline": case["steps"]}, METHODS["x_train"], METHODS["y_train"])
