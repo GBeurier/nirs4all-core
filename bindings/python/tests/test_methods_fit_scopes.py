@@ -7,10 +7,11 @@ import numpy as np
 import pytest
 
 from nirs4all_core import methods
+from nirs4all_core.methods.multimodal import MethodsMultimodalController
 from nirs4all_core.methods.classification import METHOD, SOURCE_ORDER, MethodsMultimodalClassifierController
 
 
-def _check_fit_refusal(components: int, pca: int, refusal: str) -> None:
+def _check_fit_refusal(components: int, pca: int, refusal: str, *, regression: bool = False, proposal: int | None = None) -> None:
     ids = ["a", "b", "c", "d", "e", "f"]
     schemas = {
         name: {
@@ -45,7 +46,16 @@ def _check_fit_refusal(components: int, pca: int, refusal: str) -> None:
             "model": {"method_id": METHOD, "params": {"n_components": components, "max_iter": 40}},
         },
     }
-    controller = MethodsMultimodalClassifierController(
+    controller_type = MethodsMultimodalClassifierController
+    if regression:
+        del operator["classification"]
+        operator["type"] = "N4mMultimodalPipeline"
+        operator["recipe"]["model"] = {
+            "method_id": "models.regularized.ridge",
+            "params": {"alpha": 1.0, "center_x": True, "center_y": True, "scale_x": False},
+        }
+        controller_type = MethodsMultimodalController
+    controller = controller_type(
         operators={"model": operator}, sources=sources,
         targets={"sample_ids": ids, "values": [0, 1, 0, 1, 0, 1]},
     )
@@ -60,12 +70,24 @@ def _check_fit_refusal(components: int, pca: int, refusal: str) -> None:
             for partition, rows in (("fold_train", ids[:4]), ("fold_validation", ids[4:]))
         },
     }
+    if proposal is not None:
+        key = "transformers__image__n_components" if regression else "model__n_components"
+        task["node_plan"]["params"] = {key: proposal}
     constructor = Mock()
-    with patch.dict("sys.modules", {"n4m": Mock(MultimodalClassifierPipeline=constructor)}):
+    with patch.dict("sys.modules", {"n4m": Mock(MultimodalClassifierPipeline=constructor, MultimodalPipeline=constructor)}):
         with pytest.raises(ValueError, match=refusal):
             controller.operator(task)
     constructor.assert_not_called()
     assert not controller.audit
+
+
+def test_classifier_rejects_oversized_proposal_before_fit() -> None:
+    _check_fit_refusal(1, 2, "PLS-logistic working set", proposal=4096)
+
+
+def test_pca_is_bounded_by_inner_fit_rows_even_when_outer_width_and_rows_suffice() -> None:
+    # Six available rows and six features, but only four training IDs in this invocation.
+    _check_fit_refusal(1, 2, "PCA components exceed raw width or native training scope", regression=True, proposal=5)
 
 
 def test_classifier_fit_refuses_components_exceeding_scope() -> None:

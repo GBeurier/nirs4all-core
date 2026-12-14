@@ -362,9 +362,6 @@ impl dag_ml_core::HostHpoProgress for NoClassifierCallbacks {
 #[test]
 fn unsafe_classifier_axes_and_forced_counts_refuse_before_optimizer_callbacks() {
     let plan = fixed_plan(0);
-    let provider = dag_ml_core::InMemoryDataProvider::new(
-        dag_ml_core::ControllerId::new("controller:data").unwrap(),
-    );
     for domain in [
         json!([1, 4096]),
         json!(["int", 1, 4096]),
@@ -394,22 +391,7 @@ fn unsafe_classifier_axes_and_forced_counts_refuse_before_optimizer_callbacks() 
             Value::Null
         };
         let request: dag_ml_core::HostHpoSearchRequest = serde_json::from_value(json!({"target_node":"early","trial_budget":2,"metric":"accuracy","direction":"maximize","optimizer_descriptor":{"sampler":"random","space":{"model__n_components":domain},"force_params":force_params}})).unwrap();
-        let error = dag_ml_core::SequentialScheduler
-            .execute_resumable_host_hpo_search_with_candidate_factories(
-                &plan,
-                &dag_ml_core::RuntimeControllerRegistry::new(),
-                &provider,
-                &NoClassifierCallbacks,
-                &NoClassifierCallbacks,
-                &request,
-                &mut NoClassifierCallbacks,
-                &dag_ml_core::HostHpoResumeOptions {
-                    data_fingerprint: "class:bounded".into(),
-                    checkpoint: None,
-                },
-                &mut NoClassifierCallbacks,
-            )
-            .unwrap_err();
+        let error = validate_methods_classifier_search(&plan, &request).unwrap_err();
         assert!(error.to_string().contains("PLS-logistic working set"));
     }
 }
