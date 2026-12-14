@@ -1429,6 +1429,31 @@ fn fold_hpo_witness_provider(fixture: &Fixture) -> AttestedProvider {
 }
 
 #[test]
+fn native_fold_hpo_refuses_out_of_range_pls_search_before_fit() {
+    if !crate::test_runtime::available() {
+        return;
+    }
+    let mut fixture = native_fold_hpo_fixture(1);
+    let operation = methods_hpo_descriptor_mut(&mut fixture);
+    operation["study"]["search_space"] = serde_json::json!({"parameters":[{
+        "kind":"int", "name":"n_components", "low":1, "high":4, "step":1, "log":false
+    }]});
+    operation["parameter_paths"] = serde_json::json!({"n_components":"n_components"});
+    rebuild(&mut fixture);
+    let state = Arc::new(CallState::default());
+    let mut store = InMemoryArtifactStore::new();
+    let error = run(&fixture, state.clone(), &provider(&fixture), &mut store).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("HPOv2 supports integer n_components=1..3"),
+        "{error}"
+    );
+    assert_eq!(state.total(), 0);
+    assert!(store.is_empty());
+}
+
+#[test]
 fn native_fold_hpo_uses_distinct_outer_winners_and_independent_refit_raw() {
     if !crate::test_runtime::available() {
         return;
