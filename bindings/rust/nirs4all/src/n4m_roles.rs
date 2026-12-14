@@ -1106,7 +1106,28 @@ mod tests {
             data: numbers(&shared["y_train"]),
             cols: 1,
         };
-        for name in ["empty_recipe", "wrong_role_order", "missing_terminal"] {
+        // Methods 1.7 admits transform-only pipelines. The old negative
+        // fixture still has no terminal predictor, so prediction must fail.
+        let transforms = N4mRolePipeline::fit_recipe(
+            &json!({"pipeline":methods_case(&shared,"missing_terminal")["steps"]}),
+            &x,
+            n,
+            p,
+            None,
+            &y,
+        )
+        .unwrap();
+        let ctx = Context::new().unwrap();
+        let transformed = transforms
+            .pipeline()
+            .transform(&ctx, matrix(&x, n, p).unwrap(), None)
+            .unwrap();
+        assert_eq!((transformed.rows, transformed.cols), (n, p));
+        assert!(transforms
+            .pipeline()
+            .predict(&ctx, matrix(&x, n, p).unwrap(), None)
+            .is_err());
+        for name in ["empty_recipe", "wrong_role_order"] {
             let case = methods_case(&shared, name);
             let error = fails(N4mRolePipeline::fit_recipe(
                 &json!({"pipeline": case["steps"]}),
