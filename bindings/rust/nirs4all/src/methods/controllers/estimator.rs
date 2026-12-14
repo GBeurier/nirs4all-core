@@ -5748,6 +5748,8 @@ mod tests {
         let ids = (0..x.len()).map(|i| sample("", i)).collect::<Vec<_>>();
         let fit = provider.dataset(&ids[..nfit]);
         let validation = provider.dataset(&ids[nfit..]);
+        // Configure the Core snapshot before feature preflight queries Methods.
+        let registry = methods_estimator_controller_registry(&runtime()).unwrap();
         let admission = crate::methods::admit_portable_pipeline(&json!([
             {"class":"n4m.KennardStone"},
             {"branch":[
@@ -5764,7 +5766,6 @@ mod tests {
             "output_representation":"tabular_numeric","feature_set_id":"x","source_ids":["nir"],"require_relations":false})).unwrap();
         let folds = serde_json::from_value(json!({"id":"outer","sample_ids":ids,"partition_mode":"resampled","sample_groups":{},
             "folds":[{"fold_id":"fold:holdout","train_sample_ids":fit.sample_ids,"validation_sample_ids":validation.sample_ids,"metadata":{}}]})).unwrap();
-        let registry = methods_estimator_controller_registry(&runtime()).unwrap();
         let join_manifest = registry
             .get(&ControllerId::new(METHODS_FEATURE_JOIN_CONTROLLER).unwrap())
             .unwrap();

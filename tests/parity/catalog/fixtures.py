@@ -186,6 +186,8 @@ SHAPES = {
     "models.ensembles.random_subspace_pls": (48, 16),
     "models.multiblock.o2pls": (48, 16),
     "preprocessing.alignment.cow_align": (24, 128),
+    # The default centered gap of five needs a neighbor for every channel.
+    "preprocessing.derivatives.norris_williams": (24, 16),
     "preprocessing.scatter.emsc": (24, 32),
     "selection.bipls": (48, 20),
     "selection.bve": (64, 16),
