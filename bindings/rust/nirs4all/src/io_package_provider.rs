@@ -103,6 +103,24 @@ impl DatasetPackageMethodsProvider {
         training_scope: bool,
         supplied: Option<MethodsDatasetOperands>,
     ) -> Result<Self, String> {
+        Self::for_operation(
+            package,
+            source_id,
+            Some(classification),
+            training_scope,
+            supplied,
+        )
+    }
+
+    /// Data-only operations accept either IO task and may omit the target block.
+    pub(crate) fn for_operation(
+        package: &DatasetPackage,
+        source_id: &str,
+        model_classification: Option<bool>,
+        training_scope: bool,
+        supplied: Option<MethodsDatasetOperands>,
+    ) -> Result<Self, String> {
+        let classification = model_classification.unwrap_or(package.task_type == "classification");
         if package.task_type
             != if classification {
                 "classification"
@@ -117,7 +135,9 @@ impl DatasetPackageMethodsProvider {
         }
         let provider = PackageProvider::from_package_source(package, source_id)
             .map_err(|error| error.to_string())?;
-        if provider.target_names().is_empty() || provider.target_ids().is_empty() {
+        if model_classification.is_some()
+            && (provider.target_names().is_empty() || provider.target_ids().is_empty())
+        {
             return Err("Core Methods package training requires numeric targets".to_string());
         }
         let mut relations = convert_relations(
@@ -562,6 +582,19 @@ impl DatasetPackageMethodsProvider {
         run_id: &str,
         sample_ids: &[String],
     ) -> Result<ProviderTrainingMatrices, String> {
+        let rows = self.training_view(run_id, sample_ids, Phase::Refit)?;
+        Ok(ProviderTrainingMatrices {
+            x: rows.x,
+            y: rows.y.ok_or("Core training IO returned no target block")?,
+        })
+    }
+
+    pub(crate) fn training_view(
+        &self,
+        run_id: &str,
+        sample_ids: &[String],
+        phase: Phase,
+    ) -> Result<NumericView, String> {
         let view_ids = sample_ids
             .iter()
             .map(|id| IoSampleId::new(id.as_str()).map_err(|error| error.to_string()))
@@ -576,7 +609,7 @@ impl DatasetPackageMethodsProvider {
                     run_id: run_id.to_string(),
                     node_id: "training_matrices".into(),
                     input_name: "x".into(),
-                    phase: Phase::Refit.as_str().into(),
+                    phase: phase.as_str().into(),
                     variant_id: None,
                     fold_id: None,
                     request_id: run_id.to_string(),
@@ -613,7 +646,7 @@ impl DatasetPackageMethodsProvider {
             {
                 return Err("Core training IO view differs from its sample identities".to_string());
             }
-            self.project_view(view.handle.handle, true)
+            self.project_view(view.handle.handle, !self.provider.target_names().is_empty())
         })();
         let mut released = true;
         for handle in handles.into_iter().rev() {
@@ -623,10 +656,6 @@ impl DatasetPackageMethodsProvider {
             return Err("Core training IO failed to release temporary handles".into());
         }
         let dataset = result?;
-        let y = dataset
-            .y
-            .as_ref()
-            .ok_or("Core training IO returned no target block")?;
         // Rows are joined by identity: the view may deliver its own order.
         let rows = dataset
             .sample_ids
@@ -657,9 +686,17 @@ impl DatasetPackageMethodsProvider {
             rows: matrix.rows,
             cols: matrix.cols,
         };
-        Ok(ProviderTrainingMatrices {
+        Ok(NumericView {
+            sample_ids: order
+                .iter()
+                .map(|&i| dataset.sample_ids[i].clone())
+                .collect(),
             x: select(&dataset.x),
-            y: select(y),
+            y: dataset.y.as_ref().map(select),
+            target_names: dataset.target_names,
+            y_validity_masks: dataset
+                .y_validity_masks
+                .map(|masks| order.iter().map(|&i| masks[i].clone()).collect()),
         })
     }
 
@@ -1053,7 +1090,25 @@ impl RuntimeDataProvider for DatasetPackageMethodsProvider {
     ) -> dag_ml_core::Result<Option<TrainingDataIdentity>> {
         self.validate_binding(binding)
             .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
+        if self.provider.target_names().is_empty() {
+            return Ok(None);
+        }
         TrainingDataIdentity::from_binding_envelope(binding, &self.external_envelope).map(Some)
+    }
+
+    fn refit_sample_ids(
+        &self,
+        binding: &DataBinding,
+    ) -> dag_ml_core::Result<Option<Vec<dag_ml_core::SampleId>>> {
+        self.validate_binding(binding)
+            .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
+        Ok(Some(
+            self.relations
+                .records
+                .iter()
+                .map(|r| r.sample_id.clone())
+                .collect(),
+        ))
     }
 
     fn coordinator_relations(
@@ -1077,9 +1132,36 @@ impl RuntimeDataProvider for DatasetPackageMethodsProvider {
 
     fn numeric_view(&self, request: &NumericViewRequest) -> dag_ml_core::Result<NumericViewData> {
         self.preflight_numeric_view(request)?;
-        let fit = self
-            .project_dataset(request, &request.fit_view, request.phase != Phase::Predict)
-            .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
+        // PLAN runs before the node scheduler has allocated view handles.
+        // Materialize the exact ordered universe selected by DAG's split task.
+        let fit = if request.phase == Phase::Plan {
+            let ids = request
+                .fit_view
+                .sample_ids
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            if !ids.iter().map(String::as_str).eq(self
+                .relations
+                .records
+                .iter()
+                .map(|r| r.sample_id.as_str()))
+            {
+                return Err(dag_ml_core::DagMlError::RuntimeValidation(
+                    "split scope differs from training relations".into(),
+                ));
+            }
+            self.training_view("native:split", &ids, Phase::Plan)
+        } else {
+            self.project_dataset(
+                request,
+                &request.fit_view,
+                request.phase != Phase::Predict && !self.provider.target_names().is_empty(),
+            )
+        }
+        .map_err(dag_ml_core::DagMlError::RuntimeValidation)?;
         let prediction = request
             .prediction_view
             .as_ref()

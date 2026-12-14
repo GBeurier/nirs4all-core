@@ -102,10 +102,29 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
     let artifacts = package["execution_bundle"]["refit_artifacts"]
         .as_array()
         .ok_or_else(fail)?;
-    if nodes.len() != recipe.steps.len()
+    let steps = recipe.graph_steps();
+    let campaign = &package["template"]["campaign"];
+    let invocation = &campaign["split_invocation"];
+    if let Some(split) = recipe.splitter() {
+        if invocation["controller_id"] != "controller:n4m.splitter"
+            || invocation["params"] != serde_json::json!(split.controller_params()?)
+            || invocation["split_record"]["method_id"] != split.method_id
+        {
+            return Err(fail());
+        }
+    } else if !invocation["controller_id"].is_null() {
+        return Err(fail());
+    }
+    if !recipe.has_model()
+        || steps.is_empty()
+        || nodes.len() != steps.len()
         || edges.len() + 1 != nodes.len()
         || plans.len() != nodes.len()
-        || artifacts.len() != nodes.len()
+        || artifacts.len()
+            != steps
+                .iter()
+                .filter(|s| !matches!(s.role.as_str(), "sample_filter" | "augmenter"))
+                .count()
     {
         return Err(fail());
     }
@@ -117,10 +136,14 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
         .map_err(|_| fail())?
         .unwrap_or_default();
     let mut ids = Vec::with_capacity(nodes.len());
-    for (i, step) in recipe.steps.iter().enumerate() {
+    for (i, step) in steps.iter().enumerate() {
         let final_node = i == last;
         if (final_node && !matches!(step.role.as_str(), "regressor" | "classifier"))
-            || (!final_node && !matches!(step.role.as_str(), "transformer" | "selector"))
+            || (!final_node
+                && !matches!(
+                    step.role.as_str(),
+                    "transformer" | "selector" | "sample_filter" | "augmenter"
+                ))
             || step.method_id.is_empty()
             || step.params.contains_key("method_id")
             || step.params.contains_key("unsafe_flags")
@@ -139,7 +162,13 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
         let plan = plans.get(&id).ok_or_else(fail)?;
         let controller = format!("controller:n4m.{}", step.role);
         if node["id"] != id
-            || node["kind"] != if final_node { "model" } else { "transform" }
+            || node["kind"]
+                != match step.role.as_str() {
+                    "sample_filter" => "exclude",
+                    "augmenter" => "augmentation",
+                    _ if final_node => "model",
+                    _ => "transform",
+                }
             || node["operator"] != format!("n4m:{}", step.method_id)
             || node["params"] != params
             || plan["controller_id"] != controller
@@ -171,7 +200,18 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
             .iter()
             .filter(|artifact| artifact["node_id"] == id)
             .collect();
-        if matching.len() != 1
+        if step.role == "augmenter"
+            && (step.augmentation_policy.is_none()
+                || campaign["shape_plans"][&id]["augmentation_policy"]
+                    != serde_json::json!(step.augmentation_policy))
+        {
+            return Err(fail());
+        }
+        if matches!(step.role.as_str(), "sample_filter" | "augmenter") {
+            if !matching.is_empty() {
+                return Err(fail());
+            }
+        } else if matching.len() != 1
             || matching[0]["controller_id"] != controller
             || matching[0]["artifact"]["native_estimator_descriptor"]["method_id"] != step.method_id
         {
@@ -234,7 +274,7 @@ fn validate_recipe_closure(record: &Value, recipe: &NativePipelineRecipe) -> Res
         return Err(fail());
     }
     let outputs = package["output_bindings"].as_array().ok_or_else(fail)?;
-    let kind = if recipe.steps[last].role == "classifier" {
+    let kind = if steps[last].role == "classifier" {
         "class_label"
     } else {
         "regression_point"
@@ -275,6 +315,7 @@ mod tests {
                 params: BTreeMap::new(),
                 fit_inputs: BTreeMap::new(),
                 allow_training_rows_in_artifact: false,
+                augmentation_policy: None,
             }],
             candidates: vec![BTreeMap::new()],
         };

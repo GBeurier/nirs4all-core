@@ -27,16 +27,13 @@ fn portable_methods_lanes_allow_only_native_methods_controllers() {
                 "controller:n4m.regressor",
                 "controller:n4m.classifier",
                 "controller:n4m.sample_filter",
+                "controller:n4m.augmenter",
             ]
             .map(str::to_string)
         )
     );
-    // Derived but not executable roles, and host controllers, stay refused.
-    for refused in [
-        "controller:n4m.splitter",
-        "controller:n4m.augmenter",
-        "controller:test.host",
-    ] {
+    // PLAN-only splitters and host controllers cannot replay a prediction.
+    for refused in ["controller:n4m.splitter", "controller:test.host"] {
         assert!(!native.contains(refused), "{refused}");
     }
 }

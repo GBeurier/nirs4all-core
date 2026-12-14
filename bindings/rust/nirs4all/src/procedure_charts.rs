@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex};
 use dag_ml_core as dag;
 use n4m::roles::{self, MethodKind, ResultEntryKind};
 use n4m::{Context, MatrixRef};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -79,7 +79,9 @@ const INPUT_PORT: &str = "x";
 /// length and its UTF-8 bytes, a one-byte kind (`f` for a binary64 matrix,
 /// `i` for an int64 vector), the little-endian `u64` row and column counts, the
 /// row sample IDs (length-prefixed as above) and the values row-major in
-/// little-endian order. An X-only call has no role section. The SHA-256 is
+/// little-endian order. Recorded draws precede each procedure’s other roles as the NUL-terminated tag `draws`, the record
+/// count and each record's length (little-endian u64) and binary64 values.
+/// An X-only call has no role section. The SHA-256 is
 /// lowercase.
 pub const EFFECTIVE_INPUT_PROFILE: &str = "n4a.procedure-chart.effective-input.v1";
 const EFFECTIVE_INPUT_SCHEMA: &str = "nirs4all.procedure-chart.effective-input";
@@ -122,7 +124,8 @@ fn host(message: impl Into<String>) -> dag::DagMlError {
 /// Dense raw rows by sample ID: row-major binary64 `x` of
 /// `sample_ids.len() x cols` values. Any binary64 (non-finite included)
 /// reaches Methods unchanged.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcedureChartSource {
     pub sample_ids: Vec<String>,
     pub x: Vec<f64>,
@@ -200,7 +203,8 @@ fn unique_ids(ids: &[String], what: &str) -> Result<HashMap<String, usize>> {
 /// Supervised targets by sample ID: row-major binary64 `y` of
 /// `sample_ids.len() x cols` values, the Methods `Y` of a procedure that binds
 /// the `y` role.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcedureChartTargets {
     pub sample_ids: Vec<String>,
     pub y: Vec<f64>,
@@ -209,7 +213,8 @@ pub struct ProcedureChartTargets {
 
 /// One host-owned row-paired source: one exact signed int64 value per sample
 /// ID, the Methods `labels` or `groups` operand of the procedure rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcedureChartPairedSource {
     pub sample_ids: Vec<String>,
     pub values: Vec<i64>,
@@ -343,6 +348,16 @@ fn role_section(
     rows: &[dag::SampleId],
     role_rows: &BTreeMap<String, Vec<dag::SampleId>>,
 ) {
+    if let Some(records) = &operands.draws {
+        section.extend_from_slice(b"draws\0");
+        section.extend_from_slice(&(records.len() as u64).to_le_bytes());
+        for record in records {
+            section.extend_from_slice(&(record.len() as u64).to_le_bytes());
+            for number in record {
+                section.extend_from_slice(&number.to_le_bytes());
+            }
+        }
+    }
     let mut operand = |role: &str, kind: u8, ids: &[dag::SampleId], cols: usize, bytes: Vec<u8>| {
         section.extend_from_slice(&(role.len() as u64).to_le_bytes());
         section.extend_from_slice(role.as_bytes());
@@ -458,6 +473,7 @@ pub fn run_n4m_procedure(
 /// rows in order.
 #[derive(Default)]
 struct MethodRoles<'a> {
+    draws: Option<Vec<Vec<f64>>>,
     axis: Option<&'a [f64]>,
     y: Option<(Vec<f64>, usize)>,
     target_domain: Option<(Vec<f64>, usize)>,
@@ -480,6 +496,11 @@ fn run_typed_procedure(
     if info.kind != MethodKind::Procedure {
         return input(format!("`{method_id}` is not a Methods procedure"));
     }
+    if operands.draws.is_some()
+        && info.input(roles::FitInput::Draws) == roles::InputRequirement::None
+    {
+        return input("procedure does not accept recorded draws");
+    }
     let ctx = Context::new().map_err(owner)?;
     let values = params
         .iter()
@@ -487,7 +508,12 @@ fn run_typed_procedure(
         .collect::<serde_json::Map<_, _>>();
     let params = crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?;
     let matrix = MatrixRef::row_major(x, rows, cols).map_err(owner)?;
+    let draws = operands
+        .draws
+        .as_ref()
+        .map(|records| records.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let inputs = crate::methods::NativeInputs {
+        draws: draws.as_deref(),
         axis: operands.axis,
         y: operands
             .y
@@ -508,6 +534,10 @@ fn run_typed_procedure(
     }
     .bind(matrix);
     let result = roles::run_procedure(&ctx, method_id, Some(&params), &inputs).map_err(owner)?;
+    procedure_outputs(&result)
+}
+
+pub(crate) fn procedure_outputs(result: &roles::MethodResult) -> Result<Vec<dag::ProcedureOutput>> {
     result
         .entries()
         .map_err(owner)?
@@ -644,14 +674,28 @@ impl ChartController {
     /// Route the target and row-paired roles: the chart input ports come from
     /// the compiled recipe; the admitted roles are DAG-ML's role derivation of
     /// the executing Methods manifest, limited to the roles this host routes.
-    fn with_roles(mut self, input_ports: Vec<dag::PortSpec>, roles: RoleSources) -> Result<Self> {
+    fn with_roles(
+        mut self,
+        input_ports: Vec<dag::PortSpec>,
+        roles: RoleSources,
+        paired_domains: &BTreeSet<String>,
+    ) -> Result<Self> {
         let manifest = roles::manifest_json().map_err(owner)?;
         self.admitted_roles = crate::methods_contracts::n4m_terminal_procedure_role_refs(&manifest)
             .map_err(owner)?
             .into_iter()
+            .map(|(operator, mut usage)| {
+                if paired_domains.contains(&operator) {
+                    if let Some(level) = usage.remove("target_domain") {
+                        usage.insert("paired_target_domain".into(), level);
+                    }
+                }
+                (operator, usage)
+            })
             .filter(|(operator, usage)| {
-                usage.keys().all(|role| {
-                    role == "y"
+                usage.iter().all(|(role, level)| {
+                    *level == dag::ProcedureRoleUsage::Optional
+                        || role == "y"
                         || role == dag::PROCEDURE_AXIS_ROLE && self.source.axis.is_some()
                         || PAIRED_ROLES.contains(&role.as_str())
                         || role == "paired_target_domain" && !roles.references.is_empty()
@@ -929,26 +973,46 @@ impl dag::RuntimeController for ChartController {
             .terminal_procedures
             .iter()
             .map(|request| {
-                let (operands, role_sample_ids) = self.role_operands(task, request, &ids)?;
+                let (mut operands, role_sample_ids) = self.role_operands(task, request, &ids)?;
+                let mut params = request.params.clone();
+                if let Some(carrier) =
+                    params.remove(crate::methods::METHODS_ESTIMATOR_FIT_INPUTS_PARAM)
+                {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Invocation {
+                        draws: crate::methods::RecordedDraws,
+                    }
+                    let Invocation { draws } = serde_json::from_value(carrier)?;
+                    if draws.node_id != task.node_plan.node_id.as_str()
+                        || draws.phase != task.phase.as_str()
+                        || draws.fold_id.is_some()
+                        || draws.candidate != params
+                        || draws.records.is_empty()
+                        || !draws
+                            .sample_ids
+                            .iter()
+                            .map(String::as_str)
+                            .eq(ids.iter().map(dag::SampleId::as_str))
+                    {
+                        return Err(host(
+                            "recorded draws differ from chart node, parameters or ordered scope",
+                        ));
+                    }
+                    operands.draws = Some(draws.records);
+                }
                 role_section(&mut roles_preimage, &operands, &ids, &role_sample_ids);
-                let outputs = if request.role_inputs.is_empty() {
+                let outputs = if request.role_inputs.is_empty() && operands.draws.is_none() {
                     run_n4m_procedure(
                         &self.admitted,
                         &request.operator,
-                        &request.params,
+                        &params,
                         &x,
                         ids.len(),
                         width,
                     )
                 } else {
-                    run_typed_procedure(
-                        &request.operator,
-                        &request.params,
-                        &x,
-                        ids.len(),
-                        width,
-                        &operands,
-                    )
+                    run_typed_procedure(&request.operator, &params, &x, ids.len(), width, &operands)
                 }
                 .map_err(|error| host(error.to_string()))?;
                 Ok(dag::TerminalProcedureResult {
@@ -1214,9 +1278,38 @@ fn run_charts(
         let [node] = &graph.nodes[..] else {
             return input("A procedure-chart recipe with role inputs holds one chart step.");
         };
+        let catalog =
+            crate::methods::N4mManifest::from_json(&roles::manifest_json().map_err(owner)?)
+                .map_err(owner)?;
+        let mut paired_domains = BTreeSet::new();
+        let mut independent = BTreeSet::new();
+        for spec in dag::terminal_procedure::terminal_procedure_specs(node)
+            .map_err(owner)?
+            .values()
+        {
+            let paired = spec.role_inputs.contains_key("paired_target_domain");
+            if paired || spec.role_inputs.contains_key("target_domain") {
+                let id = crate::methods_contracts::n4m_terminal_procedure_method_id(&spec.operator)
+                    .map_err(owner)?;
+                if let Some(method) = catalog.methods.iter().find(|m| m.method_id == id) {
+                    method
+                        .check_domain_mode(&spec.params, paired)
+                        .map_err(owner)?;
+                }
+                if paired {
+                    paired_domains.insert(spec.operator.clone());
+                } else {
+                    independent.insert(spec.operator.clone());
+                }
+            }
+        }
+        if !paired_domains.is_disjoint(&independent) {
+            return input("one chart cannot assign conflicting domain roles to an operator");
+        }
         controller = controller.with_roles(
             node.ports.inputs.clone(),
             RoleSources::new(roles, reference_inputs, source.cols)?,
+            &paired_domains,
         )?;
         references = dag::deserialize_external_contract::<
             BTreeMap<String, dag::ProcedureReferenceInput>,
@@ -1946,3 +2039,7 @@ pub fn reproduce_procedure_chart_results(
     validate_procedure_chart_record(&archived.record_json, None, Some(&run.record_json))?;
     Ok((archived, run))
 }
+
+#[path = "procedure_operation.rs"]
+mod operation;
+pub use operation::{run_procedure, ProcedureOperation};

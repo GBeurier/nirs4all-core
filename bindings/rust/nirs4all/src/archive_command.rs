@@ -781,7 +781,10 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
         let result = match command {
             "pipeline-retrain" | "native-multimodal-retrain" => {
                 if record.as_object().is_none_or(|fields| {
-                    fields.len() != 2
+                    fields.len()
+                        != 2 + usize::from(
+                            command == "pipeline-retrain" && fields.contains_key("operands"),
+                        )
                         || !fields.contains_key("model")
                         || !fields.contains_key("dataset")
                 }) {
@@ -792,8 +795,12 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
                 let run_id = text_option(values, "run-id")?;
                 if command == "pipeline-retrain" {
                     crate::pipeline_workflow::validate_pipeline(model)?;
+                    let mut retrain = json!({"dataset":record["dataset"], "pipeline":model["config"]["pipeline"]});
+                    if let Some(operands) = record.get("operands") {
+                        retrain["operands"] = operands.clone();
+                    }
                     crate::pipeline_workflow::run_pipeline(
-                        &json!({"dataset":record["dataset"], "pipeline":model["config"]["pipeline"]}),
+                        &retrain,
                         model["config"]["source_id"]
                             .as_str()
                             .ok_or("Invalid native source ID")?,
@@ -966,12 +973,19 @@ fn procedure_charts_run(values: &BTreeMap<String, OsString>) -> Result<()> {
         cols: usize,
         axis: Option<Vec<f64>>,
         package_id: String,
+        operation: Option<crate::procedure_charts::ProcedureOperation>,
+        targets: Option<crate::procedure_charts::ProcedureChartTargets>,
+        #[serde(default)]
+        paired: BTreeMap<String, crate::procedure_charts::ProcedureChartPairedSource>,
+        #[serde(default)]
+        references: BTreeMap<String, ProcedureChartSource>,
+        #[serde(default)]
+        independent_operators: std::collections::BTreeSet<String>,
+        procedure_references: Option<Value>,
     }
 
     let request: Request =
         serde_json::from_str(&read_json_transport(Path::new(required(values, "input")?))?)?;
-    let dsl = read_json_transport(Path::new(required(values, "recipe")?))?;
-    let envelope = read_json_transport(Path::new(required(values, "training-envelope")?))?;
     let matrix = std::fs::read(Path::new(required(values, "matrix")?))?;
     if request
         .sample_ids
@@ -991,18 +1005,56 @@ fn procedure_charts_run(values: &BTreeMap<String, OsString>) -> Result<()> {
         cols: request.cols,
         axis: request.axis,
     };
-    let recipe = ProcedureChartRecipe {
-        dsl_json: &dsl,
-        training_envelope_json: &envelope,
-        training_sample_ids: &source.sample_ids,
-        package_id: &request.package_id,
-    };
     let library = Path::new(required(values, "methods-library")?);
     let sha = required(values, "methods-library-sha256")?
         .to_str()
         .ok_or("Methods library SHA-256 must be UTF-8")?;
     preflight_methods_archive_v2_library(library, sha)?;
-    let result = run_procedure_charts(recipe, &source)?;
+    let has_roles = request.targets.is_some()
+        || !request.paired.is_empty()
+        || !request.references.is_empty()
+        || request.procedure_references.is_some()
+        || !request.independent_operators.is_empty();
+    let result = if let Some(operation) = request.operation {
+        if has_roles || values.contains_key("recipe") || values.contains_key("training-envelope") {
+            return Err(
+                "Supply a procedure operation or a chart recipe and its bindings exclusively"
+                    .into(),
+            );
+        }
+        crate::procedure_charts::run_procedure(&source, &operation, &request.package_id)?
+    } else {
+        let dsl = read_json_transport(Path::new(required(values, "recipe")?))?;
+        let envelope = read_json_transport(Path::new(required(values, "training-envelope")?))?;
+        let recipe = ProcedureChartRecipe {
+            dsl_json: &dsl,
+            training_envelope_json: &envelope,
+            training_sample_ids: &source.sample_ids,
+            package_id: &request.package_id,
+        };
+        if has_roles {
+            use crate::procedure_charts::*;
+            let inputs = ProcedureChartRoleInputs {
+                procedure_references_json: &request
+                    .procedure_references
+                    .unwrap_or_else(|| json!({}))
+                    .to_string(),
+                targets: request.targets.as_ref(),
+                paired: &request.paired,
+            };
+            run_procedure_charts_with_references(
+                recipe,
+                &source,
+                inputs,
+                ProcedureChartReferenceInputs {
+                    sources: &request.references,
+                    operators: &request.independent_operators,
+                },
+            )?
+        } else {
+            run_procedure_charts(recipe, &source)?
+        }
+    };
     emit_json(
         values,
         &json!({

@@ -11,10 +11,28 @@ fn invalid(reason: impl Into<String>) -> DagMlError {
     DagMlError::RuntimeValidation(reason.into())
 }
 
+/// Identity of one native call, including PLAN and fit-free procedures.
+pub(super) struct Scope<'a> {
+    pub node_id: &'a str,
+    pub phase: Phase,
+    pub fold_id: Option<&'a str>,
+    pub params: &'a BTreeMap<String, Value>,
+}
+impl<'a> From<&'a NodeTask> for Scope<'a> {
+    fn from(task: &'a NodeTask) -> Self {
+        Self {
+            node_id: task.node_plan.node_id.as_str(),
+            phase: task.phase,
+            fold_id: task.fold_id.as_ref().map(|id| id.as_str()),
+            params: &task.node_plan.params,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Layout {
     pub data: Arc<MethodsDatasetOperands>,
-    columns: Option<Vec<String>>,
+    pub(super) columns: Option<Vec<String>>,
     blocks: Option<Vec<i64>>,
     parents: BTreeMap<String, String>,
     paired: BTreeMap<String, Arc<BTreeMap<String, Vec<f64>>>>,
@@ -451,7 +469,7 @@ impl Layout {
         method: &NativeMethod,
         decl: &FitDeclarations,
         rows: &NumericView,
-        task: Option<&NodeTask>,
+        scope: Scope<'_>,
         split_groups: Option<&[i64]>,
         call: impl FnOnce(&FitInputs<'_>) -> Result<T>,
     ) -> Result<T> {
@@ -523,8 +541,9 @@ impl Layout {
             None => None,
         };
         if let Some(values) = &folds {
-            if let Some(cv) = task
-                .and_then(|t| t.node_plan.params.get("cv"))
+            if let Some(cv) = scope
+                .params
+                .get("cv")
                 .or_else(|| method.param("cv").and_then(|p| p.default.as_ref()))
                 .and_then(Value::as_u64)
             {
@@ -549,7 +568,9 @@ impl Layout {
                     _ => return Err(invalid("invalid axis source")),
                 };
                 let from_params = |key: &str| {
-                    task.and_then(|t| t.node_plan.params.get(key))
+                    scope
+                        .params
+                        .get(key)
                         .or_else(|| method.param(key).and_then(|p| p.default.as_ref()))
                         .and_then(Value::as_str)
                 };
@@ -604,18 +625,16 @@ impl Layout {
             .draws
             .as_ref()
             .map(|sets| {
-                let task = task.ok_or_else(|| invalid("draws require a node scope"))?;
-                let candidate = task
-                    .node_plan
+                let candidate = scope
                     .params
                     .iter()
                     .filter(|(k, _)| method.param(k).is_some())
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect::<BTreeMap<_, _>>();
                 let mut matching = sets.iter().filter(|d| {
-                    d.node_id == task.node_plan.node_id.as_str()
-                        && d.phase == task.phase.as_str()
-                        && d.fold_id.as_deref() == task.fold_id.as_ref().map(|id| id.as_str())
+                    d.node_id == scope.node_id
+                        && d.phase == scope.phase.as_str()
+                        && d.fold_id.as_deref() == scope.fold_id
                         && d.candidate == candidate
                         && d.sample_ids
                             .iter()

@@ -19,7 +19,7 @@ use dag_ml_core::controller_adapter::{manifest_kind_template, HostControllerSpec
 use dag_ml_core::error::{DagMlError, Result};
 use dag_ml_core::graph::{NodeKind, PortCardinality, PortKind, PortSpec};
 use dag_ml_core::terminal_procedure::{
-    is_portable_procedure_id, is_procedure_routable_role, ProcedureRoleUsage, PAIRED_DOMAIN_ROLE,
+    is_portable_procedure_id, is_procedure_routable_role, ProcedureRoleUsage,
 };
 
 /// Operator reference prefix naming one native method: `n4m:<method_id>`.
@@ -122,6 +122,23 @@ pub struct NativeParam {
 }
 
 impl N4mManifestMethod {
+    pub(crate) fn check_domain_mode(
+        &self,
+        params: &BTreeMap<String, serde_json::Value>,
+        paired: bool,
+    ) -> Result<()> {
+        if params
+            .get("paired")
+            .or_else(|| self.param("paired").and_then(|p| p.default.as_ref()))
+            .is_some_and(|p| p.as_bool() != Some(paired))
+        {
+            return Err(dag_ml_core::DagMlError::RuntimeValidation(
+                "domain role conflicts with paired parameter".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// This method under one node's parameters: each `required_when` input
     /// whose parameter (or, when unset, its declared default) takes a listed
     /// value becomes required, so every input check sees it before routing.
@@ -384,7 +401,7 @@ pub fn n4m_terminal_procedure_method_id(operator: &str) -> Result<&str> {
 /// [`PROCEDURE_PAIRED_ROLES`]): `n4m:<method_id>` -> role -> usage. A
 /// procedure is listed when its kind is `procedure`, its role `generic`, at
 /// least one routable role is `required` or `optional`, and every other input
-/// is `none`. A procedure that also accepts an unroutable operand such as
+/// is `none` or optional invocation draws. A procedure that also accepts an unroutable operand such as
 /// weights, even optionally, is excluded so a
 /// host never silently drops an input. [`n4m_terminal_procedure_refs`] keeps listing the X-only procedures,
 /// which run without any role.
@@ -410,20 +427,14 @@ pub fn n4m_terminal_procedure_role_refs(
                     break;
                 }
             };
+            // Draw records belong to the invocation, never a row port.
+            if role == "draws" && usage == ProcedureRoleUsage::Optional {
+                continue;
+            }
             if !is_procedure_routable_role(role) {
                 routable = false;
                 break;
             }
-            // These Methods operands have the same row identities as X.
-            let role = if role == "target_domain"
-                && matches!(
-                    method.method_id.as_str(),
-                    "utilities.transfer_metrics" | "model_selection.ranking"
-                ) {
-                PAIRED_DOMAIN_ROLE
-            } else {
-                role
-            };
             roles.insert(role.to_owned(), usage);
         }
         if !routable || roles.is_empty() {
@@ -474,7 +485,7 @@ pub fn n4m_terminal_procedure_refs(manifest_json: &str) -> Result<Vec<String>> {
 }
 
 /// Controller ids of every callback-free native Methods controller: the
-/// Methods PLS and Ridge models plus one n4m estimator controller per
+/// Methods models plus the training-only augmenter and one estimator per
 /// executable role.
 pub fn methods_native_controller_ids() -> Vec<dag_ml_core::ControllerId> {
     [
@@ -487,6 +498,7 @@ pub fn methods_native_controller_ids() -> Vec<dag_ml_core::ControllerId> {
         super::METHODS_ESTIMATOR_EXECUTABLE_ROLES
             .iter()
             .copied()
+            .chain([N4mRole::Augmenter])
             .filter_map(n4m_controller_id),
     )
     .map(|id| dag_ml_core::ControllerId::new(id).expect("fixed Methods controller ids are valid"))
@@ -585,9 +597,9 @@ mod tests {
                 "n4m:diagnostics.permanova": {"groups": "optional", "labels": "required"},
                 "n4m:diagnostics.pls_monitoring": {"target_domain": "required", "y": "required"},
                 "n4m:diagnostics.regression_metrics": {"y": "required"},
-                "n4m:model_selection.ranking": {"paired_target_domain": "optional"},
+                "n4m:model_selection.ranking": {"target_domain": "optional"},
                 "n4m:utilities.signal_type_detector": {"axis": "optional"},
-                "n4m:utilities.transfer_metrics": {"paired_target_domain": "required"},
+                "n4m:utilities.transfer_metrics": {"target_domain": "required"},
                 "n4m:utilities.sweep": {"fold_ids": "optional", "y": "required"}
             })
         );

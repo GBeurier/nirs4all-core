@@ -199,7 +199,7 @@ pub enum AxisRef {
     Explicit(FeatureAxis),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordedDraws {
     pub node_id: String,

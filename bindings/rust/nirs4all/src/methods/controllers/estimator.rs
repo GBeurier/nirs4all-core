@@ -235,7 +235,17 @@ pub fn register_estimators_with_operands(
     runtime: MethodsRuntime,
     operands: MethodsOperandBindings,
 ) -> Result<()> {
+    register_feature_store(registry, runtime, operands, None).map(drop)
+}
+
+pub(crate) fn register_feature_store(
+    registry: &mut RuntimeControllerRegistry,
+    runtime: MethodsRuntime,
+    operands: MethodsOperandBindings,
+    prediction_names: Option<Vec<String>>,
+) -> Result<FeatureStore> {
     let shared = Arc::new(SharedState {
+        prediction_names,
         operands,
         catalog: NativeCatalog::live()?,
         next_handle: AtomicU64::default(),
@@ -266,9 +276,9 @@ pub fn register_estimators_with_operands(
     }
     registry.register(Box::new(MethodsFeatureJoinController {
         id: ControllerId::new(METHODS_FEATURE_JOIN_CONTROLLER)?,
-        shared,
+        shared: shared.clone(),
     }))?;
-    Ok(())
+    Ok(FeatureStore(shared))
 }
 
 /// Inspect complete N4ME bytes and derive their descriptor. The method id and
@@ -358,6 +368,9 @@ type FittedClasses =
     Mutex<BTreeMap<(dag_ml_core::NodeId, Phase, Option<dag_ml_core::FoldId>), Vec<i64>>>;
 
 struct SharedState {
+    // Explicit, unscored outputs (e.g. risk given time + censoring).
+    // Only the standalone operation registration can request this.
+    prediction_names: Option<Vec<String>>,
     operands: MethodsOperandBindings,
     catalog: NativeCatalog,
     next_handle: AtomicU64,
@@ -595,7 +608,7 @@ impl NodeMethod {
             &self.info,
             &self.declared,
             data,
-            Some(task),
+            task.into(),
             None,
             |inputs| {
                 operator_clock(|| estimator.fit(context, inputs))
@@ -887,11 +900,7 @@ impl MethodsEstimatorController {
     }
 
     fn terminal_procedures(&self, task: &NodeTask, result: &mut NodeResult) -> Result<()> {
-        use dag_ml_core::terminal_procedure::{
-            ProcedureF64, ProcedureI64, ProcedureOutput, TerminalProcedureResult,
-        };
-        use roles::ResultEntryKind;
-
+        use dag_ml_core::terminal_procedure::TerminalProcedureResult;
         for request in &task.terminal_procedures {
             let method =
                 self.shared
@@ -934,57 +943,8 @@ impl MethodsEstimatorController {
                 roles::run_procedure(&context, &method.method_id, Some(&params), &inputs)
             })
             .map_err(|error| native_error("terminal procedure", error))?;
-            let outputs = output
-                .entries()
-                .and_then(|entries| {
-                    entries
-                        .into_iter()
-                        .map(|entry| {
-                            let name = entry.name;
-                            Ok(match entry.kind {
-                                ResultEntryKind::Scalar => ProcedureOutput::Scalar {
-                                    value: ProcedureF64(output.scalar(&name)?),
-                                    name,
-                                },
-                                ResultEntryKind::DoubleMatrix => {
-                                    let matrix = output.double_matrix(&name)?;
-                                    let values = (0..matrix.rows)
-                                        .map(|row| {
-                                            matrix.data[row * matrix.cols..(row + 1) * matrix.cols]
-                                                .iter()
-                                                .copied()
-                                                .map(ProcedureF64)
-                                                .collect()
-                                        })
-                                        .collect();
-                                    ProcedureOutput::DoubleMatrix {
-                                        name,
-                                        rows: matrix.rows as u64,
-                                        cols: matrix.cols as u64,
-                                        values,
-                                    }
-                                }
-                                ResultEntryKind::IntVector => ProcedureOutput::IntVector {
-                                    values: output.int_vector(&name)?,
-                                    name,
-                                },
-                                ResultEntryKind::Int64Vector => ProcedureOutput::Int64Vector {
-                                    values: output
-                                        .int64_vector(&name)?
-                                        .into_iter()
-                                        .map(ProcedureI64)
-                                        .collect(),
-                                    name,
-                                },
-                                ResultEntryKind::StringVector => ProcedureOutput::StringVector {
-                                    values: output.string_vector(&name)?,
-                                    name,
-                                },
-                            })
-                        })
-                        .collect()
-                })
-                .map_err(|error| native_error("terminal procedure outputs", error))?;
+            let outputs = crate::procedure_charts::procedure_outputs(&output)
+                .map_err(|e| DagMlError::RuntimeValidation(e.to_string()))?;
             result.procedure_results.push(TerminalProcedureResult {
                 port_name: request.port_name.clone(),
                 sample_ids: features.fit.sample_ids.clone(),
@@ -1615,7 +1575,7 @@ impl MethodsEstimatorController {
                 let result =
                     features
                         .layout
-                        .invoke(&info, &declared, fit, Some(task), None, |inputs| {
+                        .invoke(&info, &declared, fit, task.into(), None, |inputs| {
                             operator_clock(|| {
                                 roles::run_procedure(&context, method_id, Some(&native), inputs)
                             })
@@ -1895,6 +1855,11 @@ impl MethodsEstimatorController {
         scores: &mut Scores,
     ) -> Result<()> {
         let node_id = &task.node_plan.node_id;
+        let names = self
+            .shared
+            .prediction_names
+            .as_ref()
+            .unwrap_or(&rows.target_names);
         let x = matrix(&rows.x)?;
         let values = if self.role == N4mRole::Classifier {
             if rows.target_names.len() != 1 {
@@ -1911,11 +1876,11 @@ impl MethodsEstimatorController {
         } else {
             let predicted = operator_clock(|| estimator.predict(context, x))
                 .map_err(|error| native_error("predict", error))?;
-            if predicted.cols != rows.target_names.len() {
+            if predicted.cols != names.len() {
                 return Err(DagMlError::RuntimeValidation(format!(
                     "native Methods regressor `{node_id}` predicted {} targets for {} target names",
                     predicted.cols,
-                    rows.target_names.len()
+                    names.len()
                 )));
             }
             predicted
@@ -1959,28 +1924,30 @@ impl MethodsEstimatorController {
                         .collect(),
                 });
         }
-        if let Some(targets) = &rows.y {
-            scores.regression_targets.push(RegressionTargetBlock {
-                validity_masks: rows.y_validity_masks.clone(),
-                level: PredictionLevel::Sample,
-                unit_ids: rows
-                    .sample_ids
-                    .iter()
-                    .cloned()
-                    .map(PredictionUnitId::Sample)
-                    .collect(),
-                values: targets
-                    .values
-                    .chunks(targets.cols)
-                    .map(<[f64]>::to_vec)
-                    .collect(),
-                target_names: rows.target_names.clone(),
-            });
-        } else if task.phase != Phase::Predict {
-            return Err(DagMlError::RuntimeValidation(format!(
+        if self.shared.prediction_names.is_none() {
+            if let Some(targets) = &rows.y {
+                scores.regression_targets.push(RegressionTargetBlock {
+                    validity_masks: rows.y_validity_masks.clone(),
+                    level: PredictionLevel::Sample,
+                    unit_ids: rows
+                        .sample_ids
+                        .iter()
+                        .cloned()
+                        .map(PredictionUnitId::Sample)
+                        .collect(),
+                    values: targets
+                        .values
+                        .chunks(targets.cols)
+                        .map(<[f64]>::to_vec)
+                        .collect(),
+                    target_names: rows.target_names.clone(),
+                });
+            } else if task.phase != Phase::Predict {
+                return Err(DagMlError::RuntimeValidation(format!(
                 "native Methods model `{node_id}` {} requires targets for its {partition:?} rows",
                 task.phase.as_str()
             )));
+            }
         }
         scores.predictions.push(PredictionBlock {
             prediction_id: Some(format!(
@@ -2001,7 +1968,7 @@ impl MethodsEstimatorController {
             fold_id,
             sample_ids: rows.sample_ids.clone(),
             values,
-            target_names: rows.target_names.clone(),
+            target_names: names.clone(),
         });
         Ok(())
     }
@@ -2043,7 +2010,12 @@ impl RuntimeController for MethodsEstimatorController {
         let declared = FitDeclarations::parse(&method, &task.params)?;
 
         // Grouped relations are split by group or not at all.
-        match (&task.group_codes, method.uses("groups")) {
+        // IO can represent independent samples as singleton groups. They
+        // impose no extra constraint on a sample-level splitter.
+        let groups = task.group_codes.as_deref().filter(|codes| {
+            method.uses("groups") || codes.iter().collect::<BTreeSet<_>>().len() != codes.len()
+        });
+        match (groups, method.uses("groups")) {
             (Some(_), false) => {
                 return refuse("declares no groups input but the training relations carry groups")
             }
@@ -2098,8 +2070,13 @@ impl RuntimeController for MethodsEstimatorController {
             &method,
             &declared,
             rows,
-            None,
-            task.group_codes.as_deref(),
+            projection::Scope {
+                node_id: &task.split_id,
+                phase: Phase::Plan,
+                fold_id: None,
+                params: &task.params,
+            },
+            groups,
             |inputs| {
                 operator_clock(|| {
                     roles::run_procedure(&context, &method.method_id, Some(&params), inputs)
@@ -2363,6 +2340,10 @@ impl RuntimeController for MethodsEstimatorController {
     }
 }
 
+#[path = "operation.rs"]
+mod operation;
+pub(crate) use operation::FeatureStore;
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -2391,6 +2372,7 @@ mod tests {
     #[test]
     fn feature_leases_release_only_the_last_owner_of_their_run() {
         let shared = Arc::new(SharedState {
+            prediction_names: None,
             operands: BTreeMap::new(),
             catalog: NativeCatalog(BTreeMap::new()),
             next_handle: AtomicU64::default(),

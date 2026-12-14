@@ -27,6 +27,8 @@ pub struct NativePipelineStep {
     pub fit_inputs: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_training_rows_in_artifact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub augmentation_policy: Option<dag_ml_core::policy::AugmentationPolicy>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,7 +104,16 @@ impl NativePipelineRecipe {
                     .ok_or_else(|| format!("unknown native method {}", step.method_id))?
                     .clone(),
             );
-            if !method.roles.iter().any(|r| r.as_str() == step.role) {
+            if (step.role == "augmenter") != step.augmentation_policy.is_some() {
+                return Err("only augmenters require an explicit augmentation_policy".into());
+            }
+            if !method.roles.iter().any(|r| {
+                if *r == super::N4mRole::Generic {
+                    step.role == "procedure"
+                } else {
+                    r.as_str() == step.role
+                }
+            }) {
                 return Err(format!(
                     "unsupported role {} for {}",
                     step.role, step.method_id
@@ -207,6 +218,76 @@ pub fn native_pipeline_training_request(
     recipe: &NativePipelineRecipe,
     manifests: &[ControllerManifest],
 ) -> Result<TrainingRequest, String> {
+    let request = lower_native_pipeline(facts, recipe, manifests)?;
+    validate_model_request(request, recipe)
+}
+
+pub(crate) fn validate_model_request(
+    mut request: TrainingRequest,
+    recipe: &NativePipelineRecipe,
+) -> Result<TrainingRequest, String> {
+    if !recipe.has_model() {
+        return Err("export requires a terminal model".into());
+    }
+    request.request_fingerprint = request.compute_fingerprint().map_err(|e| e.to_string())?;
+    request.validate().map_err(|e| e.to_string())?;
+    let projected = request.project().map_err(|e| e.to_string())?;
+    for (id, step) in request
+        .graph
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .zip(recipe.graph_steps())
+    {
+        let node_id = NodeId::new(id).map_err(|e| e.to_string())?;
+        let expected = format!("controller:n4m.{}", step.role);
+        if projected
+            .plan
+            .node_plans
+            .get(&node_id)
+            .is_none_or(|node| node.controller_id.as_str() != expected)
+        {
+            return Err(format!(
+                "native catalog role differs from declared role for {id}"
+            ));
+        }
+    }
+    if projected
+        .plan
+        .node_plans
+        .values()
+        .any(|node| !node.supported_phases.contains(&Phase::Refit))
+    {
+        return Err("every native pipeline step must support portable full refit".into());
+    }
+    Ok(request)
+}
+
+impl NativePipelineRecipe {
+    pub(crate) fn splitter(&self) -> Option<&NativePipelineStep> {
+        self.steps.first().filter(|s| s.role == "splitter")
+    }
+    pub(crate) fn procedure(&self) -> Option<&NativePipelineStep> {
+        self.steps.last().filter(|s| s.role == "procedure")
+    }
+    pub(crate) fn graph_steps(&self) -> &[NativePipelineStep] {
+        &self.steps[usize::from(self.splitter().is_some())
+            ..self.steps.len() - usize::from(self.procedure().is_some())]
+    }
+    pub(crate) fn has_model(&self) -> bool {
+        self.steps
+            .last()
+            .is_some_and(|s| matches!(s.role.as_str(), "regressor" | "classifier"))
+    }
+}
+
+/// Assemble the common IO binding and campaign before PLAN materializes a split.
+/// Data-only operations execute this graph without a prediction contract.
+pub(crate) fn lower_native_pipeline(
+    facts: &NativeLinearPipelineFacts,
+    recipe: &NativePipelineRecipe,
+    manifests: &[ControllerManifest],
+) -> Result<TrainingRequest, String> {
     if recipe.steps.is_empty()
         || recipe.steps.len() > 32
         || recipe.candidates.is_empty()
@@ -220,22 +301,51 @@ pub fn native_pipeline_training_request(
         .steps
         .last()
         .is_some_and(|step| step.role == "classifier");
-    let base = base_regression_training_request(facts)?;
+    if !recipe.has_model() && (recipe.candidates.len() != 1 || !recipe.candidates[0].is_empty()) {
+        return Err("data operations require one fixed configuration".into());
+    }
+    let refit_only = facts.target_names.is_empty()
+        || (recipe.procedure().is_some()
+            && recipe.splitter().is_none()
+            && facts.declared_folds.is_empty());
+    if facts.target_names.is_empty()
+        && (recipe.has_model() || recipe.splitter().is_some() || !facts.declared_folds.is_empty())
+    {
+        return Err("target-bound PLAN, CV and models require a numeric target block".into());
+    }
+    let mut base = base_regression_training_request(facts, refit_only)?;
+    if refit_only {
+        base.campaign.split_invocation = None;
+    }
+    if let Some(step) = recipe.splitter() {
+        if !facts.declared_folds.is_empty() {
+            return Err("native splitter conflicts with declared folds".into());
+        }
+        let split = base.campaign.split_invocation.as_mut().unwrap();
+        split.id = "native:split".into();
+        split.controller_id = Some(
+            dag_ml_core::ControllerId::new("controller:n4m.splitter").map_err(|e| e.to_string())?,
+        );
+        split.params = step.controller_params()?;
+        split.fold_set = None;
+    }
+    if recipe.graph_steps().is_empty() {
+        return Ok(base);
+    }
     let mut manifests = manifests.to_vec();
     manifests.sort_by(|a, b| a.controller_id.cmp(&b.controller_id));
     let mut request = serde_json::to_value(base).map_err(|e| e.to_string())?;
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut ids = Vec::new();
-    for (index, step) in recipe.steps.iter().enumerate() {
-        let final_step = index + 1 == recipe.steps.len();
+    for (index, step) in recipe.graph_steps().iter().enumerate() {
+        let final_step = recipe.has_model() && index + 1 == recipe.graph_steps().len();
         let kind = match (step.role.as_str(), final_step) {
             ("transformer" | "selector", false) => "transform",
+            ("sample_filter", false) => "exclude",
+            ("augmenter", false) => "augmentation",
             ("regressor" | "classifier", true) => "model",
-            _ => return Err(
-                "pipeline requires transformer/selector steps followed by one regressor/classifier"
-                    .into(),
-            ),
+            _ => return Err("invalid native role order: splitter first and model last".into()),
         };
         if step.method_id.trim().is_empty()
             || step.params.contains_key("method_id")
@@ -293,6 +403,10 @@ pub fn native_pipeline_training_request(
         request["options"]["selection"]["metric"] =
             json!({"name":"balanced_accuracy","objective":"maximize"});
     }
+    if !recipe.has_model() {
+        request["graph"]["interface"]["outputs"] =
+            nodes.last().unwrap()["ports"]["outputs"].clone();
+    }
     request["graph"]["nodes"] = json!(nodes);
     request["graph"]["edges"] = json!(edges);
     request["controller_manifests"] = json!(manifests);
@@ -303,20 +417,25 @@ pub fn native_pipeline_training_request(
     request["campaign"]["data_bindings"] = json!({ids[0].clone():[binding]});
     let shape = request["campaign"]["shape_plans"]["model:pls"].clone();
     let mut shapes = serde_json::Map::new();
-    for id in &ids {
+    for (id, step) in ids.iter().zip(recipe.graph_steps()) {
         let mut declaration = shape.clone();
         declaration["node_id"] = json!(id);
+        if let Some(policy) = &step.augmentation_policy {
+            declaration["augmentation_policy"] = json!(policy);
+        }
         shapes.insert(id.clone(), declaration);
     }
     request["campaign"]["shape_plans"] = Value::Object(shapes);
     let typed_binding: DataBinding =
         serde_json::from_value(request["campaign"]["data_bindings"][&ids[0]][0].clone())
             .map_err(|e| e.to_string())?;
-    request["data_identities"] =
-        json!([
-            TrainingDataIdentity::from_binding_envelope(&typed_binding, &facts.envelope)
-                .map_err(|e| e.to_string())?
-        ]);
+    if !facts.target_names.is_empty() {
+        request["data_identities"] =
+            json!([
+                TrainingDataIdentity::from_binding_envelope(&typed_binding, &facts.envelope)
+                    .map_err(|e| e.to_string())?
+            ]);
+    }
     let sample_ids: Vec<String> = facts.input_sample_ids.clone().unwrap_or_else(|| {
         facts
             .relations
@@ -349,7 +468,7 @@ pub fn native_pipeline_training_request(
             .records
             .iter()
             .any(|r| r.origin_sample_id.is_some());
-    if dependent && facts.declared_folds.is_empty() {
+    if !refit_only && dependent && facts.declared_folds.is_empty() && recipe.splitter().is_none() {
         return Err("dependent/grouped samples require explicit leakage-safe fold_ids".into());
     }
     if !facts.declared_folds.is_empty() {
@@ -367,7 +486,7 @@ pub fn native_pipeline_training_request(
         request["campaign"]["split_invocation"]["fold_set"] = fold_set;
         request["campaign"]["split_invocation"]["id"] = json!("native:declared-folds");
     }
-    if dependent {
+    if !refit_only && dependent {
         request["campaign"]["leakage_policy"]["split_unit"] = json!("group");
         request["campaign"]["leakage_policy"]["require_group_ids"] = json!(true);
         request["campaign"]["split_invocation"]["leakage_policy"] =
@@ -391,39 +510,14 @@ pub fn native_pipeline_training_request(
     request["campaign"]["generation"] = json!({"strategy":"cartesian","max_variants":recipe.candidates.len(),
         "dimensions":[{"name":"native_model_params","choices":recipe.candidates.iter().enumerate().map(|(i,params)|json!({
             "label":format!("candidate_{i}"),"value":i,"param_overrides":if params.is_empty() {vec![]} else {vec![json!({"node_id":"model:pls","params":params})]},"active_subsequence":null})).collect::<Vec<_>>()}]});
-    let mut request: TrainingRequest =
-        serde_json::from_value(request).map_err(|e| e.to_string())?;
-    request.request_fingerprint = request.compute_fingerprint().map_err(|e| e.to_string())?;
-    request.validate().map_err(|e| e.to_string())?;
-    let projected = request.project().map_err(|e| e.to_string())?;
-    for (id, step) in ids.iter().zip(&recipe.steps) {
-        let node_id = NodeId::new(id).map_err(|e| e.to_string())?;
-        let expected = format!("controller:n4m.{}", step.role);
-        if projected
-            .plan
-            .node_plans
-            .get(&node_id)
-            .is_none_or(|node| node.controller_id.as_str() != expected)
-        {
-            return Err(format!(
-                "native catalog role differs from declared role for {id}"
-            ));
-        }
-    }
-    if projected
-        .plan
-        .node_plans
-        .values()
-        .any(|node| !node.supported_phases.contains(&Phase::Refit))
-    {
-        return Err("every native pipeline step must support portable full refit".into());
-    }
+    let request: TrainingRequest = serde_json::from_value(request).map_err(|e| e.to_string())?;
     Ok(request)
 }
 
 // Exact Raw/origin-enabled base policy used by the native linear producer.
 fn base_regression_training_request(
     facts: &NativeLinearPipelineFacts,
+    refit_only: bool,
 ) -> Result<TrainingRequest, String> {
     let mut sample_ids = Vec::new();
     let mut seen = BTreeSet::new();
@@ -449,7 +543,7 @@ fn base_regression_training_request(
         }
         sample_ids.push(sample_id);
     }
-    if sample_ids.len() < 4 {
+    if !refit_only && sample_ids.len() < 4 {
         return Err(format!(
             "canonical PLS requires at least four samples, got {}",
             sample_ids.len()
@@ -489,8 +583,14 @@ fn base_regression_training_request(
         "metadata": {}
     }))
     .map_err(|error| error.to_string())?;
-    let identity = TrainingDataIdentity::from_binding_envelope(&binding, envelope)
-        .map_err(|error| error.to_string())?;
+    let data_identities = if facts.target_names.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            TrainingDataIdentity::from_binding_envelope(&binding, envelope)
+                .map_err(|e| e.to_string())?,
+        ]
+    };
     let node_params = serde_json::json!({"n_components": 1});
     let graph: GraphSpec = serde_json::from_value(serde_json::json!({
         "id": "core-canonical-raw-pls",
@@ -624,14 +724,14 @@ fn base_regression_training_request(
         "artifacts": {"cv_artifacts": "discard", "prediction_caches": "retain", "fitted_artifacts": "portable_required"}
     }))
     .map_err(|error| error.to_string())?;
-    let mut request = TrainingRequest {
+    let request = TrainingRequest {
         schema_version: TRAINING_REQUEST_SCHEMA_VERSION,
         request_id: "training:core:canonical-raw-pls".into(),
         plan_id: "plan:core:canonical-raw-pls".into(),
         graph,
         campaign,
         controller_manifests,
-        data_identities: vec![identity],
+        data_identities,
         parameter_patches: vec![],
         patch_policies: vec![],
         influence_requirements: vec![],
@@ -639,9 +739,6 @@ fn base_regression_training_request(
         options,
         request_fingerprint: "0".repeat(64),
     };
-    request.request_fingerprint = request
-        .compute_fingerprint()
-        .map_err(|error| error.to_string())?;
-    request.validate().map_err(|error| error.to_string())?;
+
     Ok(request)
 }

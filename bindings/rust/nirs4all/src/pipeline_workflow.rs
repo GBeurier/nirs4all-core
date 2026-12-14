@@ -1,12 +1,16 @@
 //! Product recipes compose the live native Methods catalog into DAG nodes.
 //! Numerics, execution, leakage validation and portable state belong upstream.
 //! DAG assembles the request; this module supplies the native manifests.
+#[path = "pipeline_result.rs"]
+mod pipeline_result;
+pub use pipeline_result::*;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use dag_ml_core::artifact_facets::{build_training_artifact_facets, ArtifactFacetExport};
 use dag_ml_core::{ControllerManifest, PortablePredictorPackage, TrainingOutcome, TrainingRequest};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub use crate::n4a_owner_portable::NativePipelineProducerError;
 pub use crate::native_pipeline_contract::{
@@ -62,6 +66,56 @@ fn native_controller_manifests(
         .map_err(|e| e.to_string())
 }
 
+/// PLAN resolves the native splitter once, before request fingerprinting.
+/// The returned controller registry owns the handles used by data operations.
+fn prepare_operation(
+    request: &mut TrainingRequest,
+    provider: &DatasetPackageMethodsProvider,
+    recipe: &NativePipelineRecipe,
+    library: &Path,
+    names: Option<Vec<String>>,
+) -> Result<
+    (
+        dag_ml_core::RuntimeControllerRegistry,
+        crate::methods::FeatureStore,
+    ),
+    String,
+> {
+    use dag_ml_core as dag;
+    let mut controllers = dag::RuntimeControllerRegistry::new();
+    let runtime =
+        crate::methods::configure_methods_runtime_for_source(library).map_err(|e| e.to_string())?;
+    let operands = request
+        .campaign
+        .data_bindings
+        .values()
+        .flatten()
+        .map(|b| {
+            (
+                dag::data_binding_requirement_key(&b.node_id, &b.input_name),
+                provider.operands.clone(),
+            )
+        })
+        .collect();
+    let store = crate::methods::register_feature_store(&mut controllers, runtime, operands, names)
+        .map_err(|e| e.to_string())?;
+    if recipe.splitter().is_some() {
+        *request =
+            dag::materialize_training_split(request, provider.relations(), provider, &controllers)
+                .map_err(|e| e.to_string())?;
+        if let Some(split) = &mut request.campaign.split_invocation {
+            if split
+                .fold_set
+                .as_ref()
+                .is_some_and(|folds| folds.folds.len() == 1)
+            {
+                split.refit_scope = dag::plan::RefitScope::HoldoutTrain;
+            }
+        }
+    }
+    Ok((controllers, store))
+}
+
 /// Construct a fingerprint-bound, catalog-resolved training request for a linear native
 /// pipeline. Each fitted transform executes separately inside every CV fold.
 pub fn native_pipeline_training_request(
@@ -72,7 +126,16 @@ pub fn native_pipeline_training_request(
 ) -> Result<TrainingRequest, String> {
     let facts = native_linear_facts(dataset, source_id, recipe)?;
     let manifests = native_controller_manifests(library, recipe, &facts.target_names)?;
-    crate::methods_contracts::native_pipeline_training_request(&facts, recipe, &manifests)
+    let mut request = crate::methods_contracts::lower_native_pipeline(&facts, recipe, &manifests)?;
+    if recipe.splitter().is_some() {
+        let provider = DatasetPackageMethodsProvider::for_product_pipeline(
+            dataset,
+            source_id,
+            recipe.steps.last().is_some_and(|s| s.role == "classifier"),
+        )?;
+        prepare_operation(&mut request, &provider, recipe, library, None)?;
+    }
+    crate::methods_contracts::validate_model_request(request, recipe)
 }
 
 /// Prepare the canonical single-source CV producer using IO's public record
@@ -162,7 +225,9 @@ fn execute_provider_training(
     Ok((training, package))
 }
 
-/// Train a portable native pipeline with CV/OOF selection and full refit.
+/// Train a portable native pipeline with CV/OOF selection or run a fixed
+/// data operation. Explicit prediction_names select unscored predictions
+/// when response columns and predicted quantities have different semantics.
 /// The JSON transport is a DAG Package V2, distinct from a Core .n4a archive.
 pub fn run_pipeline(
     record: &Value,
@@ -180,8 +245,32 @@ pub(crate) fn run_pipeline_with_contract(
     run_id: &str,
     contract: Option<&Value>,
 ) -> Result<Value, String> {
+    let run = execute_native(record, source_id, library, run_id, contract)?;
+    serde_json::to_value(run).map_err(|e| e.to_string())
+}
+
+/// Execute an IO dataset and a catalog recipe, preserving the typed
+/// analytical entries, row identities, masks and native training results.
+pub fn run_pipeline_typed(
+    record: &Value,
+    source_id: &str,
+    library: &Path,
+    run_id: &str,
+) -> Result<NativePipelineRun, String> {
+    execute_native(record, source_id, library, run_id, None)
+}
+
+fn execute_native(
+    record: &Value,
+    source_id: &str,
+    library: &Path,
+    run_id: &str,
+    contract: Option<&Value>,
+) -> Result<NativePipelineRun, String> {
     if record.as_object().is_none_or(|o| {
-        o.len() != 2 + usize::from(o.contains_key("operands"))
+        o.len()
+            != 2 + usize::from(o.contains_key("operands"))
+                + usize::from(o.contains_key("prediction_names"))
             || !o.contains_key("dataset")
             || !o.contains_key("pipeline")
     }) {
@@ -198,17 +287,64 @@ pub(crate) fn run_pipeline_with_contract(
         .map(serde::Deserialize::deserialize)
         .transpose()
         .map_err(|e: serde_json::Error| e.to_string())?;
-    let provider = DatasetPackageMethodsProvider::from_package(
+    let provider = DatasetPackageMethodsProvider::for_operation(
         &dataset,
         source_id,
-        recipe.steps.last().is_some_and(|s| s.role == "classifier"),
+        recipe
+            .has_model()
+            .then(|| recipe.steps.last().is_some_and(|s| s.role == "classifier")),
         true,
         supplied,
     )?;
     let facts = crate::n4a_owner_portable::provider_linear_facts(&dataset, &provider)?;
     let manifests = native_controller_manifests(library, &recipe, &facts.target_names)?;
-    let mut request =
-        crate::methods_contracts::native_pipeline_training_request(&facts, &recipe, &manifests)?;
+    let mut request = crate::methods_contracts::lower_native_pipeline(&facts, &recipe, &manifests)?;
+    let names: Option<Vec<String>> = record
+        .get("prediction_names")
+        .map(serde::Deserialize::deserialize)
+        .transpose()
+        .map_err(|e: serde_json::Error| e.to_string())?;
+    if let Some(names) = &names {
+        if !recipe.has_model()
+            || names.is_empty()
+            || names.iter().any(|name| name.trim().is_empty())
+            || names
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != names.len()
+            || recipe.candidates.len() != 1
+            || !recipe.candidates[0].is_empty()
+            || recipe
+                .steps
+                .last()
+                .is_some_and(|s| s.role == "classifier" && names != &facts.target_names)
+        {
+            return Err(
+                "unscored predictions require unique output names and one fixed model".into(),
+            );
+        }
+    }
+    let standalone = !recipe.has_model() || names.is_some();
+    if recipe.splitter().is_some() || standalone {
+        let (controllers, store) =
+            prepare_operation(&mut request, &provider, &recipe, library, names)?;
+        if standalone {
+            let blocks = store
+                .run_data(&request, &controllers, &provider, run_id, &recipe)
+                .map_err(|e| e.to_string())?;
+            return Ok(NativePipelineRun::Operation {
+                schema_version: 1,
+                config: PipelineConfig {
+                    source_id: source_id.into(),
+                    pipeline: recipe,
+                },
+                split: request.campaign.split_invocation.map(Box::new),
+                blocks,
+            });
+        }
+    }
+    let mut request = crate::methods_contracts::validate_model_request(request, &recipe)?;
     if let Some(contract) = contract {
         request
             .campaign
@@ -218,10 +354,15 @@ pub(crate) fn run_pipeline_with_contract(
         request.validate().map_err(|e| e.to_string())?;
     }
     let (training, package) = execute_provider_training(&provider, library, run_id, &request)?;
-    Ok(
-        json!({"schema":"nirs4all.native-pipeline.v1","schema_version":1,
-        "config":{"source_id":source_id,"pipeline":recipe},"training_outcome":training,"package":package}),
-    )
+    Ok(NativePipelineRun::Predictor {
+        schema_version: 1,
+        config: PipelineConfig {
+            source_id: source_id.into(),
+            pipeline: recipe,
+        },
+        training_outcome: Box::new(training),
+        package: Box::new(package),
+    })
 }
 
 /// Cold, target-free replay is executed entirely by native DAG controllers.
@@ -376,6 +517,7 @@ mod staged_selection_tests {
 #[cfg(test)]
 mod operand_tests {
     use super::*;
+    use serde_json::json;
 
     fn run(steps: Value, operands: Value, mut data: Value) -> Result<Value, String> {
         let library = std::env::var("NIRS4ALL_METHODS_LIB").unwrap();

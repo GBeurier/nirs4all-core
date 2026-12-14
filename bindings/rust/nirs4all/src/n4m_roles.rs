@@ -440,6 +440,16 @@ impl N4mRolePipeline {
         Self::fitted(recipe, pipeline, class_names)
     }
 
+    /// Serialize already authorized N4ME states without fitting on replay data.
+    pub(crate) fn from_refit_states(recipe: &Value, states: &[&[u8]]) -> Result<Value, String> {
+        let ctx = Context::new().map_err(native)?;
+        let mut pipeline = role_pipeline(&ctx, recipe)?;
+        pipeline.import_states(&ctx, states).map_err(native)?;
+        // Each state already crossed the controller's retention check.
+        let fitted = Self::fitted(recipe, pipeline, None)?;
+        serde_json::from_str(&fitted.to_json(true)?).map_err(|e| e.to_string())
+    }
+
     /// Read a version 8 envelope and rebuild its fitted pipeline from the
     /// N4ME states.
     pub fn from_json(text: &str) -> Result<Self, String> {

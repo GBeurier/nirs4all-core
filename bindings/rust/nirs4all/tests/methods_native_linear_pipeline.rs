@@ -739,7 +739,8 @@ fn executable_roles_and_native_controller_ids_are_available_without_methods_runt
             "controller:n4m.selector",
             "controller:n4m.regressor",
             "controller:n4m.classifier",
-            "controller:n4m.sample_filter"
+            "controller:n4m.sample_filter",
+            "controller:n4m.augmenter"
         ]
     );
 }
