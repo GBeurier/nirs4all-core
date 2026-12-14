@@ -85,14 +85,14 @@ published by this aggregate.
   decoder, artifact executor, or prediction API.
 - `inspect_methods_archive_v2_predictors(...)` content-attests libn4m, derives
   `NativePredictorDescriptorV1` from each complete N4MM member through the
-  DAG-ML/Methods inspection contract, and returns typed descriptor data only.
+  Core Methods inspection contract, and returns typed descriptor data only.
   Historical V2 packages without an embedded descriptor stay readable; an
   embedded descriptor must exactly match the native inspection.
 - `replay_methods_archive_v2(...)` and `replay_methods_archive_v3(...)` validate
-  the archive in Rust, then delegate strict request/envelope semantics and a
-  fresh N4MM runtime to DAG-ML. They accept numeric Methods inputs only: no
-  callback, joblib sidecar, or supplemental Python controller can cross this
-  portable boundary.
+  the archive in Rust. DAG-ML validates requests and envelopes. Core supplies
+  a fresh Methods runtime for the native payload. This profile accepts only
+  numeric Methods inputs and excludes callbacks, joblib sidecars and
+  supplemental Python controllers.
 - Archive V2 accepts raw PLS N4MM format 1 and the exact embedded format 2
   `SNV(ddof=0) -> Savitzky-Golay(mode=interp) -> PLS` profile. Format 2
   requires the typed ABI 2.5 pipeline descriptor; Python preprocessing is not

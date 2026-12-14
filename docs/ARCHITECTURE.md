@@ -9,7 +9,7 @@
 | Vendor file parsing | `nirs4all-formats` | expose readers and records |
 | Dataset assembly | `nirs4all-io` | expose loading/configuration adapters |
 | Dataset catalog | `nirs4all-datasets` | expose catalog access and provenance |
-| Numerical methods | `nirs4all-methods` | expose method bindings and pipeline nodes |
+| Numerical methods | `nirs4all-methods` | bind native controllers, validate fitted artifacts and dispatch numerical kernels |
 | DAG execution and scientific evaluation | `dag-ml` | expose graph planning, scoring definitions/context, folds, selection, lineage and replay |
 | Runtime data contracts | `dag-ml-data` | expose sample/origin/group relationships and leakage constraints |
 | Reusable frontend presentation and interactions | `nirs4all-ui` | provide owner results to views through product adapters |

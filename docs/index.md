@@ -1,5 +1,7 @@
 # nirs4all-core
 
+[Coding agent instructions](https://github.com/GBeurier/nirs4all-core/blob/main/AGENT_OPERATIONS.md)
+
 `nirs4all-core` is the **portable aggregate
 distribution** of the nirs4all
 ecosystem. It is a thin portability layer that records the same upstream domain

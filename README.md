@@ -7,6 +7,8 @@
 
 # nirs4all-core
 
+[Contributing](CONTRIBUTING.md) · [Coding agent instructions](AGENT_OPERATIONS.md)
+
 `nirs4all-core` is the portable aggregate publication of the low-level
 nirs4all stack. It aggregates:
 

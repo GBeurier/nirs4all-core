@@ -57,7 +57,7 @@ const model = await runBrowserPipeline(trainingDataset, {
 
 DAG selects the rows for each fold and refit. Core supplies the IO
 `wavelength` coordinates of the source as the axis, which augmenters that
-require an axis refuse to run without. The DAG-ML Methods controller appends
+require an axis refuse to run without. The Core Methods controller appends
 the generated spectra and targets when fitting the learner after any preceding
 transforms. The receipt carries parent sample IDs and weights. Validation and
 prediction use the original rows.
