@@ -407,7 +407,7 @@ fn native_sparse_pls_da_width_is_refused_by_methods_on_the_terminal_input() {
     // A selector keeps 4 of 8 columns: 5 components fit the raw width but not
     // the transformed terminal input, and are refused at the classifier fit.
     let selected = |n: i64| {
-        json!({"pipeline":[{"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":4,"method_params":{"profile":"auswahl_0_9","top_k":4}}},
+        json!({"pipeline":[{"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":4,"method_params":{"preset":"auswahl_0_9","top_k":4}}},
             {"model":{"class":"n4m.SparsePLSDA","params":{"n_components":n}}}]})
     };
     let error = refused(selected(5));
@@ -760,7 +760,7 @@ fn native_terminal_fit_inputs_reach_mbpls_and_group_sparse_and_methods_owns_widt
     // Methods alone checks the actual terminal width: SPA keeps 6 columns.
     let selected = |blocks: Value| {
         json!([{"class":"n4m.KennardStone","params":{"test_size":0.3}},
-            {"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":6,"method_params":{"profile":"auswahl_0_9","top_k":6}}},
+            {"class":"n4m.Selector","params":{"method_id":"selection.spa","n_components":6,"method_params":{"preset":"auswahl_0_9","top_k":6}}},
             {"model":{"class":"n4m.MBPLS","params":{"block_sizes":blocks,"n_components":2}}}])
     };
     assert!(run(selected(json!([3, 3]))).is_ok());

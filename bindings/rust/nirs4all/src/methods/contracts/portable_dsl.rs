@@ -557,8 +557,11 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             if method.starts_with("selection.") {
                 method
             } else {
-                if method == "spa_select" && !params.contains_key("profile") {
-                    return Err(refuse(&path, "ambiguous historical SPA alias; declare selection.spa with an explicit profile"));
+                if method == "spa_select"
+                    && !params.contains_key("preset")
+                    && !params.contains_key("procedure")
+                {
+                    return Err(refuse(&path, "ambiguous historical SPA alias; declare selection.spa with an explicit preset or procedure"));
                 }
                 let name = method
                     .strip_suffix("_select")
@@ -789,9 +792,10 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             "selection.spa" => {
                 if canonical_method(class).is_none()
                     && params.contains_key("top_k")
-                    && !params.contains_key("profile")
+                    && !params.contains_key("preset")
+                    && !params.contains_key("procedure")
                 {
-                    return Err(refuse(&path, "ambiguous historical SPA top_k; declare selection.spa with an explicit profile"));
+                    return Err(refuse(&path, "ambiguous historical SPA top_k; declare selection.spa with an explicit preset or procedure"));
                 }
             }
             "models.regularized.continuum_regression" if params.contains_key("tau") => {
@@ -1085,7 +1089,7 @@ mod portable_tests {
                 "preprocessing.scatter.vsn",
             ),
             (
-                json!({"class":"n4m:selection.spa","params":{"profile":"authors","m_min":2}}),
+                json!({"class":"n4m:selection.spa","params":{"procedure":"qr_prefix_mlr","m_min":2}}),
                 "selection.spa",
             ),
         ] {

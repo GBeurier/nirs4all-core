@@ -5752,8 +5752,8 @@ mod tests {
             {"class":"n4m.KennardStone"},
             {"branch":[
                 {"name":"z_msc","steps":[{"class":"n4m.MSC"}]},
-                {"name":"a_spa","steps":[{"class":"n4m.SPA","params":{"n_components":2,"top_k":2,"profile":"auswahl_0_9"}}]},
-                {"name":"m_selector","steps":[{"class":"n4m.Selector","params":{"method":"spa_select","n_components":2,"method_params":{"top_k":2,"profile":"auswahl_0_9"}}}]}
+                {"name":"a_spa","steps":[{"class":"n4m.SPA","params":{"n_components":2,"top_k":2,"preset":"auswahl_0_9"}}]},
+                {"name":"m_selector","steps":[{"class":"n4m.Selector","params":{"method":"spa_select","n_components":2,"method_params":{"top_k":2,"preset":"auswahl_0_9"}}}]}
             ]}, {"merge":"features"},
             {"model":{"class":"n4m.PLS","params":{"n_components":1,"scale":false}}}
         ])).unwrap();
@@ -5862,7 +5862,7 @@ mod tests {
             if method == "selection.spa" {
                 params.set_int("n_components", 2).unwrap();
                 params.set_int("top_k", 2).unwrap();
-                params.set_enum("profile", "auswahl_0_9").unwrap();
+                params.set_enum("preset", "auswahl_0_9").unwrap();
             }
             let mut estimator = Estimator::new(&context, method, Some(&params)).unwrap();
             estimator
