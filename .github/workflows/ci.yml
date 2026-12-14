@@ -87,7 +87,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build
       - name: Build libn4m from its pinned runtime source
         run: |
-          cmake --preset dev-release
+          cmake --preset dev-release -DN4M_WITH_RFR=ON -DN4M_WITH_MIXEFF=ON
           cmake --build --preset dev-release --target n4m_c --parallel
         working-directory: nirs4all-methods
       - name: Resolve the regular libn4m identity

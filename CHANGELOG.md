@@ -2,6 +2,11 @@
 
 ## 0.8.0
 
+- The final Methods 1.7 candidate changes fresh SAPS, mixed-effects, WVC
+  and continuum regression fits. WVC now centers the response. Browser
+  fANOVA diagnostics use `mean_tree_variance` and `remainder_fraction`.
+  Mixed-effects diagnostics return a numeric `fit_state`. Use the same
+  Methods revision for the runtime and its bindings when comparing fits.
 - Native steps now carry named fit inputs, an augmentation policy and
   explicit permission for state retaining training rows. Update Rust
   struct literals. JSON recipes can omit unused fields. Bind row operands
