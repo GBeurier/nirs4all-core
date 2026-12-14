@@ -216,7 +216,17 @@ test('multi-target Y reaches supervised transformers (F06)', async (t) => {
 test('invalid recipes are refused (F05)', async (t) => {
   const methods = await loadMethods(t);
   if (!methods) return;
-  for (const name of ['empty_recipe', 'wrong_role_order', 'missing_terminal']) {
+  // Methods 1.7 admits transform-only recipes. The historical F05 case
+  // still lacks the terminal model required for prediction.
+  const transforms = await N4mRolePipeline.fit({ pipeline: cases.missing_terminal.steps },
+    { ...matrix(shared.x_train), y: shared.y_train }, { methods });
+  try {
+    const x = matrix(shared.x_test);
+    const out = transforms.pipeline.transform({ data: Float64Array.from(x.X.flat()), rows: x.rows, cols: x.cols });
+    assert.deepEqual([out.rows, out.cols], [x.rows, x.cols]);
+    assert.throws(() => transforms.predict(x), /n4m error 10: unsupported operation/);
+  } finally { transforms.dispose(); }
+  for (const name of ['empty_recipe', 'wrong_role_order']) {
     await assert.rejects(
       N4mRolePipeline.fit({ pipeline: cases[name].steps }, { ...matrix(shared.x_train), y: shared.y_train }, { methods }),
       escape(cases[name].message), name);

@@ -63,6 +63,7 @@ test('public V1 WASM surface exports expected names', () => {
       'NativePipeline',
       'loadBrowserPipeline',
       'predictBrowserPipeline',
+      'runBrowserNumericalProcedure',
       'runBrowserPipeline',
       'runMultimodal',
       'runPipeline',
@@ -278,15 +279,25 @@ test('public upstream loaders return installed owners and report missing peers',
   await assert.rejects(loadFormats, /upstream 'formats'.*@nirs4all\/formats-wasm/s);
   assert.equal(typeof (await loadIo()).inferFiles, 'function');
   await assert.rejects(loadDatasets, /upstream 'datasets'.*@nirs4all\/datasets-wasm/s);
-  await assert.rejects(loadMethods, /upstream 'methods'.*@nirs4all\/methods/s);
   assert.equal(typeof (await loadDagMl()).derive_controller_manifest_json, 'function');
   assert.equal(await loadDagMlData(), await import('dag-ml-data-wasm'));
 });
 
-test('upstream imports fail explicitly when optional wasm packages are absent', async () => {
+test('the optional Methods peer is shared by loaders or explicitly unavailable', async () => {
   await assert.rejects(() => importUpstream('missing'), /Unknown nirs4all upstream/);
-  await assert.rejects(() => methods.import(), /nirs4all upstream 'methods' is not installed/);
-  await assert.rejects(() => loadPortableStack(['methods']), /nirs4all upstream 'methods' is not installed/);
+  try {
+    import.meta.resolve('@nirs4all/methods');
+  } catch (error) {
+    assert.equal(error.code, 'ERR_MODULE_NOT_FOUND');
+    await assert.rejects(loadMethods, /upstream 'methods'.*@nirs4all\/methods/s);
+    await assert.rejects(() => methods.import(), /nirs4all upstream 'methods' is not installed/);
+    await assert.rejects(() => loadPortableStack(['methods']), /nirs4all upstream 'methods' is not installed/);
+    return;
+  }
+  const peer = await import('@nirs4all/methods');
+  assert.equal(await loadMethods(), peer);
+  assert.equal(await methods.import(), peer);
+  assert.equal((await loadPortableStack(['methods'])).methods, peer);
 });
 
 test('manifest-resolved role recipes normalize from JSON and YAML', () => {
