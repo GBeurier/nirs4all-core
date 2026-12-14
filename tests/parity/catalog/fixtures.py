@@ -1,6 +1,12 @@
 """Positive fixture inputs. Algorithm-specific values live only in test data."""
 
+import functools
+import operator
+
 REQUIRED = {
+    "polyorder": 2,
+    "window_length": 5,
+    "stage_offsets": [0, 1, 2],
     "op_kinds": [0],
     "param_offsets": [0, 0],
     "chain_offsets": [0, 1],
@@ -45,6 +51,21 @@ def fixture(row):
         "params": {k: REQUIRED[k] for k in row["required_params"]}
         | PARAMS.get(name, {}),
     }
+    if name in {"aom_pop.aom_chain_screen_refit", "aom_pop.aom_staged_chain_campaign"}:
+        step["params"].update(
+            chain_offsets=[0, 1, 2],
+            op_kinds=[0, 15],
+            param_offsets=[0, 0, 1],
+            chain_params=[1.0],
+            cv=3,
+            heads="ridge_pls",
+            ridge_lambdas=[0.1, 10.0],
+            pls_components=[1, 2],
+            pls_score_mode="gcv_proxy",
+            top_k=2,
+            refit_per_head_top_k=1,
+        )
+        step["fit_inputs"] = {"fold_ids": {"metadata": "inner"}}
     if row["retention"]:
         step["allow_training_rows_in_artifact"] = True
     if role == "augmenter":
@@ -177,3 +198,108 @@ SHAPES = {
     "selection.sipls": (48, 30),
     "selection.t2": (64, 16),
 }
+
+
+def numerical(row, scope):
+    """Independent ordered arrays and keyed, deliberately shuffled SDK operands."""
+    name = row["method_id"]
+    n = 64
+    use = [i for i in range(n) if not scope or i % 2 == scope - 1]
+    ids = [f"obs-{7 * i + 11}" for i in range(n)]
+    keys = [ids[i] for i in use]
+    x = [[(i // 2) % 2, (i // 4) % 2] for i in range(n)]
+    groups = [[i // 8 + 2**53, (i // 2) % 3] for i in range(n)]
+    y = [2 * a + b + 3 * a * b for a, b in x]
+    op = {"method_id": name}
+    background = {
+        "sample_ids": ["b0", "b1", "b2", "b3"],
+        "x": [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0],
+        "cols": 2,
+    }
+    if name == "model_selection.fanova":
+        op.update(
+            validation_scores={"sample_ids": ids[::-1], "y": y[::-1], "cols": 1},
+            bounds=[[0, 1], [0, 1]],
+            feature_types=[0, 2],
+            num_trees=12,
+            max_depth=8,
+            min_samples_leaf=2,
+            max_features=0,
+            seed=9007199254740993,
+            max_order=2,
+            max_marginal_evaluations=1000000,
+            evaluation={
+                "source": background,
+                "response": {
+                    "sample_ids": background["sample_ids"][::-1],
+                    "y": [6.0, 2.0, 1.0, 0.0],
+                    "cols": 1,
+                },
+            },
+        )
+    elif name == "model_selection.mixed_effects":
+        x = [[1.0, (i % 8) - 3.0] for i in range(n)]
+        y = [
+            3 + 2 * x[i][1] + (i // 8) % 4 + groups[i][1] + (i * i % 7) / 8
+            for i in range(n)
+        ]
+        op.update(
+            response={"sample_ids": ids[::-1], "y": y[::-1], "cols": 1},
+            group_columns=[
+                {"sample_ids": ids[::-1], "values": [g[j] for g in groups[::-1]]}
+                for j in range(2)
+            ],
+            reml=scope != 2,
+        )
+    elif name == "diagnostics.preflight_qualification":
+        op.update(kernel={"kind": "nearest_neighbors", "reference": background, "k": 2})
+    elif name == "diagnostics.explain.linear_shap":
+        op.update(
+            model={
+                "kind": "affine",
+                "coefficients": [2.0, -3.0],
+                "intercept": [1.0],
+                "reference": [0.5, 0.5],
+            },
+            groups={"codes": [0, 0], "count": 1},
+        )
+    elif name == "diagnostics.explain.tree_shap":
+        op.update(
+            ensemble={
+                "tree_offsets": [0, 3],
+                "feature": [0, -1, -1],
+                "threshold": [0.5, 0.0, 0.0],
+                "left": [1, -1, -1],
+                "right": [2, -1, -1],
+                "default_left": [1, 0, 0],
+                "cover": [8.0, 2.0, 6.0],
+                "value": [0.0, 1.0, 3.0],
+                "n_outputs": 1,
+                "strictly_less": False,
+                "base_offset": [0.25],
+                "tree_scale": 0.5,
+            }
+        )
+    elif name == "diagnostics.explain.model_agnostic":
+        op.update(
+            background=background,
+            method="permutation",
+            baseline="background",
+            n_permutations=5,
+            n_coalitions=0,
+            max_batch_rows=7,
+            seed=93,
+        )
+    else:
+        raise ValueError(f"unknown numerical fixture {name}")
+    source = {"sample_ids": ids, "x": functools.reduce(operator.iadd, x, []), "cols": 2}
+    fit = {
+        "train_ids": keys,
+        "x": [x[i] for i in use],
+        "y": [y[i] for i in use],
+        "sample_ids": keys,
+        "probe": [],
+        "first_uses_y": True,
+        "groups": functools.reduce(operator.iadd, [groups[i] for i in use], []),
+    }
+    return {"numerical": op, "source": source, "sample_ids": keys}, [fit]

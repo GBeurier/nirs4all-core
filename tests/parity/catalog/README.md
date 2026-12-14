@@ -114,3 +114,56 @@ and reads a measured weight from `operands.metadata.weight` by sample identity.
 - A step retaining training rows requires explicit
   `"allow_training_rows_in_artifact": true`. The recipe refuses permission
   flags in numerical parameters or candidate overrides.
+
+## Structured procedures and stacks
+
+Full qualification requires a Methods build with both `N4M_WITH_RFR=ON`
+and `N4M_WITH_MIXEFF=ON`. The catalog gate includes these backends.
+
+```sh
+python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/full"
+```
+
+Use `procedure_charts::run_numerical_procedure` or the CLI command
+`numerical-procedure-run --methods-library LIB --input REQUEST --output RESULT`
+for the operations in `numerical_procedure::NumericalOperation`. For example,
+the following request explains two spectra in the specified order.
+
+```json
+{
+  "source": {"sample_ids": ["b", "a"], "cols": 2, "x": [2, 1, 3, 5]},
+  "sample_ids": ["a", "b"],
+  "operation": {
+    "method_id": "diagnostics.explain.linear_shap",
+    "model": {"kind": "affine", "coefficients": [2, -3], "intercept": [1], "reference": [0, 0]}
+  }
+}
+```
+
+The two predictions are -8 and 2. A pipeline explanation uses a fitted
+`N4mRolePipeline` JSON envelope and background rows. The model-agnostic
+session sends native perturbation batches through that fitted pipeline.
+Tree nodes carry covers and local child indices. Mixed-effects group columns
+and responses are keyed by identity. Supply only authorized validation or
+OOF scores to fit fANOVA. A separate evaluation set must use disjoint IDs.
+Undefined floating-point statistics retain their positions as JSON nulls.
+A missing backend, unknown sample or incompatible shape fails the operation.
+
+Use `pipeline-run` with `dataset`, optional `operands` and a `stack` object.
+See `stack_case` for executable examples of both recipes. Set `inner_folds`
+for DAG stacking, `ridge_lambda` for the final Ridge and `bases` to an ordered
+list of regressor steps. Each AOM chain sweep needs its own fit-scoped
+`fold_ids` operand. These folds select base parameters within a training
+scope. DAG rebuilds that scope for each inner split, outer split and refit.
+The group fixture generates the innermost assignments with `inner_cv`.
+
+The direct Rust witness reconstructs the inner matrices by fitting each base
+without its held-out rows. It compares all memberships, the base and meta
+validation predictions, the meta-model's predictions on its training OOF
+matrix and the cold predictions of the full refits. It selects DAG outputs
+by producer and sample ID. The first OOF block can belong to a base.
+`pipeline-predict` uses the full fitted graph. `stack-export-affine` takes the
+trained envelope and returns N4MM bytes for eligible scalar affine stacks.
+Only this optional compression check uses an error budget of
+`1e-12 * (1 + abs(graph_prediction))` because flattening affine maps changes
+the order of operations. The comparisons with the uncompressed graph are exact.

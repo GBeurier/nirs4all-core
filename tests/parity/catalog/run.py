@@ -11,12 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
-from fixtures import SHAPES, fixture, procedure
+from fixtures import SHAPES, fixture, numerical, procedure
 
 HERE = Path(__file__).resolve().parent
 COMPOSED = {
-    "aom_pop.aom_chain_screen_refit",
-    "aom_pop.aom_staged_chain_campaign",
     "aom_pop.linear_ridge_stack",
     "models.ensembles.moment_stack",
 }
@@ -241,6 +239,68 @@ def materialize(steps):
     return request, fits[:1] if first["role"] == "splitter" else fits
 
 
+def stack_case(row):
+    """Tune two explicit AOM banks inside each nested DAG training population."""
+    linear = row["method_id"] == "aom_pop.linear_ridge_stack"
+    steps = []
+    for i in range(2):
+        difference = linear and i
+        params = {
+            "chain_offsets": [0, 1],
+            "op_kinds": [15 if difference else 0],
+            "param_offsets": [0, 1 if difference else 0],
+            "chain_params": [1.0] if difference else [],
+            "cv": 3,
+            "scale_x": False,
+            "heads": "ridge" if linear or not i else "pls",
+            "ridge_lambdas": [0.1, 10.0],
+            "pls_components": [1, 2],
+        }
+        steps.append(
+            {
+                "method_id": "aom_pop.aom_chain_sweep",
+                "role": "regressor",
+                "params": params,
+                "fit_inputs": {"fold_ids": {"metadata": "inner"}},
+            }
+        )
+    request, fits = materialize(steps)
+    del request["pipeline"]
+    request["stack"] = {
+        "method_id": row["method_id"],
+        "bases": steps,
+        "inner_folds": 2,
+        "ridge_lambda": 0.25,
+    }
+    return request, fits
+
+
+def compare_stack(reply, fits):
+    if any(reply[k]["status"] != "pass" for k in ("cli", "n4a")):
+        return False
+    expected, actual = (reply[k]["output"] for k in ("cli", "n4a"))
+    if len(expected) != 3 or len(actual) != 3:
+        return False
+    for target, got, fit in zip(expected, actual, fits, strict=True):
+        if got != {
+            k: v
+            for k, v in target.items()
+            if k != "base_oof"
+            and (k != "base_predictions" or "meta_training_predictions" not in target)
+        }:
+            return False
+        held = []
+        for split in got["inner"]:
+            if set(split["train"]) & set(split["validation"]) or set(
+                split["train"] + split["validation"]
+            ) != set(fit["train_ids"]):
+                return False
+            held += split["validation"]
+        if sorted(held) != sorted(fit["train_ids"]):
+            return False
+    return True
+
+
 def compare(reply, fits):
     if any(reply[key]["status"] != "pass" for key in ["cli", "n4a"]):
         return False
@@ -355,7 +415,11 @@ def measure_procedure(row, runner, paired=False):
         folds=[],
     )
     for scope in (0, 1, 2):
-        request, fits = procedure(row, scope, paired)
+        request, fits = (
+            numerical(row, scope)
+            if row["role"] == "dedicated"
+            else procedure(row, scope, paired)
+        )
         message = {
             "schema_version": 1,
             "fixture": row["fixture"],
@@ -417,12 +481,13 @@ def measure(row, steps, runner):
         "reason": "no executable Rust fixture for this role yet",
     }
     row.update(cli=pending, n4a=pending, parity=pending, fold_locality="pending")
-    if not steps:
+    stack = row["role"] == "composition" and steps is not None
+    if not steps and not stack:
         return
-    request, fits = materialize(steps)
-    model = steps[-1]["role"] in ("regressor", "classifier")
+    request, fits = stack_case(row) if stack else materialize(steps)
+    model = stack or steps[-1]["role"] in ("regressor", "classifier")
     for fit in fits:
-        fit["first_uses_y"] = "y" in row["inputs"]
+        fit["first_uses_y"] = stack or "y" in row["inputs"]
     message = {
         "schema_version": 1,
         "fixture": row["fixture"],
@@ -443,7 +508,15 @@ def measure(row, steps, runner):
     )
     reply = invoke(runner, message)
     row.update(cli=reply["cli"], n4a=reply["n4a"])
-    match = compare(reply, fits) if model else compare_data(row, fits)
+    match = (
+        compare_stack(reply, fits)
+        if stack
+        else compare(reply, fits)
+        if model
+        else compare_data(row, fits)
+    )
+    if stack:
+        row["comparison"] = "same_host_primitive_composition"
     comparison = reply
     if match and row.get("probabilities") and row["role"] == "classifier":
         extra = deepcopy(message)
@@ -567,7 +640,11 @@ def main():
     def run_case(pair):
         row, steps = pair
         try:
-            if row["role"] == "generic" and not args.baseline:
+            if (
+                row["role"] in ("generic", "dedicated")
+                and not args.baseline
+                and not (args.generic and row["role"] == "dedicated")
+            ):
                 measure_procedure(row, args.runner)
             else:
                 if not args.baseline:
@@ -579,7 +656,11 @@ def main():
                         if "draws" in steps[0].get("fit_inputs", {}):
                             del steps[0]["fit_inputs"]["draws"]
                     else:
-                        steps = fixture(row)
+                        steps = (
+                            []
+                            if row["role"] == "composition" and not args.generic
+                            else fixture(row)
+                        )
                 measure(row, steps, args.runner)
             if (
                 row["parity"]["status"] == "pending"
@@ -663,7 +744,7 @@ def main():
                 sep="\t",
                 file=stream,
             )
-    if args.generic:
+    if not args.baseline:
         paired = next(r for r in rows if r["method_id"] == "utilities.transfer_metrics")
         extra = {
             k: paired[k]

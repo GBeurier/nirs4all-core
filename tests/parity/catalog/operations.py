@@ -9,7 +9,8 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from run import materialize
+from fixtures import numerical
+from run import dataset, materialize, stack_case
 
 
 def execute(command, request, matrix=None, refuse=None):
@@ -27,9 +28,9 @@ def execute(command, request, matrix=None, refuse=None):
             "--output",
             dest,
         ]
-        if matrix is None:
+        if matrix is None and command.startswith("pipeline-"):
             args.extend(["--run-id", "operations", "--source-id", "spectra"])
-        else:
+        elif matrix is not None:
             binary = Path(work) / "matrix.bin"
             binary.write_bytes(
                 b"".join(struct.pack("<d", cell) for row in matrix for cell in row)
@@ -258,8 +259,124 @@ def check_perturbation():
     print("Training perturbation preserves validation and works without targets")
 
 
+def check_numerical():
+    command = "numerical-procedure-run"
+
+    def prepare(name):
+        request, _ = numerical({"method_id": name}, 1)
+        request["operation"] = request.pop("numerical")
+        return request
+
+    request = prepare("model_selection.fanova")
+    evaluation = request["operation"]["evaluation"]
+    original = execute(command, request)["outputs"]
+    evaluation["response"]["y"][0] += 10.0
+    changed = execute(command, request)["outputs"]
+    assert original["main_effects"] == changed["main_effects"]
+    assert original["pair_effects"] == changed["pair_effects"]
+    assert (
+        original["diagnostics"]["validation_rmse"]
+        != changed["diagnostics"]["validation_rmse"]
+    )
+    evaluation["source"]["sample_ids"][0] = request["sample_ids"][0]
+    execute(command, request, refuse="overlaps fit")
+    request = prepare("model_selection.mixed_effects")
+    ids = request["operation"]["group_columns"][1]["sample_ids"]
+    ids[0] = ids[1]
+    execute(command, request, refuse="unique")
+    request = prepare("diagnostics.preflight_qualification")
+    operation = request["operation"]
+    reference = operation["kernel"]["reference"]
+    for kernel, key in [
+        ({"kind": "summary"}, "summary"),
+        ({"kind": "pca", "components": 2}, "loadings"),
+        ({"kind": "within_tolerance", "tolerance": 0.1, "max_pairs": 5}, "pairs"),
+        (
+            {
+                "kind": "across_tolerance",
+                "tolerance": 0.1,
+                "max_pairs": 5,
+                "reference": reference,
+            },
+            "pairs",
+        ),
+    ]:
+        operation["kernel"] = kernel
+        assert execute(command, request)["outputs"][key]
+    keys = request["sample_ids"]
+    request["source"] = {"sample_ids": keys, "cols": 1, "x": list(range(len(keys)))}
+    operation["kernel"] = {
+        "kind": "local_contrast",
+        "neighbors": [[keys[i - 1]] for i in range(len(keys))],
+        "categorical": False,
+    }
+    assert "contrast" in execute(command, request)["outputs"]
+    print(
+        "Structured procedures preserve validation separation and reject malformed identities"
+    )
+
+
+def check_stack():
+    request, _ = stack_case({"method_id": "aom_pop.linear_ridge_stack"})
+    data = request["dataset"]["dataset"]
+    data["partitions"]["values"][-2:] = ["test", "test"]
+    before = execute("pipeline-run", request)
+    assert execute("stack-export-affine", before)["n4mm"]
+    data["sources"][0]["array"]["values"][-1][1] += 2048
+    data["y"]["values"][-1] += 2048
+    after = execute(
+        "pipeline-retrain",
+        {
+            "model": before,
+            "dataset": request["dataset"],
+            "operands": request["operands"],
+        },
+    )
+    for key in ["raw_artifact_payloads", "scores"]:
+        assert (
+            before["package"]["execution_bundle"][key]
+            == after["package"]["execution_bundle"][key]
+        )
+    assert (
+        before["training_outcome"]["oof_averages"]
+        == after["training_outcome"]["oof_averages"]
+    )
+    request["stack"]["bases"][0]["params"]["heads"] = "pls"
+    execute("pipeline-run", request, refuse="incompatible stack base")
+    print(
+        "Nested stack retraining preserves all fitted states and OOF evidence under retained-test perturbation"
+    )
+
+
+def check_group_stack():
+    request, _ = stack_case({"method_id": "models.ensembles.moment_stack"})
+    request["dataset"] = dataset(False, 48, 8)
+    del request["operands"]
+    data = request["dataset"]["dataset"]
+    data["groups"] = {
+        "dtype": "<U4",
+        "shape": [48],
+        "values": [f"g{i // 2}" for i in range(48)],
+    }
+    request["dataset"]["fold_ids"] = [f"fold{i // 2 % 2}" for i in range(48)]
+    for base in request["stack"]["bases"]:
+        base["fit_inputs"]["fold_ids"] = {
+            "inner_cv": {"kind": "group_kfold", "n_splits": 3}
+        }
+    package = execute("pipeline-run", request)["package"]
+    assert package["effective_plan"]["node_plans"]["model:ridge"]["inner_cv"] == {
+        "kind": "group_kfold",
+        "n_splits": 2,
+    }
+    assert len(package["execution_bundle"]["refit_artifacts"]) == 3
+    print("Physical groups retained for outer, stacking and base selection folds")
+
+
 if __name__ == "__main__":
     check_training_only()
     check_procedures()
     check_partial()
     check_perturbation()
+    check_numerical()
+    check_stack()
+    check_group_stack()

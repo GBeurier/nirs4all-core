@@ -1,4 +1,8 @@
 //! One catalog fixture on stdin, independent native and public SDK cells on stdout.
+#[path = "catalog_runner/numerical.rs"]
+mod numerical;
+#[path = "catalog_runner/stack.rs"]
+mod stack;
 use n4m::{
     roles::{self, Estimator, FitInputs, ParamValue, Params},
     Context, MatrixRef,
@@ -10,7 +14,7 @@ type Output = Result<Value, Box<dyn Error>>;
 
 // The fixture supplies independent direct binding arguments for each fit.
 // No controller, manifest lowering or provider projection is reused here.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Direct {
     x: Vec<Vec<f64>>,
@@ -32,6 +36,12 @@ struct Direct {
 }
 
 fn direct(case: &Value, data: Direct) -> Output {
+    if case.get("stack").is_some() {
+        return stack::direct_run(case, data);
+    }
+    if case.get("numerical").is_some() {
+        return numerical::direct_run(case, data);
+    }
     let Direct {
         mut x,
         y,
@@ -258,6 +268,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(json!(results))
     });
     let n4a = cell(|| {
+        if case.get("numerical").is_some() {
+            return numerical::sdk(case);
+        }
         if let Some(operation) = case.get("operation") {
             let run = nirs4all::procedure_charts::run_procedure(
                 &serde_json::from_value(case["source"].clone())?,
@@ -270,6 +283,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Ok(json!([{"sample_ids":result.sample_ids,"outputs":result.outputs}]));
         }
         let record = nirs4all::pipeline_workflow::run_pipeline(case, "spectra", &path, "catalog")?;
+        if case.get("stack").is_some() {
+            return stack::sdk(case, &record, &path);
+        }
         if let Some(blocks) = record.get("blocks") {
             if blocks.as_array().is_some_and(Vec::is_empty) {
                 return Ok(record["split"]["fold_set"]["folds"].clone());
