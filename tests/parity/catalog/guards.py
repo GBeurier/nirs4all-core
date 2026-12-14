@@ -38,6 +38,9 @@ def main():
         "allow_training_rows_in_artifact"
     ]
     check("retention permission in params", case, "unsafe_flags")
+    case = request("kernel")
+    del case["pipeline"]["steps"][0]["allow_training_rows_in_artifact"]
+    check("missing retention permission", case, "retains training rows")
     case = request("axis_unit_conversion")
     case["pipeline"]["steps"][0]["fit_inputs"]["axis"]["unit"] = "cm-1"
     check("incompatible axis", case, "incompatible axis unit")

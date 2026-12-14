@@ -1,4 +1,5 @@
 [
+  [{"role":"regressor","method_id":"models.pls.kernel","params":{},"allow_training_rows_in_artifact":true}],
   [{"role":"regressor","method_id":"models.regularized.weighted_pls","params":{},"fit_inputs":{"sample_weight":{"metadata":"weight"},"y":{"target":"response"}}}],
   [{"role":"regressor","method_id":"models.multiblock.mb_pls","params":{},"fit_inputs":{"blocks":[3,5]}}],
   [{"role":"regressor","method_id":"models.sparse.group_sparse_pls","params":{"keep_groups":[2]},"fit_inputs":{"feature_groups":{"source":true}}}],

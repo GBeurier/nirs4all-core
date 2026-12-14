@@ -124,7 +124,7 @@ models.multiblock.so_pls	regressor	estimator	pending	pending	y,blocks
 models.neural.multibranch_regressor	transformer	estimator	pending	pending	y
 models.neural.multibranch_regressor	regressor	estimator	pending	pending	y
 models.pls.cppls	regressor	estimator	pass	pass	y
-models.pls.kernel	regressor	estimator	pending	pending	y
+models.pls.kernel	regressor	estimator	pass	pass	y
 models.pls.kernel_rosipal_trejo	regressor	estimator	pending	pending	y
 models.pls.opls	transformer	estimator	pending	pending	y
 models.pls.opls	regressor	estimator	pending	pending	y
