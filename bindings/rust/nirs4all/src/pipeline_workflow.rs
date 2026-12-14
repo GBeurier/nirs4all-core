@@ -6,21 +6,26 @@ mod pipeline_result;
 #[path = "stack_recipe.rs"]
 mod stack_recipe;
 pub use pipeline_result::*;
-pub use stack_recipe::{export_stack_affine, run_stack, StackKind, StackRecipe};
+#[cfg(not(target_arch = "wasm32"))]
+pub use stack_recipe::export_stack_affine;
+pub use stack_recipe::{run_stack, StackKind, StackRecipe};
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 use dag_ml_core::artifact_facets::{build_training_artifact_facets, ArtifactFacetExport};
 use dag_ml_core::{ControllerManifest, PortablePredictorPackage, TrainingOutcome, TrainingRequest};
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::n4a_owner_portable::NativePipelineProducerError;
 pub use crate::native_pipeline_contract::{
     validate_pipeline, NativePipelineRecipe, NativePipelineStep,
 };
 
 use crate::io_training::{DatasetPackage, DatasetPackageMethodsProvider};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::n4a_owner_portable::{
     canonical_export_training_request, check_training_retention, native_linear_facts,
 };
@@ -40,6 +45,7 @@ pub fn run_staged_selection_pipeline(
 
 /// Complete native producer output before container composition. DAG builds
 /// every scientific facet/link and retains the exact fitted-state payloads.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct NativePipelineTrainingExport {
     pub dataset: DatasetPackage,
     pub request: TrainingRequest,
@@ -54,8 +60,8 @@ fn native_controller_manifests(
     recipe: &NativePipelineRecipe,
     targets: &[String],
 ) -> Result<Vec<ControllerManifest>, String> {
-    let _runtime = crate::native_methods_replay::configure_methods_runtime_for_source(library)
-        .map_err(|e| e.to_string())?;
+    let _runtime =
+        crate::methods::configure_methods_runtime_for_source(library).map_err(|e| e.to_string())?;
     let json = n4m::roles::manifest_json().map_err(|e| e.to_string())?;
     let manifest = crate::methods::N4mManifest::from_json(&json).map_err(|e| e.to_string())?;
     recipe.admit(&manifest, targets)?;
@@ -121,6 +127,7 @@ fn prepare_operation(
 
 /// Construct a fingerprint-bound, catalog-resolved training request for a linear native
 /// pipeline. Each fitted transform executes separately inside every CV fold.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn native_pipeline_training_request(
     dataset: &DatasetPackage,
     source_id: &str,
@@ -144,6 +151,7 @@ pub fn native_pipeline_training_request(
 /// Prepare the canonical single-source CV producer using IO's public record
 /// projection. This separate path never changes the legacy transport request.
 /// The returned package is the same package whose provider attests training.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn native_pipeline_export_training_request(
     dataset_record: &Value,
     source_id: &str,
@@ -158,6 +166,7 @@ pub fn native_pipeline_export_training_request(
 /// Train through the existing DAG/Methods execution and build its complete
 /// owner facet closure. Container entrypoints and IO anchors are composed by
 /// the native action module; this function does not invent dataset links.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn train_native_pipeline_for_export(
     dataset_record: &Value,
     source_id: &str,
@@ -183,6 +192,7 @@ pub fn train_native_pipeline_for_export(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn execute_pipeline_training(
     dataset: &DatasetPackage,
     source_id: &str,
@@ -284,7 +294,7 @@ fn execute_native(
     }
     let recipe: NativePipelineRecipe =
         serde_json::from_value(record["pipeline"].clone()).map_err(|e| e.to_string())?;
-    let (dataset, _) = nirs4all_io_crate::core::public_dataset::masked_matrix_dataset_package(
+    let (dataset, _) = nirs4all_io_core::public_dataset::masked_matrix_dataset_package(
         &record["dataset"],
         source_id,
     )?;
@@ -305,6 +315,8 @@ fn execute_native(
     let facts = crate::n4a_owner_portable::provider_linear_facts(&dataset, &provider)?;
     let manifests = native_controller_manifests(library, &recipe, &facts.target_names)?;
     let mut request = crate::methods_contracts::lower_native_pipeline(&facts, &recipe, &manifests)?;
+    #[cfg(target_arch = "wasm32")]
+    crate::bridge::browser_options(&mut request, facts.declared_folds.is_empty())?;
     let names: Option<Vec<String>> = record
         .get("prediction_names")
         .map(serde::Deserialize::deserialize)

@@ -346,88 +346,9 @@ pub struct DatasetPackageMethodsConformalArchiveV2Outcome {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_dataset_package_methods_training(
-    provider: &DatasetPackageMethodsProvider,
-    training_request: &TrainingRequest,
-    outcome_id: &str,
-    run_id: RunId,
-    bundle_id: BundleId,
-    methods_library_path: &Path,
-    artifacts: &mut InMemoryArtifactStore,
-) -> Result<TrainingOutcome, String> {
-    let projection = training_request
-        .project()
-        .map_err(|error| error.to_string())?;
-    crate::methods::validate_methods_classification_plan(&projection.plan)
-        .map_err(|error| error.to_string())?;
-    let influence = TrainingInfluenceManifest::derive_for_projection(
-        &projection,
-        training_request,
-        provider.relations(),
-    )
-    .map_err(|error| error.to_string())?;
-    let runtime = configure_methods_runtime_for_source(methods_library_path)
-        .map_err(|error| error.to_string())?;
-    let mut controllers = RuntimeControllerRegistry::new();
-    let operands = training_request
-        .campaign
-        .data_bindings
-        .values()
-        .flatten()
-        .map(|binding| {
-            (
-                dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name),
-                provider.operands.clone(),
-            )
-        })
-        .collect();
-    crate::methods::register_estimators_with_operands(&mut controllers, runtime.clone(), operands)
-        .map_err(|error| error.to_string())?;
-    controllers
-        .register(Box::new(MethodsPlsController::new(runtime.clone())))
-        .map_err(|error| error.to_string())?;
-    controllers
-        .register(Box::new(crate::methods::MethodsRidgeController::new(
-            runtime.clone(),
-        )))
-        .map_err(|error| error.to_string())?;
-    if let Some(study) = training_request
-        .campaign
-        .metadata
-        .get("native_hpo_operation")
-        .and_then(|operation| operation.get("study"))
-    {
-        controllers
-            .register(Box::new(
-                crate::methods::MethodsNativeRegressionController::new(runtime.clone()),
-            ))
-            .map_err(|error| error.to_string())?;
-        let id = study
-            .get("controller_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("native HPO study lacks controller_id")?;
-        controllers
-            .register(Box::new(crate::methods::MethodsHpoController::new(
-                dag_ml_core::ControllerId::new(id).map_err(|error| error.to_string())?,
-                runtime,
-            )))
-            .map_err(|error| error.to_string())?;
-    }
-    execute_training(TrainingExecutionInput {
-        request: training_request,
-        outcome_id: outcome_id.to_string(),
-        run_id,
-        bundle_id,
-        controllers: &controllers,
-        data_provider: provider,
-        relations: provider.relations(),
-        training_influence: &influence,
-        artifact_store: artifacts,
-        warnings: Vec::new(),
-        diagnostics: BTreeMap::new(),
-    })
-    .map_err(|error| error.to_string())
-}
+#[path = "package_training.rs"]
+mod package_training;
+pub(crate) use package_training::execute_dataset_package_methods_training;
 
 /// Train one package, replay a target-bound held-out package, delegate all
 /// conformal derivation to DAG-ML, and persist the resulting Package V2.

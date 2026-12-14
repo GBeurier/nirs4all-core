@@ -2,6 +2,7 @@
 //! Each request selects an ordered population from a keyed source. The
 //! evaluation set of a learned analysis is never appended to its fit.
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use n4m::{component_analysis as analysis, explain, preflight as pf};
 
 #[derive(Deserialize, Serialize)]
@@ -188,17 +189,61 @@ fn response(ids: &[String], y: &ProcedureChartTargets) -> Result<Vec<f64>> {
 fn column(ids: &[String], c: &ProcedureChartPairedSource) -> Result<Vec<i64>> {
     project(ids, &c.sample_ids, &c.values, 1)
 }
+fn evaluation_response(ids: &[String], e: &Evaluation) -> Result<Vec<f64>> {
+    let fit: BTreeSet<_> = ids.iter().collect();
+    if e.source.sample_ids.iter().any(|id| fit.contains(id)) {
+        return input("evaluation overlaps fit configurations");
+    }
+    response(&e.source.sample_ids, &e.response)
+}
+fn group_matrix(ids: &[String], group_columns: &[ProcedureChartPairedSource]) -> Result<Vec<i64>> {
+    let cols = group_columns
+        .iter()
+        .map(|c| column(ids, c))
+        .collect::<Result<Vec<_>>>()?;
+    let group_ids = (0..ids.len())
+        .flat_map(|i| cols.iter().map(move |c| c[i]))
+        .collect::<Vec<_>>();
+
+    Ok(group_ids)
+}
+fn neighbor_indices(
+    ids: &[String],
+    width: usize,
+    neighbors: &[Vec<String>],
+) -> Result<(Vec<i64>, usize)> {
+    let index = unique_ids(ids, "targets")?;
+    let k = neighbors.first().map_or(0, Vec::len);
+    if width != 1 || neighbors.len() != ids.len() || neighbors.iter().any(|v| v.len() != k) {
+        return input("expected one target and k neighbors per sample");
+    }
+    let indices = neighbors
+        .iter()
+        .flatten()
+        .map(|id| {
+            index
+                .get(id)
+                .map(|i| *i as i64)
+                .ok_or_else(|| ProcedureChartError::Input("unknown neighbor".into()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    Ok((indices, k))
+}
 fn source(s: &ProcedureChartSource) -> Result<MatrixRef<'_>> {
     s.validate()?;
     MatrixRef::row_major(&s.x, s.sample_ids.len(), s.cols).map_err(owner)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn feature_groups(group: &Option<FeatureGrouping>) -> Option<(&[i64], usize)> {
     group.as_ref().map(|g| (g.codes.as_slice(), g.count))
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn matrix(m: &n4m::Matrix) -> Value {
     json!({"rows":m.rows,"cols":m.cols,"data":m.data})
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 macro_rules! fields {
     ($result:expr, $($field:ident),+) => {{
         let mut object=serde_json::Map::new();
@@ -207,6 +252,7 @@ macro_rules! fields {
     }};
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 macro_rules! explanation {
     ($r:ident) => {json!({"attributions":$r.attributions,"n_groups":$r.n_groups,
         "predictions":matrix(&$r.predictions),"expected":matrix(&$r.expected)})};
@@ -215,17 +261,32 @@ macro_rules! explanation {
 /// Execute against the configured Methods runtime. Non-finite native
 /// statistics occupy their original positions as JSON nulls.
 pub fn run_numerical_procedure(request: &NumericalProcedure) -> Result<Value> {
-    use NumericalOperation::*;
     let ids = &request.sample_ids;
     unique_ids(ids, "scope")?;
     let s = &request.source;
     s.validate()?;
     let rows = project(ids, &s.sample_ids, &s.x, s.cols)?;
     let x = MatrixRef::row_major(&rows, ids.len(), s.cols).map_err(owner)?;
+    #[cfg(target_arch = "wasm32")]
+    let outputs = browser::execute(ids, &request.operation, x)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let outputs = execute(ids, &request.operation, x, &rows, s.cols)?;
+    Ok(json!({"sample_ids":ids,"outputs":outputs}))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn execute(
+    ids: &[String],
+    operation: &NumericalOperation,
+    x: MatrixRef<'_>,
+    rows: &[f64],
+    width: usize,
+) -> Result<Value> {
+    use NumericalOperation::*;
     let ctx = Context::new().map_err(owner)?;
     let load =
         |fitted: &Value| crate::N4mRolePipeline::from_json(&fitted.to_string()).map_err(owner);
-    let outputs = match &request.operation {
+    let outputs = match operation {
         Linear { model, groups } => {
             let r = match model {
                 LinearModel::Affine {
@@ -233,7 +294,7 @@ pub fn run_numerical_procedure(request: &NumericalProcedure) -> Result<Value> {
                     intercept,
                     reference,
                 } => {
-                    let coef = MatrixRef::row_major(coefficients, s.cols, intercept.len())
+                    let coef = MatrixRef::row_major(coefficients, width, intercept.len())
                         .map_err(owner)?;
                     explain::linear_shap(
                         &ctx,
@@ -351,11 +412,7 @@ pub fn run_numerical_procedure(request: &NumericalProcedure) -> Result<Value> {
             options.max_marginal_evaluations = *max_marginal_evaluations;
             let eval_y;
             let validation = if let Some(e) = evaluation {
-                let fit: BTreeSet<_> = ids.iter().collect();
-                if e.source.sample_ids.iter().any(|id| fit.contains(id)) {
-                    return input("evaluation overlaps fit configurations");
-                }
-                eval_y = response(&e.source.sample_ids, &e.response)?;
+                eval_y = evaluation_response(ids, e)?;
                 Some((
                     source(&e.source)?,
                     MatrixRef::row_major(&eval_y, eval_y.len(), 1).map_err(owner)?,
@@ -388,13 +445,7 @@ pub fn run_numerical_procedure(request: &NumericalProcedure) -> Result<Value> {
                 return input("mixed-effects backend unavailable (N4M_WITH_MIXEFF)");
             }
             let y = response(ids, target)?;
-            let cols = group_columns
-                .iter()
-                .map(|c| column(ids, c))
-                .collect::<Result<Vec<_>>>()?;
-            let group_ids = (0..ids.len())
-                .flat_map(|i| cols.iter().map(move |c| c[i]))
-                .collect::<Vec<_>>();
+            let group_ids = group_matrix(ids, group_columns)?;
             let mut options = analysis::MixedEffectsOptions::new().map_err(owner)?;
             options.set_reml(*reml);
             options.max_evaluations = max_evaluations.unwrap_or(options.max_evaluations);
@@ -405,18 +456,19 @@ pub fn run_numerical_procedure(request: &NumericalProcedure) -> Result<Value> {
                 x,
                 MatrixRef::row_major(&y, y.len(), 1).map_err(owner)?,
                 &group_ids,
-                cols.len(),
+                group_columns.len(),
                 &options,
             )
             .map_err(owner)?;
             json!({"beta":r.beta,"covariance":matrix(&r.covariance),"standard_errors":r.standard_errors,"variances":r.variances,
                 "diagnostics":fields!(r.diagnostics,fit_state,reason,converged,singular,boundary,optimizer_status,observations,fixed_effects,group_terms,design_rank,total_group_levels,evaluations,objective,log_likelihood,residual_df,condition_number)})
         }
-        Qualification { kernel } => kernel.run(&ctx, x, &rows, ids)?,
+        Qualification { kernel } => kernel.run(&ctx, x, rows, ids)?,
     };
-    Ok(json!({"sample_ids":ids,"outputs":outputs}))
+    Ok(outputs)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Qualification {
     fn run(&self, ctx: &Context, x: MatrixRef<'_>, rows: &[f64], ids: &[String]) -> Result<Value> {
         use Qualification::*;
@@ -436,24 +488,7 @@ impl Qualification {
                 groups,
                 categorical,
             } => {
-                let index = unique_ids(ids, "targets")?;
-                let k = neighbors.first().map_or(0, Vec::len);
-                if x.cols() != 1
-                    || neighbors.len() != ids.len()
-                    || neighbors.iter().any(|v| v.len() != k)
-                {
-                    return input("expected one target and k neighbors per sample");
-                }
-                let indices = neighbors
-                    .iter()
-                    .flatten()
-                    .map(|id| {
-                        index
-                            .get(id)
-                            .map(|i| *i as i64)
-                            .ok_or_else(|| ProcedureChartError::Input("unknown neighbor".into()))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let (indices, k) = neighbor_indices(ids, x.cols(), neighbors)?;
                 let groups = groups.as_ref().map(|g| column(ids, g)).transpose()?;
                 let r = pf::local_contrast(
                     ctx,
@@ -540,6 +575,7 @@ impl Qualification {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pairs(r: pf::TolerancePairs) -> Value {
     fields!(
         r,
@@ -551,3 +587,7 @@ fn pairs(r: pf::TolerancePairs) -> Value {
         candidate_pairs
     )
 }
+
+#[cfg(target_arch = "wasm32")]
+#[path = "../../../wasm-native/src/analysis.rs"]
+mod browser;

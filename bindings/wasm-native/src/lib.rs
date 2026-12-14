@@ -1881,3 +1881,13 @@ impl N4aStreamWriter {
         Ok(())
     }
 }
+
+// Mount exactly the product controllers and scheduler used by the CPU host.
+// The browser supplies the Methods role calls in a separate Emscripten heap.
+#[cfg(target_arch = "wasm32")]
+extern crate self as n4m;
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code, unused_imports)]
+mod bridge;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use bridge::*;

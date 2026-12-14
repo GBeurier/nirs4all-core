@@ -49,7 +49,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use dag_ml_core as dag;
-use n4m::roles::{self, MethodKind, ResultEntryKind};
+use n4m::roles;
+#[cfg(not(target_arch = "wasm32"))]
+use n4m::roles::{MethodKind, ResultEntryKind};
 use n4m::{Context, MatrixRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -65,6 +67,14 @@ use crate::n4a_physical::N4aMemoryBudget;
 pub mod numerical_procedure;
 pub use numerical_procedure::{run_numerical_procedure, NumericalProcedure};
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn procedure_outputs(result: &roles::MethodResult) -> Result<Vec<dag::ProcedureOutput>> {
+    crate::bridge::procedure_outputs(result).map_err(owner)
+}
+#[cfg(target_arch = "wasm32")]
+fn procedure_chart_runtime() -> Result<ProcedureChartRuntime> {
+    crate::bridge::procedure_chart_runtime().map_err(owner)
+}
 /// Default identity of the Rust chart controller. A recipe names the controller
 /// in its chart steps' `metadata.controller_id`; the host takes that name.
 pub const METHODS_PROCEDURE_CHART_CONTROLLER_ID: &str = "controller:methods.rust.diagnostic-chart";
@@ -425,6 +435,7 @@ pub struct ProcedureChartRuntime {
 }
 
 /// The Methods runtime this process executes, in the signed chart form.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn procedure_chart_runtime() -> Result<ProcedureChartRuntime> {
     let attested = crate::methods_runtime_attestation().map_err(owner)?;
     let identity = attested.runtime;
@@ -496,21 +507,27 @@ fn run_typed_procedure(
 ) -> Result<Vec<dag::ProcedureOutput>> {
     let method_id =
         crate::methods_contracts::n4m_terminal_procedure_method_id(operator).map_err(owner)?;
-    let info = roles::method_info(method_id).map_err(owner)?;
-    if info.kind != MethodKind::Procedure {
-        return input(format!("`{method_id}` is not a Methods procedure"));
-    }
-    if operands.draws.is_some()
-        && info.input(roles::FitInput::Draws) == roles::InputRequirement::None
-    {
-        return input("procedure does not accept recorded draws");
-    }
     let ctx = Context::new().map_err(owner)?;
-    let values = params
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
-    let params = crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let params = {
+        let info = roles::method_info(method_id).map_err(owner)?;
+        if info.kind != MethodKind::Procedure {
+            return input(format!("`{method_id}` is not a Methods procedure"));
+        }
+        if operands.draws.is_some()
+            && info.input(roles::FitInput::Draws) == roles::InputRequirement::None
+        {
+            return input("procedure does not accept recorded draws");
+        }
+        let values = params
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<serde_json::Map<_, _>>();
+        crate::n4m_roles::n4m_params(&ctx, &info, &values).map_err(owner)?
+    };
+    #[cfg(target_arch = "wasm32")]
+    let params =
+        roles::procedure_params(method_id, params, operands.draws.is_some()).map_err(owner)?;
     let matrix = MatrixRef::row_major(x, rows, cols).map_err(owner)?;
     let draws = operands
         .draws
@@ -541,6 +558,7 @@ fn run_typed_procedure(
     procedure_outputs(&result)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn procedure_outputs(result: &roles::MethodResult) -> Result<Vec<dag::ProcedureOutput>> {
     result
         .entries()

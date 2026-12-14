@@ -146,6 +146,7 @@ pub(super) fn validate_methods_pls_descriptor_against_params(
 /// callers cannot supply JSON metadata or capability claims. Controller,
 /// storage algorithm, required capabilities and controller-specific
 /// dimensions are checked before a descriptor is returned.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect_methods_native_predictor_bytes_v1(
     owner_controller: &dag_ml_core::ControllerId,
     payload: &[u8],
@@ -201,6 +202,8 @@ pub fn inspect_methods_native_predictor_bytes_v1(
     Ok(descriptor)
 }
 
+#[cfg(target_arch = "wasm32")]
+use crate::bridge::inspect_methods_native_predictor_bytes_v1;
 mod pls_controller {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -355,7 +358,9 @@ mod pls_controller {
                 "portable Methods PLS {operation} failed: {error}"
             ))
         }
-
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    impl MethodsPlsController {
         fn fit(task: &NodeTask, data: &NumericViewData) -> Result<(Context, Model)> {
             let context =
                 Context::new().map_err(|error| Self::native_error("context_create", error))?;
@@ -520,6 +525,7 @@ mod pls_controller {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     impl RuntimeController for MethodsPlsController {
         fn controller_id(&self) -> &ControllerId {
             &self.id

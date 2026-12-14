@@ -110,6 +110,15 @@ thread_local! {
 }
 
 /// Run one native Methods operator call under the operator-only clock.
+#[cfg(target_arch = "wasm32")]
+fn operator_clock<T>(call: impl FnOnce() -> T) -> T {
+    let start = js_sys::Date::now();
+    let value = call();
+    let elapsed = ((js_sys::Date::now() - start) * 1_000_000.) as u64;
+    OPERATOR_NS.with(|clock| clock.set(clock.get().saturating_add(elapsed)));
+    value
+}
+#[cfg(not(target_arch = "wasm32"))]
 fn operator_clock<T>(call: impl FnOnce() -> T) -> T {
     let started = std::time::Instant::now();
     let value = call();
@@ -793,6 +802,13 @@ impl NodeMethod {
 
     /// Replay integrity: every explicit node parameter must equal the value
     /// resolved inside the imported state.
+    #[cfg(target_arch = "wasm32")]
+    fn check_imported(&self, _: &Context, estimator: &Estimator) -> Result<()> {
+        estimator
+            .check(&self.method_id, &self.params)
+            .map_err(|e| native_error("imported parameters", e))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     fn check_imported(&self, context: &Context, estimator: &Estimator) -> Result<()> {
         let imported_id = estimator
             .method_id()
@@ -1735,6 +1751,15 @@ impl MethodsEstimatorController {
                         // Single-origin rows inherit their origin's targets.
                         (fit.y.clone(), None)
                     };
+                    #[cfg(target_arch = "wasm32")]
+                    if crate::bridge::observing() {
+                        crate::bridge::call("augmentation",&[serde_json::json!({
+                            "methodId":method_id,"seed":params.get("seed"),"nodeId":node_id,
+                            "phase":task.phase,"foldId":task.fold_id,"calibrationIds":fit.sample_ids,
+                            "evaluationIds":features.prediction.as_ref().map(|p|&p.sample_ids),
+                            "mixing":mixing
+                        }).to_string().into(),matrix(&x)?.into(), y.as_ref().map(matrix).transpose()?.map(Into::into).unwrap_or_default()]).map_err(invalid)?;
+                    }
                     let generated = dag_ml_core::runtime::generated_sample_ids(
                         node_id,
                         &fit.sample_ids,
@@ -6504,6 +6529,7 @@ fn retain_feature_store(
 /// becomes `{"train_augmentation": <declared>, "methodId", "params"}`; the
 /// declared recipe stays the canonical identity. No numerical operation or
 /// estimator fit occurs here.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preflight_methods_feature_graph(
     recipe: &[serde_json::Value],
     candidates: &[BTreeMap<String, serde_json::Value>],
@@ -6516,6 +6542,7 @@ pub fn preflight_methods_feature_graph(
 }
 
 /// The declared profile selects the terminal role; the live manifest validates it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preflight_methods_feature_graph_for(
     profile: &str,
     recipe: &[serde_json::Value],

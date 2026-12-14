@@ -72,6 +72,8 @@ impl StackRecipe {
         };
         let mut request =
             crate::methods_contracts::lower_native_pipeline(facts, &first, &manifests)?;
+        #[cfg(target_arch = "wasm32")]
+        crate::bridge::browser_options(&mut request, facts.declared_folds.is_empty())?;
         let old = &request.graph.nodes[0];
         let meta = "model:ridge";
         for (i, step) in self.bases.iter().enumerate() {
@@ -149,6 +151,8 @@ impl StackRecipe {
             .metadata
             .insert("native_stack_recipe".into(), json!(self));
         request.options.outputs[0].node_id = request.graph.nodes.last().unwrap().id.clone();
+        #[cfg(target_arch = "wasm32")]
+        crate::bridge::browser_options(&mut request, facts.declared_folds.is_empty())?;
         request.request_fingerprint = request.compute_fingerprint().map_err(|e| e.to_string())?;
         request.validate().map_err(|e| e.to_string())?;
         Ok(request)
@@ -165,10 +169,8 @@ pub fn run_stack(
 ) -> Result<Value, String> {
     let input: Input =
         serde::Deserialize::deserialize(record).map_err(|e: serde_json::Error| e.to_string())?;
-    let (dataset, _) = nirs4all_io_crate::core::public_dataset::masked_matrix_dataset_package(
-        &input.dataset,
-        source_id,
-    )?;
+    let (dataset, _) =
+        nirs4all_io_core::public_dataset::masked_matrix_dataset_package(&input.dataset, source_id)?;
     let provider = DatasetPackageMethodsProvider::for_operation(
         &dataset,
         source_id,
@@ -186,6 +188,7 @@ pub fn run_stack(
 
 /// Export an eligible stack as a single native predictor. Prediction through
 /// the original graph remains available and keeps its exact operation order.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_stack_affine(record: &Value, library: &Path) -> Result<Vec<u8>, String> {
     let package = validate_pipeline(record)?;
     let stack: StackRecipe =
@@ -194,6 +197,7 @@ pub fn export_stack_affine(record: &Value, library: &Path) -> Result<Vec<u8>, St
     compress(&stack, &package).map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn compress(
     stack: &StackRecipe,
     package: &PortablePredictorPackage,
