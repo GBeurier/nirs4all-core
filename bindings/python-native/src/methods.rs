@@ -311,6 +311,13 @@ impl<P: RuntimeDataProvider> MethodsInputProvider<P> {
 }
 
 impl<P: RuntimeDataProvider> RuntimeDataProvider for MethodsInputProvider<P> {
+    fn refit_sample_ids(
+        &self,
+        binding: &DataBinding,
+    ) -> dag_ml_core::Result<Option<Vec<SampleId>>> {
+        self.inner.refit_sample_ids(binding)
+    }
+
     fn discard_view(&self, handle: &HandleRef) -> dag_ml_core::Result<()> {
         self.inner.discard_view(handle)
     }
@@ -2529,6 +2536,7 @@ fn cv_refit_options(
     resource_limits_json = None,
     refit = true,
     refit_top_k = 1,
+    host_manifests_json=None, op_callback=None, training_sample_ids=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn run_cv_refit_methods_in_process<'py>(
@@ -2541,6 +2549,9 @@ pub fn run_cv_refit_methods_in_process<'py>(
     resource_limits_json: Option<&str>,
     refit: bool,
     refit_top_k: usize,
+    host_manifests_json: Option<&str>,
+    op_callback: Option<Py<PyAny>>,
+    training_sample_ids: Option<Vec<String>>,
 ) -> PyResult<(String, Bound<'py, pyo3::types::PyDict>)> {
     use pyo3::types::{PyBytes, PyDict};
 
@@ -2548,87 +2559,174 @@ pub fn run_cv_refit_methods_in_process<'py>(
         cv_refit_options(selection_metric, resource_limits_json, refit, refit_top_k)?;
     let runtime =
         runtime_from_source(std::path::Path::new(methods_library_path)).map_err(py_core_error)?;
-    let controller_registry = dag_ml_core::derive_host_controller_registry(
-        &nirs4all::methods::methods_estimator_host_controller_specs(&runtime)
-            .map_err(py_core_error)?,
-    )
-    .map_err(py_core_error)?;
+    let mut controller_registry =
+        nirs4all::methods::methods_estimator_controller_registry(&runtime)
+            .map_err(py_core_error)?;
+    let mut hosts = BTreeSet::new();
+    if let Some(json) = host_manifests_json {
+        for manifest in
+            parse_strict_json::<Vec<dag_ml_core::ControllerManifest>>(json, "host controllers")?
+        {
+            hosts.insert(manifest.controller_id.clone());
+            controller_registry
+                .register(manifest)
+                .map_err(py_core_error)?;
+        }
+    }
+    if hosts.is_empty() == op_callback.is_some() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "host manifests and operator callback must be supplied together",
+        ));
+    }
     let envelope: ExternalDataPlanEnvelope =
         strict_json_input(envelope_json).map_err(py_serde_error)?;
-    let campaign = compile_cv_refit_campaign(dsl_json, envelope, &controller_registry)
-        .map_err(py_core_error)?;
-    nirs4all::methods::validate_methods_classification_plan(&campaign.plan)
-        .map_err(py_core_error)?;
-    require_native_methods_controllers(&campaign.plan, "native Methods CV/REFIT")
-        .map_err(py_core_error)?;
-    let bindings = campaign
-        .plan
-        .node_plans
-        .values()
-        .flat_map(|node_plan| node_plan.data_bindings.iter().cloned())
-        .collect::<Vec<_>>();
+    use dag_ml_core::{
+        build_explicit_phase_plan, parse_pipeline_dsl_json, ExplicitPhaseDataProvider, Phase,
+        RunContext, SequentialScheduler,
+    };
     let raw = parse_strict_json::<BTreeMap<String, MethodsTrainingInputJson>>(
         methods_inputs_json,
-        "native Methods CV/REFIT input map",
+        "native Methods input map",
     )?;
-    let (inputs, operands) = prepare_inputs(raw, false, &bindings, |_| {
-        campaign.envelope.coordinator_relations.as_ref()
-    })
-    .map_err(py_core_error)?;
-    let data_provider = MethodsInputProvider::new(
-        InMemoryDataProvider::with_envelope(
-            ControllerId::new("controller:data.provider").map_err(py_core_error)?,
-            campaign.envelope.clone(),
+    let owner = ControllerId::new("controller:data.provider").map_err(py_core_error)?;
+    enum Campaign {
+        Full(Box<dag_ml_core::ExecutionPlan>, Vec<SampleId>),
+        Cv(Box<dag_ml_core::cv_refit::CvRefitCampaign>),
+    }
+    let campaign = if let Some(ids) = training_sample_ids {
+        if !refit || refit_top_k != 1 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "explicit training ids require a single full refit",
+            ));
+        }
+        let training = ids
+            .into_iter()
+            .map(SampleId::new)
+            .collect::<dag_ml_core::Result<Vec<_>>>()
+            .map_err(py_core_error)?;
+        let dsl = parse_pipeline_dsl_json(dsl_json.as_bytes()).map_err(py_core_error)?;
+        let plan = build_explicit_phase_plan(
+            &dsl,
+            &envelope,
+            &controller_registry,
+            Phase::Refit,
+            Some(&training),
         )
-        .map_err(py_core_error)?,
-        &bindings,
-        inputs,
+        .map_err(py_core_error)?;
+        Campaign::Full(Box::new(plan), training)
+    } else {
+        Campaign::Cv(Box::new(
+            compile_cv_refit_campaign(dsl_json, envelope.clone(), &controller_registry)
+                .map_err(py_core_error)?,
+        ))
+    };
+    let plan = match &campaign {
+        Campaign::Full(plan, _) => plan.as_ref(),
+        Campaign::Cv(cv) => &cv.plan,
+    };
+    let relations = envelope.coordinator_relations.as_ref();
+    nirs4all::methods::validate_methods_classification_plan(plan).map_err(py_core_error)?;
+    // Before host registration the compiler registry contains only Core
+    // controllers, including the stateless, evaluation-only feature join.
+    let bindings = plan
+        .node_plans
+        .values()
+        .flat_map(|node| node.data_bindings.iter().cloned())
+        .collect::<Vec<_>>();
+    let (inputs, operands) =
+        prepare_inputs(raw, false, &bindings, |_| relations).map_err(py_core_error)?;
+    let mut runtime_controllers = RuntimeControllerRegistry::new();
+    let store = nirs4all::methods::register_host_feature_store(
+        &mut runtime_controllers,
+        runtime,
+        operands,
+        None,
+        relations,
+        Some(&plan.graph_plan.graph),
     )
     .map_err(py_core_error)?;
-    let mut runtime_controllers = RuntimeControllerRegistry::new();
-    nirs4all::methods::register_methods_with_operands(&mut runtime_controllers, runtime, operands)
-        .map_err(py_core_error)?;
+    if let Some(callback) = op_callback {
+        for id in &hosts {
+            runtime_controllers
+                .register(Box::new(HostOperator {
+                    id: id.clone(),
+                    store: store.clone(),
+                    callback: callback.clone_ref(py),
+                }))
+                .map_err(py_core_error)?;
+        }
+    }
 
-    let (run, payloads) = py
-            .detach(move || {
-                let run = execute_cv_refit(
-                    &campaign,
-                    &runtime_controllers,
-                    &data_provider,
-                    metric,
-                    resource_limits,
-                    refit,
-                    refit_top_k,
-                    campaign.plan.campaign.root_seed.unwrap_or(0),
-                )?;
-                let payloads = run
-                    .refit_artifacts
-                    .iter()
-                    .map(|record| {
-                        let payload = runtime_controllers
-                            .get(&record.controller_id)
-                            .ok_or_else(|| {
-                                CoreDagMlError::RuntimeValidation(format!(
-                                    "REFIT artifact `{}` has no registered native controller `{}`",
-                                    record.artifact.id, record.controller_id
-                                ))
-                            })?
-                            .export_artifact_payload(&record.artifact.id)?
-                            .ok_or_else(|| {
-                                CoreDagMlError::RuntimeValidation(format!(
-                                    "native controller `{}` exported no payload for REFIT artifact `{}`",
-                                    record.controller_id, record.artifact.id
-                                ))
-                            })?;
-                        Ok((record.artifact.id.to_string(), payload))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, CoreDagMlError>>()?;
-                Ok::<_, CoreDagMlError>((run, payloads))
-            })
-            .map_err(py_core_error)?;
-    let mut payload = run.payload;
-    payload["refit_artifacts"] =
-        serde_json::to_value(&run.refit_artifacts).map_err(py_serde_error)?;
+    let (payload, payloads) = py
+        .detach(move || {
+            let mut payloads = BTreeMap::new();
+            let mut capture = |id: &ControllerId,
+                               artifact: &dag_ml_core::ArtifactRef|
+             -> dag_ml_core::Result<()> {
+                if !hosts.contains(id) {
+                    let controller = runtime_controllers.get(id).ok_or_else(|| {
+                        CoreDagMlError::RuntimeValidation(format!("missing REFIT controller {id}"))
+                    })?;
+                    let payload = controller
+                        .export_artifact_payload(&artifact.id)?
+                        .ok_or_else(|| {
+                            CoreDagMlError::RuntimeValidation(format!(
+                                "native controller {id} exported no payload for REFIT artifact {}",
+                                artifact.id
+                            ))
+                        })?;
+                    payloads.insert(artifact.id.to_string(), payload);
+                }
+                Ok(())
+            };
+            let payload = match campaign {
+                Campaign::Full(plan, training) => {
+                    let raw = ExplicitPhaseDataProvider::new(owner, envelope, Some(training))?;
+                    let provider = MethodsInputProvider::new(raw, &bindings, inputs)?;
+                    let mut context = RunContext::new(
+                        RunId::new(format!("run:{}:refit", plan.id))?,
+                        plan.campaign.root_seed,
+                    );
+                    context.resource_limits = resource_limits;
+                    let results = SequentialScheduler.execute_campaign_phase_with_data_provider(
+                        &plan,
+                        &runtime_controllers,
+                        &provider,
+                        &mut context,
+                        Phase::Refit,
+                    )?;
+                    for result in &results {
+                        for artifact in &result.artifacts {
+                            capture(&plan.node_plans[&result.node_id].controller_id, artifact)?;
+                        }
+                    }
+                    let scores = context.build_score_set(plan.id.clone(), None);
+                    serde_json::json!({"node_results":results,"scores":scores,"phase":Phase::Refit})
+                }
+                Campaign::Cv(campaign) => {
+                    let raw = InMemoryDataProvider::with_envelope(owner, envelope)?;
+                    let provider = MethodsInputProvider::new(raw, &bindings, inputs)?;
+                    let run = execute_cv_refit(
+                        &campaign,
+                        &runtime_controllers,
+                        &provider,
+                        metric,
+                        resource_limits,
+                        refit,
+                        refit_top_k,
+                        campaign.plan.campaign.root_seed.unwrap_or(0),
+                    )?;
+                    for record in &run.refit_artifacts {
+                        capture(&record.controller_id, &record.artifact)?;
+                    }
+                    let mut payload = run.payload;
+                    payload["refit_artifacts"] = serde_json::to_value(&run.refit_artifacts)?;
+                    payload
+                }
+            };
+            Ok::<_, CoreDagMlError>((payload, payloads))
+        })
+        .map_err(py_core_error)?;
     let refit_payloads = PyDict::new(py);
     for (artifact_id, bytes) in payloads {
         refit_payloads.set_item(artifact_id, PyBytes::new(py, &bytes))?;
@@ -2637,6 +2735,135 @@ pub fn run_cv_refit_methods_in_process<'py>(
         serde_json::to_string(&payload).map_err(py_serde_error)?,
         refit_payloads,
     ))
+}
+
+struct HostOperator {
+    id: ControllerId,
+    store: nirs4all::methods::FeatureStore,
+    callback: Py<PyAny>,
+}
+
+impl dag_ml_core::RuntimeController for HostOperator {
+    fn controller_id(&self) -> &ControllerId {
+        &self.id
+    }
+    fn invoke(&self, _: &dag_ml_core::NodeTask) -> Result<dag_ml_core::NodeResult, CoreDagMlError> {
+        Err(CoreDagMlError::RuntimeValidation(
+            "mixed host operator requires scheduler data".into(),
+        ))
+    }
+    fn invoke_with_data_provider(
+        &self,
+        task: &dag_ml_core::NodeTask,
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<dag_ml_core::NodeResult, CoreDagMlError> {
+        self.store
+            .invoke_host(task, provider, |fit, prediction, columns| {
+                Python::attach(|py| {
+                    fn view(rows: &NumericView) -> (&[SampleId], &[f64], usize) {
+                        (&rows.sample_ids, &rows.x.values, rows.x.cols)
+                    }
+                    let result = self.callback.bind(py).call1((
+                        pythonize::pythonize(py, task)?,
+                        pythonize::pythonize(py, &view(fit))?,
+                        pythonize::pythonize(py, &prediction.map(view))?,
+                        columns,
+                    ))?;
+                    type Matrix = (Vec<f64>, usize, usize);
+                    type Response = (
+                        dag_ml_core::NodeResult,
+                        Option<(Matrix, Option<Matrix>, bool)>,
+                    );
+                    let (node, output): Response = pythonize::depythonize(&result)?;
+                    let numeric = |(values, rows, cols)| NumericMatrix { values, rows, cols };
+                    Ok::<_, PyErr>((
+                        node,
+                        output.map(|(fit, prediction, column_aligned)| {
+                            nirs4all::methods::HostTransform {
+                                fit: numeric(fit),
+                                prediction: prediction.map(numeric),
+                                column_aligned,
+                            }
+                        }),
+                    ))
+                })
+                .map_err(|error| {
+                    CoreDagMlError::RuntimeValidation(format!(
+                        "host operator {}: {error}",
+                        task.node_plan.node_id
+                    ))
+                })
+            })
+    }
+}
+/// Execute the public IO-backed workflow without a CLI or a Python node callback.
+#[pyfunction]
+fn run_pipeline_json(
+    py: Python<'_>,
+    request: &str,
+    source_id: &str,
+    library: &str,
+    run_id: &str,
+) -> PyResult<String> {
+    let record = parse_strict_json(request, "pipeline request")?;
+    let output = py
+        .detach(|| {
+            nirs4all::pipeline_workflow::run_pipeline(&record, source_id, library.as_ref(), run_id)
+        })
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    serialize_json(&output)
+}
+
+#[pyfunction]
+fn predict_pipeline_json(
+    py: Python<'_>,
+    request: &str,
+    library: &str,
+    run_id: &str,
+) -> PyResult<String> {
+    let record = parse_strict_json(request, "pipeline prediction")?;
+    let output = py
+        .detach(|| nirs4all::pipeline_workflow::predict_pipeline(&record, library.as_ref(), run_id))
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    serialize_json(&output)
+}
+
+#[pyfunction]
+fn run_procedure_json(
+    py: Python<'_>,
+    source: &str,
+    operation: &str,
+    library: &str,
+    package_id: &str,
+) -> PyResult<String> {
+    let source = parse_strict_json(source, "procedure source")?;
+    let operation = parse_strict_json(operation, "procedure operation")?;
+    runtime_from_source(library.as_ref()).map_err(py_core_error)?;
+    let result = py
+        .detach(|| nirs4all::procedure_charts::run_procedure(&source, &operation, package_id))
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+    serialize_json(&result.record)
+}
+
+/// Project native augmentation lineage to the identities minted by DAG.
+#[pyfunction]
+fn generated_sample_ids_json(node_id: &str, parents: &str, mixing: &str) -> PyResult<String> {
+    let parents: Vec<SampleId> = parse_strict_json(parents, "parents")?;
+    let mixing: Option<Vec<dag_ml_core::runtime::AugmentationMix>> =
+        parse_strict_json(mixing, "mixing")?;
+    if mixing
+        .as_ref()
+        .is_some_and(|rows| rows.len() != parents.len())
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "mixing count differs from parent count",
+        ));
+    }
+    let node = dag_ml_core::NodeId::new(node_id).map_err(py_core_error)?;
+    serialize_json(
+        &dag_ml_core::runtime::generated_sample_ids(&node, &parents, mixing.as_deref())
+            .map_err(py_core_error)?,
+    )
 }
 
 #[pyfunction]
@@ -2775,6 +3002,10 @@ fn py_core_error(error: CoreDagMlError) -> PyErr {
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(run_pipeline_json, module)?)?;
+    module.add_function(wrap_pyfunction!(predict_pipeline_json, module)?)?;
+    module.add_function(wrap_pyfunction!(run_procedure_json, module)?)?;
+    module.add_function(wrap_pyfunction!(generated_sample_ids_json, module)?)?;
     module.add_class::<TrainingResult>()?;
     module.add_class::<MethodsTerminalPredictionReceipt>()?;
     module.add_class::<MethodsTerminalPredictionResult>()?;

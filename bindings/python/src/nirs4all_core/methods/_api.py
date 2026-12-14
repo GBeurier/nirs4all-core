@@ -13,6 +13,10 @@ from dag_ml import (
 )
 
 from .._native import (
+    run_pipeline_json,
+    predict_pipeline_json,
+    run_procedure_json,
+    generated_sample_ids_json,
     run_cv_refit_methods_in_process,
     validate_methods_plan_json,
     MethodsTerminalPredictionReceipt,

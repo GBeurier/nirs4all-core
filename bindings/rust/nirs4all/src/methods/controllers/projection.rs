@@ -71,6 +71,20 @@ impl Layout {
         Ok(layout)
     }
 
+    pub(super) fn host_output(&self, aligned: bool) -> Result<Self> {
+        if !self.paired.is_empty() {
+            return Err(invalid(
+                "host transform cannot transport a paired transfer domain",
+            ));
+        }
+        let mut layout = self.clone();
+        if !aligned {
+            layout.columns = None;
+            layout.blocks = None;
+        }
+        Ok(layout)
+    }
+
     pub fn transformed(
         &self,
         method: &NativeMethod,

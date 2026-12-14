@@ -19,7 +19,8 @@ fn materialize(rows: &NumericView) -> OperationRows {
 
 /// Live data handles for public non-predictor results. Read each terminal
 /// handle before its scheduler run lease expires.
-pub(crate) struct FeatureStore(pub(super) Arc<SharedState>);
+#[derive(Clone)]
+pub struct FeatureStore(pub(super) Arc<SharedState>);
 
 impl FeatureStore {
     /// The terminal input is the authorized REFIT handle, after filters,
@@ -252,7 +253,7 @@ impl FeatureStore {
                     .lock()
                     .map_err(|_| lock_poisoned("feature store"))?
                     .get(&handle.handle)
-                    .map(|(_, f)| f.clone())
+                    .map(|(_, _, f)| f.clone())
                     .ok_or_else(|| DagMlError::RuntimeValidation("missing terminal data".into()))?;
                 let rows = &features.fit;
                 if let Some(step) = recipe.procedure() {
@@ -314,5 +315,96 @@ impl FeatureStore {
             }
         }
         Ok(blocks)
+    }
+}
+
+/// Feature changes returned by a host transformer, in the supplied view order.
+pub struct HostTransform {
+    pub fit: NumericMatrix,
+    pub prediction: Option<NumericMatrix>,
+    pub column_aligned: bool,
+}
+
+impl FeatureStore {
+    /// Lend the current scheduler partitions to a host controller, retaining
+    /// ownership of targets, identity, feature handles and run lifetime here.
+    pub fn invoke_host(
+        &self,
+        task: &NodeTask,
+        provider: &dyn RuntimeDataProvider,
+        callback: impl FnOnce(
+            &NumericView,
+            Option<&NumericView>,
+            Option<&[String]>,
+        ) -> Result<(NodeResult, Option<HostTransform>)>,
+    ) -> Result<NodeResult> {
+        let input = self.0.input_features(task, provider, false)?;
+        if input.mixed_targets
+            || input.fit_scoring.as_ref().is_some_and(|raw| {
+                self.0.children.is_empty() || !input.fit.sample_ids.starts_with(&raw.sample_ids)
+            })
+        {
+            return Err(DagMlError::RuntimeValidation("host controller requires distinct support for augmented fit and scoring populations".into()));
+        }
+        let (mut result, output) = callback(
+            &input.fit,
+            input.prediction.as_ref(),
+            input.layout.columns.as_deref(),
+        )?;
+        if let Some(output) = output {
+            let width = output.fit.cols;
+            let aligned = output.column_aligned && input.fit.x.cols == width;
+            let project = |view: &NumericView, x: NumericMatrix| {
+                x.validate("host transform")?;
+                if x.rows != view.sample_ids.len() || x.cols != width {
+                    return Err(DagMlError::RuntimeValidation(
+                        "host transform changed sample count or prediction width".into(),
+                    ));
+                }
+                Ok(with_features(view, x))
+            };
+            let fit = project(&input.fit, output.fit)?;
+            let fit_scoring = input.fit_scoring.as_ref().map(|raw| {
+                let mut keep = vec![true; raw.sample_ids.len()];
+                keep.resize(fit.sample_ids.len(), false);
+                keep_rows(&fit, &keep)
+            });
+            let features = FeatureSet {
+                layout: input.layout.host_output(aligned)?,
+                fit,
+                prediction: match (&input.prediction, output.prediction) {
+                    (Some(view), Some(x)) => Some(project(view, x)?),
+                    (None, None) => None,
+                    _ => {
+                        return Err(DagMlError::RuntimeValidation(
+                            "host transform changed validation partition".into(),
+                        ))
+                    }
+                },
+                fit_scoring,
+                mixed_targets: false,
+            };
+            let handle = self.0.next_handle.fetch_add(1, Ordering::SeqCst) + 1;
+            for value in result
+                .outputs
+                .values_mut()
+                .filter(|v| v.kind == HandleKind::Data)
+            {
+                value.handle = handle;
+            }
+            self.0
+                .features
+                .lock()
+                .map_err(|_| lock_poisoned("feature store"))?
+                .insert(
+                    handle,
+                    (
+                        task.run_id.clone(),
+                        task.node_plan.controller_id.clone(),
+                        Arc::new(features),
+                    ),
+                );
+        }
+        Ok(result)
     }
 }

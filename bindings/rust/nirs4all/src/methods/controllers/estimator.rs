@@ -244,7 +244,33 @@ pub(crate) fn register_feature_store(
     operands: MethodsOperandBindings,
     prediction_names: Option<Vec<String>>,
 ) -> Result<FeatureStore> {
+    register_host_feature_store(registry, runtime, operands, prediction_names, None, None)
+}
+
+/// Bind already materialized host observations to their physical parents.
+/// The scheduler still selects the physical fold. Children never enter a
+/// validation view or replace the raw population used for model selection.
+pub fn register_host_feature_store(
+    registry: &mut RuntimeControllerRegistry,
+    runtime: MethodsRuntime,
+    operands: MethodsOperandBindings,
+    prediction_names: Option<Vec<String>>,
+    relations: Option<&dag_ml_core::SampleRelationSet>,
+    graph: Option<&dag_ml_core::GraphSpec>,
+) -> Result<FeatureStore> {
+    let mut children = Vec::new();
+    if let Some(relations) = relations {
+        for row in &relations.records {
+            if row.is_augmented && !row.excluded {
+                children.push((
+                    dag_ml_core::SampleId::new(row.observation_id.as_str())?,
+                    row.sample_id.clone(),
+                ));
+            }
+        }
+    }
     let shared = Arc::new(SharedState {
+        children,
         prediction_names,
         operands,
         catalog: NativeCatalog::live()?,
@@ -276,6 +302,21 @@ pub(crate) fn register_feature_store(
     }
     registry.register(Box::new(MethodsFeatureJoinController {
         id: ControllerId::new(METHODS_FEATURE_JOIN_CONTROLLER)?,
+        host_ports: graph
+            .into_iter()
+            .flat_map(|graph| graph.nodes.iter())
+            .filter(|node| node.kind == dag_ml_core::NodeKind::FeatureJoin)
+            .map(|node| {
+                (
+                    node.id.clone(),
+                    node.ports
+                        .inputs
+                        .iter()
+                        .map(|port| port.name.clone())
+                        .collect(),
+                )
+            })
+            .collect(),
         shared: shared.clone(),
     }))?;
     Ok(FeatureStore(shared))
@@ -364,17 +405,149 @@ struct FeatureSet {
     mixed_targets: bool,
 }
 
+impl SharedState {
+    fn layout(&self, binding: &dag_ml_core::DataBinding, rows: &NumericView) -> Result<Layout> {
+        let key = dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name);
+        let data = self.operands.get(&key).cloned().unwrap_or_default();
+        Layout::raw(data, rows)
+    }
+
+    fn input_features(
+        &self,
+        task: &NodeTask,
+        provider: &dyn RuntimeDataProvider,
+        feature_only: bool,
+    ) -> Result<Arc<FeatureSet>> {
+        if task
+            .node_plan
+            .data_bindings
+            .iter()
+            .any(|binding| binding.input_name == "x")
+        {
+            let mut request = MethodsPlsController::request(task, provider, "x", feature_only)?;
+            if task.phase == Phase::Refit && request.binding.view_policy.include_refit_test_view {
+                request.prediction_view = task.data_views.get("data:x:test").cloned();
+            }
+            let mut parents = Vec::new();
+            if !self.children.is_empty()
+                && request.fit_view.include_augmented
+                && matches!(task.phase, Phase::FitCv | Phase::Refit)
+            {
+                let ids = request.fit_view.sample_ids.as_mut().ok_or_else(|| {
+                    DagMlError::RuntimeValidation("missing physical training ids".into())
+                })?;
+                let physical = ids.iter().cloned().collect::<BTreeSet<_>>();
+                let selected = request
+                    .fit_view
+                    .extra
+                    .get("augmented_cv_train_prediction_ids")
+                    .map(|v| serde_json::from_value::<BTreeSet<dag_ml_core::SampleId>>(v.clone()))
+                    .transpose()?;
+                for (id, parent) in &self.children {
+                    if physical.contains(parent)
+                        && selected.as_ref().is_none_or(|allowed| allowed.contains(id))
+                    {
+                        ids.push(id.clone());
+                        parents.push(parent.clone());
+                    }
+                }
+            }
+            provider.preflight_numeric_view(&request)?;
+            let mut data = provider.numeric_view(&request)?;
+            if request.feature_only && request.identity.is_none() {
+                data.fit.y = None;
+                data.fit.y_validity_masks = None;
+                data.fit.target_names.clear();
+            }
+            data.validate_for(&request)?;
+            let mut layout = self.layout(&request.binding, &data.fit)?;
+            let fit_scoring = if parents.is_empty() {
+                None
+            } else {
+                let base = data.fit.sample_ids.len() - parents.len();
+                layout.append(&data.fit.sample_ids[base..], &parents);
+                let mut keep = vec![true; base];
+                keep.resize(data.fit.sample_ids.len(), false);
+                Some(keep_rows(&data.fit, &keep))
+            };
+            return Ok(Arc::new(FeatureSet {
+                layout,
+                fit: data.fit,
+                prediction: data.prediction,
+                fit_scoring,
+                mixed_targets: false,
+            }));
+        }
+        let node_id = &task.node_plan.node_id;
+        let handle = task
+            .input_handles
+            .get("data:x")
+            .filter(|handle| handle.kind == HandleKind::Data)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "native Methods estimator node `{node_id}` requires a data binding or an upstream n4m data output on `x`"
+                ))
+            })?;
+        let features = self
+            .features
+            .lock()
+            .map_err(|_| lock_poisoned("feature store"))?
+            .get(&handle.handle)
+            .filter(|(run, owner, _)| run == &task.run_id && owner == &handle.owner_controller)
+            .map(|(_, _, features)| Arc::clone(features))
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(format!(
+                    "native Methods estimator node `{node_id}` input handle {} is not in this registration's feature store",
+                    handle.handle
+                ))
+            })?;
+        let fit_view_ids = task
+            .data_views
+            .get("data:x")
+            .and_then(|view| view.sample_ids.as_ref())
+            .map(|ids| ids.iter().collect::<BTreeSet<_>>());
+        if fit_view_ids.is_some_and(|ids| {
+            !features
+                .fit_scoring
+                .as_ref()
+                .unwrap_or(&features.fit)
+                .sample_ids
+                .iter()
+                .all(|id| ids.contains(id))
+        }) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native Methods estimator node `{node_id}` received fit rows outside its scheduler-selected view"
+            )));
+        }
+        let validation_ids = task
+            .data_views
+            .get("data:x:validation")
+            .and_then(|view| view.sample_ids.as_ref());
+        if task.phase == Phase::FitCv
+            && features.prediction.as_ref().map(|rows| &rows.sample_ids) != validation_ids
+        {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "native Methods estimator node `{node_id}` validation rows do not match its scheduler-selected view"
+            )));
+        }
+        Ok(features)
+    }
+}
+
 type FittedClasses =
     Mutex<BTreeMap<(dag_ml_core::NodeId, Phase, Option<dag_ml_core::FoldId>), Vec<i64>>>;
 
+type FeatureHandles = BTreeMap<u64, (RunId, ControllerId, Arc<FeatureSet>)>;
+
 struct SharedState {
+    children: Vec<(dag_ml_core::SampleId, dag_ml_core::SampleId)>,
     // Explicit, unscored outputs (e.g. risk given time + censoring).
     // Only the standalone operation registration can request this.
     prediction_names: Option<Vec<String>>,
     operands: MethodsOperandBindings,
     catalog: NativeCatalog,
     next_handle: AtomicU64,
-    features: Mutex<BTreeMap<u64, (RunId, Arc<FeatureSet>)>>,
+    features: Mutex<FeatureHandles>,
     run_leases: Mutex<BTreeMap<RunId, Weak<MethodsRunLease>>>,
     exported: Mutex<BTreeMap<ArtifactId, Vec<u8>>>,
     hydrated: Mutex<BTreeMap<u64, Vec<u8>>>,
@@ -402,7 +575,7 @@ impl Drop for MethodsRunLease {
             .features
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|_, (run, _)| run != &self.run_id);
+            .retain(|_, (run, _, _)| run != &self.run_id);
     }
 }
 
@@ -932,7 +1105,7 @@ impl MethodsEstimatorController {
                 .lock()
                 .map_err(|_| lock_poisoned("feature store"))?
                 .get(&handle.handle)
-                .map(|(_, features)| features.clone())
+                .map(|(_, _, features)| features.clone())
                 .ok_or_else(|| {
                     DagMlError::RuntimeValidation("native terminal output is absent".into())
                 })?;
@@ -967,103 +1140,28 @@ impl MethodsEstimatorController {
         }
     }
 
-    fn layout(&self, binding: &dag_ml_core::DataBinding, rows: &NumericView) -> Result<Layout> {
-        let key = dag_ml_core::data_binding_requirement_key(&binding.node_id, &binding.input_name);
-        let data = self.shared.operands.get(&key).cloned().unwrap_or_default();
-        Layout::raw(data, rows)
-    }
-
     fn input_features(
         &self,
         task: &NodeTask,
         provider: &dyn RuntimeDataProvider,
     ) -> Result<Arc<FeatureSet>> {
-        if task
-            .node_plan
-            .data_bindings
-            .iter()
-            .any(|binding| binding.input_name == "x")
-        {
-            let feature_only = task.phase == Phase::Refit
-                && task.node_plan.kind.is_data_refit_step()
-                && !self.requires_refit_target(&task.node_plan)?;
-            let request = MethodsPlsController::request(task, provider, "x", feature_only)?;
-            provider.preflight_numeric_view(&request)?;
-            let mut data = provider.numeric_view(&request)?;
-            if request.feature_only && request.identity.is_none() {
-                data.fit.y = None;
-                data.fit.y_validity_masks = None;
-                data.fit.target_names.clear();
-            }
-            data.validate_for(&request)?;
-            return Ok(Arc::new(FeatureSet {
-                layout: self.layout(&request.binding, &data.fit)?,
-                fit: data.fit,
-                prediction: data.prediction,
-                fit_scoring: None,
-                mixed_targets: false,
-            }));
-        }
-        let node_id = &task.node_plan.node_id;
-        let handle = task
-            .input_handles
-            .get("data:x")
-            .filter(|handle| {
-                handle.kind == HandleKind::Data
-                    && (n4m_role_from_controller_id(handle.owner_controller.as_str()).is_some()
-                        || handle.owner_controller.as_str() == METHODS_FEATURE_JOIN_CONTROLLER)
-            })
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(format!(
-                    "native Methods estimator node `{node_id}` requires a data binding or an upstream n4m data output on `x`"
-                ))
-            })?;
-        let features = self
-            .shared
-            .features
-            .lock()
-            .map_err(|_| lock_poisoned("feature store"))?
-            .get(&handle.handle)
-            .map(|(_, features)| Arc::clone(features))
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(format!(
-                    "native Methods estimator node `{node_id}` input handle {} is not in this registration's feature store",
-                    handle.handle
-                ))
-            })?;
-        let fit_view_ids = task
-            .data_views
-            .get("data:x")
-            .and_then(|view| view.sample_ids.as_ref())
-            .map(|ids| ids.iter().collect::<BTreeSet<_>>());
-        if fit_view_ids
-            .is_some_and(|ids| !features.fit.sample_ids.iter().all(|id| ids.contains(id)))
-        {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "native Methods estimator node `{node_id}` received fit rows outside its scheduler-selected view"
-            )));
-        }
-        let validation_ids = task
-            .data_views
-            .get("data:x:validation")
-            .and_then(|view| view.sample_ids.as_ref());
-        if task.phase == Phase::FitCv
-            && features.prediction.as_ref().map(|rows| &rows.sample_ids) != validation_ids
-        {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "native Methods estimator node `{node_id}` validation rows do not match its scheduler-selected view"
-            )));
-        }
-        Ok(features)
+        let feature_only = task.phase == Phase::Refit
+            && task.node_plan.kind.is_data_refit_step()
+            && task
+                .node_plan
+                .data_bindings
+                .iter()
+                .any(|b| b.input_name == "x")
+            && !self.requires_refit_target(&task.node_plan)?;
+        self.shared.input_features(task, provider, feature_only)
     }
-
     fn emit_features(&self, run_id: &RunId, features: Arc<FeatureSet>) -> Result<HandleRef> {
         let handle = self.handle(HandleKind::Data);
         self.shared
             .features
             .lock()
             .map_err(|_| lock_poisoned("feature store"))?
-            .insert(handle.handle, (run_id.clone(), features));
+            .insert(handle.handle, (run_id.clone(), self.id.clone(), features));
         Ok(handle)
     }
 
@@ -2066,7 +2164,7 @@ impl RuntimeController for MethodsEstimatorController {
         params.remove(ESTIMATOR_METHOD_PARAM);
         params.remove(METHODS_ESTIMATOR_FIT_INPUTS_PARAM);
         let params = method.procedure_params(&context, &params)?;
-        let folds = self.layout(binding, rows)?.invoke(
+        let folds = self.shared.layout(binding, rows)?.invoke(
             &method,
             &declared,
             rows,
@@ -2342,7 +2440,7 @@ impl RuntimeController for MethodsEstimatorController {
 
 #[path = "operation.rs"]
 mod operation;
-pub(crate) use operation::FeatureStore;
+pub use operation::{FeatureStore, HostTransform};
 
 #[cfg(test)]
 mod tests {
@@ -2372,6 +2470,7 @@ mod tests {
     #[test]
     fn feature_leases_release_only_the_last_owner_of_their_run() {
         let shared = Arc::new(SharedState {
+            children: Vec::new(),
             prediction_names: None,
             operands: BTreeMap::new(),
             catalog: NativeCatalog(BTreeMap::new()),
@@ -2402,8 +2501,22 @@ mod tests {
             mixed_targets: false,
         });
         shared.features.lock().unwrap().extend([
-            (1, (first_run.clone(), features.clone())),
-            (2, (second_run.clone(), features)),
+            (
+                1,
+                (
+                    first_run.clone(),
+                    ControllerId::new("controller:test").unwrap(),
+                    features.clone(),
+                ),
+            ),
+            (
+                2,
+                (
+                    second_run.clone(),
+                    ControllerId::new("controller:test").unwrap(),
+                    features,
+                ),
+            ),
         ]);
         let owner = Arc::new(MethodsRunLease {
             shared: shared.clone(),
@@ -6675,6 +6788,9 @@ pub fn preflight_methods_feature_graph_for(
 }
 
 struct MethodsFeatureJoinController {
+    // DAG's concat_transform declares its order through the compiled input ports.
+    // Portable graphs separately carry their own branch_inputs_v1 contract.
+    host_ports: BTreeMap<dag_ml_core::NodeId, Vec<String>>,
     id: ControllerId,
     shared: Arc<SharedState>,
 }
@@ -6747,8 +6863,10 @@ impl RuntimeController for MethodsFeatureJoinController {
         retain_feature_store(&self.shared, run_id)
     }
     fn invoke(&self, task: &NodeTask) -> Result<NodeResult> {
+        let host_ports = self.host_ports.get(&task.node_plan.node_id);
         if task.node_plan.kind != dag_ml_core::NodeKind::FeatureJoin
-            || task.node_plan.params.len() != 1
+            || !(task.node_plan.params.len() == 1
+                || (host_ports.is_some() && task.node_plan.params.is_empty()))
         {
             return Err(DagMlError::RuntimeValidation(
                 "native feature join requires FeatureJoin with only branch_inputs_v1".into(),
@@ -6763,15 +6881,22 @@ impl RuntimeController for MethodsFeatureJoinController {
             branch_id: String,
             input: String,
         }
-        let inputs: Vec<Input> = serde_json::from_value(
-            task.node_plan
-                .params
-                .get("branch_inputs_v1")
-                .cloned()
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation("feature join requires branch_inputs_v1".into())
-                })?,
-        )?;
+        let inputs: Vec<Input> = if let Some(value) = task.node_plan.params.get("branch_inputs_v1")
+        {
+            serde_json::from_value(value.clone())?
+        } else if let Some(ports) = host_ports.filter(|_| task.node_plan.params.is_empty()) {
+            ports
+                .iter()
+                .map(|port| Input {
+                    branch_id: port.clone(),
+                    input: port.clone(),
+                })
+                .collect()
+        } else {
+            return Err(DagMlError::RuntimeValidation(
+                "feature join requires branch_inputs_v1".into(),
+            ));
+        };
         let mut branch_ids = BTreeSet::new();
         let mut keys = BTreeSet::new();
         for input in &inputs {
@@ -6806,23 +6931,24 @@ impl RuntimeController for MethodsFeatureJoinController {
         for input in &inputs {
             let handle = &task.input_handles[&format!("data:{}", input.input)];
             if handle.kind != HandleKind::Data
-                || !matches!(
-                    n4m_role_from_controller_id(handle.owner_controller.as_str()),
-                    Some(N4mRole::Transformer | N4mRole::Selector)
-                )
+                || (host_ports.is_none()
+                    && !matches!(
+                        n4m_role_from_controller_id(handle.owner_controller.as_str()),
+                        Some(N4mRole::Transformer | N4mRole::Selector)
+                    ))
             {
                 return Err(DagMlError::RuntimeValidation(
                     "feature join requires native preprocessing data handles".into(),
                 ));
             }
-            let (run, data) = store.get(&handle.handle).ok_or_else(|| {
+            let (run, owner, data) = store.get(&handle.handle).ok_or_else(|| {
                 DagMlError::RuntimeValidation(
                     "feature join handle is absent from this registration".into(),
                 )
             })?;
-            if run != &task.run_id {
+            if run != &task.run_id || owner != &handle.owner_controller {
                 return Err(DagMlError::RuntimeValidation(
-                    "feature join handle belongs to another run".into(),
+                    "feature join handle belongs to another run or controller".into(),
                 ));
             }
             branches.push(Arc::clone(data));
@@ -6887,6 +7013,7 @@ impl RuntimeController for MethodsFeatureJoinController {
                 handle.handle,
                 (
                     task.run_id.clone(),
+                    self.id.clone(),
                     Arc::new(FeatureSet {
                         layout: Layout::joined(&branches)?,
                         fit,
