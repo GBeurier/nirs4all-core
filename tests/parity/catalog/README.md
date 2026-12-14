@@ -48,6 +48,12 @@ baseline gate runs the earlier explicitly configured and composed fixtures.
 Omitting both flags requires coverage of the entire catalog, including dedicated
 and recipe-level entries.
 
+`presets.jsonl` records additional comparisons outside the default matrix.
+Each host runs HDBSCAN, ECR, diPLS, icoshift and airPLS with named presets and
+with their equivalent explicit parameters. The HDBSCAN fixture supplies a
+permutation of the Prim edges for each population. Both forms must match the
+direct binding and each other, including the two restricted fits.
+
 ## Running fixed operations
 
 `pipeline_workflow::run_pipeline_typed` returns a `NativePipelineRun`.

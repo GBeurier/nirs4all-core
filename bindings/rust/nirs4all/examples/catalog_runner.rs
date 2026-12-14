@@ -4,9 +4,10 @@ mod numerical;
 #[path = "catalog_runner/stack.rs"]
 mod stack;
 use n4m::{
-    roles::{self, Estimator, FitInputs, ParamValue, Params},
+    roles::{self, Estimator, FitInputs, ParamType, ParamValue, Params},
     Context, MatrixRef,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::error::Error;
 
@@ -65,19 +66,18 @@ fn direct(case: &Value, data: Direct) -> Output {
         let role = step["role"].as_str().ok_or("role")?;
         let ids = &data.train_ids;
         for (key, value) in step["params"].as_object().ok_or("params")? {
-            let param = match value {
-                Value::Bool(v) => ParamValue::Bool(*v),
-                Value::String(v) => ParamValue::Enum(v.clone()),
-                Value::Array(_)
-                    if info.params.iter().any(|p| {
-                        p.name == *key && p.param_type == roles::ParamType::DoubleArray
-                    }) =>
-                {
-                    ParamValue::DoubleArray(serde_json::from_value(value.clone())?)
-                }
-                Value::Array(_) => ParamValue::IntArray(serde_json::from_value(value.clone())?),
-                _ if value.is_i64() => ParamValue::Int(value.as_i64().unwrap()),
-                _ => ParamValue::Double(value.as_f64().ok_or("expected scalar")?),
+            let field = info
+                .params
+                .iter()
+                .find(|p| p.name == *key)
+                .ok_or_else(|| format!("unknown parameter {id}.{key}"))?;
+            let param = match field.param_type {
+                ParamType::Bool => ParamValue::Bool(bool::deserialize(value)?),
+                ParamType::Enum => ParamValue::Enum(String::deserialize(value)?),
+                ParamType::Int => ParamValue::Int(i64::deserialize(value)?),
+                ParamType::Double => ParamValue::Double(f64::deserialize(value)?),
+                ParamType::IntArray => ParamValue::IntArray(Vec::deserialize(value)?),
+                ParamType::DoubleArray => ParamValue::DoubleArray(Vec::deserialize(value)?),
             };
             params.set(key, &param)?;
         }

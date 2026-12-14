@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
-from fixtures import SHAPES, fixture, numerical, procedure
+from fixtures import PRESETS, SHAPES, fixture, numerical, procedure
 
 HERE = Path(__file__).resolve().parent
 COMPOSED = {
@@ -435,6 +435,15 @@ def measure_procedure(row, runner, paired=False):
             and bool(reply["cli"]["output"][0]["outputs"])
             and reply["cli"]["output"][0]["sample_ids"] == fits[0]["train_ids"]
         )
+        # A binding can return the same incorrect schema on both sides.
+        if match and row["role"] == "dedicated":
+            outputs = reply["n4a"]["output"][0]["outputs"]
+            if "validation_scores" in request["numerical"]:
+                match = {"mean_tree_variance", "remainder_fraction"} <= outputs[
+                    "diagnostics"
+                ].keys()
+            if "group_columns" in request["numerical"]:
+                match = type(outputs["diagnostics"]["fit_state"]) is int
         evidence = {
             "cli": reply["cli"],
             "n4a": reply["n4a"],
@@ -639,6 +648,39 @@ def main():
     return run_suite(args, manifest)
 
 
+def check_presets(rows, runner, path):
+    """Compare explicit options and preset expansion through both public routes."""
+    catalog = {row["method_id"]: row for row in rows}
+    with path.open("w") as stream:
+        for name, (preset, options, common) in PRESETS.items():
+            primary = catalog[name]
+            outputs = []
+            for label, params in (
+                ("explicit", options),
+                ("preset", {"preset": preset}),
+            ):
+                probe = {
+                    k: primary[k]
+                    for k in ("method_id", "role", "inputs", "required_params")
+                }
+                probe["fixture"] = f"{primary['fixture']}.{label}"
+                probe["options"] = common | params
+                if probe["role"] == "generic":
+                    measure_procedure(probe, runner)
+                else:
+                    steps = deepcopy(primary["request"]["pipeline"]["steps"])
+                    steps[0]["params"].update(probe["options"])
+                    measure(probe, steps, runner)
+                print(json.dumps(probe, allow_nan=False), file=stream)
+                if probe["fold_locality"] != "pass":
+                    raise ValueError(f"{name} {label} failed: {probe['parity']}")
+                outputs.append(
+                    [case["n4a"]["output"] for case in [probe, *probe.get("folds", [])]]
+                )
+            if outputs[0] != outputs[1]:
+                raise ValueError(f"{name} preset differs from explicit options")
+
+
 def run_suite(args, manifest, runner=None):
     rows = list(inventory(json.loads(args.crosswalk.read_text()), manifest))
     cases = json.loads((HERE / "baseline.json").read_text())
@@ -793,6 +835,7 @@ def run_suite(args, manifest, runner=None):
         (args.output / "paired.json").write_text(json.dumps({**shared, **extra}))
         if extra["fold_locality"] != "pass":
             raise ValueError("paired transfer comparison failed")
+        check_presets(rows, args.runner, args.output / "presets.jsonl")
     counts = Counter(r["parity"]["status"] for r in rows)
     index = {
         **shared,

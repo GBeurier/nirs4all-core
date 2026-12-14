@@ -39,6 +39,32 @@ PARAMS = {
     "splitters.kennard_stone": {"test_size": 0.25},
 }
 
+# Each named preset must agree with the corresponding explicit options.
+# Keep these probes separate from the catalog's default-parameter cases.
+PRESETS = {
+    "diagnostics.hdbscan": (
+        "hdbscan_generic",
+        {"count_self": False},
+        {"mst_tie_order": []},
+    ),
+    "models.specialized.ecr": (
+        "libpls_1_95",
+        {"eigenvector_stop": "relative_change"},
+        {},
+    ),
+    "models.transfer.di_pls": ("diplslib_2_5", {"target_deflation": "nonzero_sum"}, {}),
+    "preprocessing.alignment.icoshift_align": (
+        "icoshift_octave",
+        {"correlation_peak": "magnitude_full_intervals"},
+        {"interval_size": 4, "max_shift": 1},
+    ),
+    "preprocessing.baselines.airpls": (
+        "authors_m",
+        {"residual_mode": "subtraction", "solve_policy": "cholesky_pivots"},
+        {"lam": 10},
+    ),
+}
+
 
 def fixture(row):
     role = row["role"]
@@ -110,6 +136,10 @@ def procedure(row, scope=0, paired=False):
     }.get(name, 12)
     indices = list(range(n)) if not scope else list(range(scope - 1, n, 2))
     ids = [f"s{7 * i + 3:04}" for i in indices]
+    params.update(row.get("options", {}))
+    if "mst_tie_order" in params:
+        # Reverse the Prim edge order within each authorized population.
+        params["mst_tie_order"] = list(reversed(range(len(ids) - 1)))
     population = [
         [
             ((i + 1) * (j + 3) ** 2 + i * i + 3 * j) % 37 / 64 + (i + 1) / 256
