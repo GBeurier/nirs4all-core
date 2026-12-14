@@ -45,8 +45,9 @@ def main():
     case["pipeline"]["steps"][0]["fit_inputs"]["axis"]["unit"] = "cm-1"
     check("incompatible axis", case, "incompatible axis unit")
     case = request("interval_select")
+    partition_ids = case["dataset"]["dataset"]["sample_ids"]
     case["pipeline"]["steps"][0]["fit_inputs"]["fold_ids"] = {
-        "folds": {"3": ids[::2], "7": ids[1::2]}
+        "folds": {"3": partition_ids[::2], "7": partition_ids[1::2]}
     }
     check("restricted outer split", case, "restricted partition lost an internal fold")
     case = request("di_pls")

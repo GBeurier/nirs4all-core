@@ -7,8 +7,11 @@ import os
 import platform
 import subprocess
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+
+from fixtures import SHAPES, fixture, procedure
 
 HERE = Path(__file__).resolve().parent
 COMPOSED = {
@@ -19,12 +22,19 @@ COMPOSED = {
 }
 
 
-def dataset(classification):
-    ids = [f"s{7 * i + 3:04}" for i in range(24)]
+def dataset(classification, n=24, width=8):
+    ids = [f"s{7 * i + 3:04}" for i in range(n)]
     x = [
-        [((i + 1) * (j + 3) ** 2 + i * i + 3 * j) % 37 + i / 8 for j in range(8)]
-        for i in range(24)
+        [((i + 1) * (j + 3) ** 2 + i * i + 3 * j) % 37 + i / 8 for j in range(width)]
+        for i in range(n)
     ]
+    if width > 8:
+        import random
+
+        rng = random.Random(741)
+        x = [
+            [rng.random() + 0.5 + (j % 7) * 0.1 for j in range(width)] for _ in range(n)
+        ]
     y = [
         i // 2 % 2 if classification else row[0] * 2 - row[2] + i / 4
         for i, row in enumerate(x)
@@ -33,7 +43,7 @@ def dataset(classification):
         "schema": "nirs4all.dataset.v1",
         "schema_version": 1,
         "origin_ids": ids,
-        "fold_ids": [None] * 24,
+        "fold_ids": [None] * n,
         "dataset": {
             "schema": "nirs4all.multimodal-dataset",
             "schema_version": 1,
@@ -49,17 +59,17 @@ def dataset(classification):
                     "feature_names": None,
                     "axis_units": {},
                     "axis_coordinates": {},
-                    "array": {"dtype": "float64", "shape": [24, 8], "values": x},
+                    "array": {"dtype": "float64", "shape": [n, width], "values": x},
                 }
             ],
             "target_names": ["response"],
             "y": {
                 "dtype": "int64" if classification else "float64",
-                "shape": [24],
+                "shape": [n],
                 "values": y,
             },
             "groups": None,
-            "partitions": {"dtype": "<U5", "shape": [24], "values": ["train"] * 24},
+            "partitions": {"dtype": "<U5", "shape": [n], "values": ["train"] * n},
         },
     }
 
@@ -95,6 +105,8 @@ def inventory(crosswalk, manifest):
                 "inputs": {k: v for k, v in m.get("inputs", {}).items() if v != "none"},
                 "required_when": m.get("required_when", []),
                 "profile": owner["evidence"]["kind"],
+                "probabilities": "predict_proba" in m.get("capabilities", []),
+                "retention": "retains_training_rows" in m.get("capabilities", []),
                 "features": owner["feature_flags"],
             }
 
@@ -102,27 +114,56 @@ def inventory(crosswalk, manifest):
 def materialize(steps):
     steps = deepcopy(steps)
     first = steps[0]
-    record = dataset(first["role"] == "classifier")
+    name = first["method_id"]
+    n, width = SHAPES.get(name, (24, 8))
+    record = dataset(first["role"] == "classifier", n, width)
     data = record["dataset"]
     source = data["sources"][0]
     ids = data["sample_ids"]
     x = source["array"]["values"]
-    keys = [f"f{j}" for j in range(8)]
+    if name in SHAPES:
+        y = [sum((j % 3 + 1) * v for j, v in enumerate(row[:8])) for row in x]
+        data["y"]["values"] = y
+    if name == "models.heads.pls_cox":
+        data["target_names"] = ["time", "event"]
+        data["y"].update(
+            shape=[n, 2], values=[[i + 1, int(i % 3 != 0)] for i in range(n)]
+        )
+    if name == "models.multiblock.o2pls":
+        data["target_names"] = ["y0", "y1", "y2", "y3"]
+        data["y"].update(
+            shape=[n, 4],
+            values=[
+                [row[0] + row[4], row[1] - row[5], row[2] + row[7], row[3] - row[8]]
+                for row in x
+            ],
+        )
+    if name == "selection.randomization":
+        data["y"]["values"] = [row[0] * 2 + row[1] * 0.1 for row in x]
+    if first["role"] == "splitter":
+        data["y"]["values"] = [i % 5 for i in range(n)]
+        if "groups" in first.get("fit_inputs", {}):
+            data["groups"] = {
+                "dtype": "<U2",
+                "shape": [24],
+                "values": [f"g{i // 4}" for i in range(n)],
+            }
+    keys = [f"f{j}" for j in range(width)]
     source["feature_names"] = keys
-    axis = [900 + 5 * j for j in range(8)]
+    axis = [900 + 5 * j for j in range(width)]
     source["axis_coordinates"] = {"wavelength": axis}
     source["axis_units"] = {"wavelength": "nm"}
     numbers = {
-        "weight": [1 + i % 5 for i in range(24)],
-        "temperature": [i * i % 17 for i in range(24)],
-        "inner": [i % 3 for i in range(24)],
-        "group": [i // 4 for i in range(24)],
+        "weight": [1 + i % 5 for i in range(n)],
+        "temperature": [i * i % 17 for i in range(n)],
+        "inner": [i % 3 for i in range(n)],
+        "group": [i // 4 for i in range(n)],
     }
     assignments = [0, 0, 1, 1, 2, 2, 3, 3]
     aux = {
         "feature_groups": dict(zip(keys, assignments)),
         "metadata": {
-            name: {ids[i]: v[i] for i in reversed(range(24))}
+            name: {ids[i]: v[i] for i in reversed(range(n))}
             for name, v in numbers.items()
         },
     }
@@ -139,15 +180,17 @@ def materialize(steps):
                 "feature_ids": keys,
                 "rows": {
                     (f"ref{i:02}" if independent else ids[i]): paired[i]
-                    for i in reversed(range(24))
+                    for i in reversed(range(n))
                 },
             }
         }
     request = {"dataset": record, "pipeline": {"steps": steps, "candidates": [{}]}}
+    if name == "models.heads.pls_cox":
+        request["prediction_names"] = ["risk"]
     if mapping:
         request["operands"] = aux
     fits = []
-    all_rows = list(range(24))
+    all_rows = list(range(n))
     for k, (fit, probe) in enumerate(
         [
             (all_rows, all_rows),
@@ -156,14 +199,19 @@ def materialize(steps):
         ]
     ):
         direct = {
+            "train_ids": [ids[i] for i in fit],
             "x": [x[i] for i in fit],
             "y": [data["y"]["values"][i] for i in fit],
             "probe": [x[i] for i in probe],
             "sample_ids": [ids[i] for i in probe],
         }
+        if isinstance(direct["y"][0], list):
+            direct["y"] = [cell for row in direct["y"] for cell in row]
         for key in ["sample_weight", "external_parameter", "groups", "fold_ids"]:
             if key in mapping:
-                direct[key] = [numbers[mapping[key]["metadata"]][i] for i in fit]
+                direct[key] = [
+                    numbers[mapping[key].get("metadata", "group")][i] for i in fit
+                ]
         if "blocks" in mapping:
             direct["blocks"] = [3, 5]
         if "feature_groups" in mapping:
@@ -190,7 +238,7 @@ def materialize(steps):
                 }
             )
         fits.append(direct)
-    return request, fits
+    return request, fits[:1] if first["role"] == "splitter" else fits
 
 
 def compare(reply, fits):
@@ -199,19 +247,168 @@ def compare(reply, fits):
     expected = [{"sample_ids": f["sample_ids"]} for f in fits]
     direct = reply["cli"]["output"]
     sdk = reply["n4a"]["output"]
-    if len(direct) != 3 or len(sdk) != 2:
+    if len(direct) != 3 or len(sdk) not in (2, 3):
         return False
     for block, identities in zip(direct, expected):
         if (
             block["sample_ids"] != identities["sample_ids"]
             or len(block["values"]) != len(block["sample_ids"])
             or not all(
-                len(v) == 1 and type(v[0]) in (int, float) for v in block["values"]
+                len(v) == (4 if len(fits[0]["y"]) == 4 * len(fits[0]["x"]) else 1)
+                and all(type(u) in (int, float) for u in v)
+                for v in block["values"]
             )
         ):
             return False
+    if len(sdk) == 3:
+        return sdk == direct
     oof = {key: direct[1][key] + direct[2][key] for key in ("sample_ids", "values")}
     return sdk == [direct[0], oof]
+
+
+def compare_data(row, fits):
+    if any(row[key]["status"] != "pass" for key in ["cli", "n4a"]):
+        return False
+    direct = row["cli"]["output"]
+    blocks = row["n4a"]["output"]
+    role = row["role"]
+    if role == "splitter":
+        return (
+            len(direct) == 1
+            and bool(blocks)
+            and direct[0]
+            == [
+                {k: b[k] for k in ("train_sample_ids", "validation_sample_ids")}
+                for b in blocks
+            ]
+        )
+    if len(blocks) != 3 or len(direct) != 3:
+        return False
+    for i, (fit, expected, block) in enumerate(
+        zip(fits, direct, [blocks[2], *blocks[:2]], strict=True)
+    ):
+        if block["fold_id"] != (f"core.fold.{i - 1}" if i else None):
+            return False
+        if role in ("transformer", "selector"):
+            if not i:
+                expected = {k: v for k, v in expected.items() if k != "validation"}
+            if any(block.get(k) != v for k, v in expected.items()):
+                return False
+            if not block["values"] or not all(
+                v and None not in v for v in block["values"]
+            ):
+                return False
+            continue
+        if i and block["validation"] != {
+            "sample_ids": fit["sample_ids"],
+            "values": fit["probe"],
+        }:
+            return False
+        if role == "sample_filter":
+            if block["mask"] != expected:
+                return False
+            for key, source in (("sample_ids", "train_ids"), ("values", "x")):
+                if block[key] != [
+                    v
+                    for v, keep in zip(fit[source], expected["keep"], strict=True)
+                    if keep
+                ]:
+                    return False
+        elif role == "augmenter":
+            n = len(fit["x"])
+            if (
+                block["values"] != fit["x"] + expected["values"]
+                or block["targets"] != [[v] for v in fit["y"]] + expected["targets"]
+            ):
+                return False
+            if block["sample_ids"][n:] != expected["generated_ids"] or block[
+                "target_names"
+            ] != ["response"]:
+                return False
+            if (
+                block["parents"] != expected["parents"]
+                or block["mixing"] != expected["mixing"]
+                or block["sample_ids"][:n] != fit["train_ids"]
+                or len(set(block["sample_ids"])) != 2 * n
+            ):
+                return False
+        else:
+            return False
+    return True
+
+
+def invoke(runner, message):
+    reply = json.loads(
+        subprocess.check_output([runner], input=json.dumps(message), text=True)
+    )
+    if reply["schema_version"] != 1 or reply["fixture"] != message["fixture"]:
+        raise ValueError("runner response does not match fixture")
+    return reply
+
+
+def measure_procedure(row, runner, paired=False):
+    row.update(
+        operation="procedure",
+        comparison="same_host_direct",
+        tolerance="exact",
+        fold_locality="pass",
+        folds=[],
+    )
+    for scope in (0, 1, 2):
+        request, fits = procedure(row, scope, paired)
+        message = {
+            "schema_version": 1,
+            "fixture": row["fixture"],
+            "request": request,
+            "direct": fits,
+        }
+        reply = invoke(runner, message)
+        match = (
+            reply["cli"]["status"] == reply["n4a"]["status"] == "pass"
+            and reply["cli"]["output"] == reply["n4a"]["output"]
+            and bool(reply["cli"]["output"][0]["outputs"])
+            and reply["cli"]["output"][0]["sample_ids"] == fits[0]["train_ids"]
+        )
+        evidence = {
+            "cli": reply["cli"],
+            "n4a": reply["n4a"],
+            "request": request,
+            "direct": fits,
+            "parity": {"status": "pass" if match else "fail"},
+        }
+        if not match:
+            evidence["parity"]["reason"] = next(
+                (
+                    reply[k]["reason"]
+                    for k in ("cli", "n4a")
+                    if reply[k]["status"] != "pass"
+                ),
+                "direct typed output mismatch",
+            )
+        if not scope:
+            row.update(evidence)
+            if not match:
+                row["fold_locality"] = "fail"
+                return
+            continue
+        changed = deepcopy(message)
+        source = changed["request"]["source"]
+        excluded = 2 - scope
+        source["x"][excluded * source["cols"]] += 1
+        changed["direct"] = []
+        check = invoke(runner, changed)["n4a"]
+        passed = (
+            match
+            and check["status"] == "pass"
+            and check["output"] == reply["n4a"]["output"]
+        )
+        evidence.update(changed=source["sample_ids"][excluded], isolated=passed)
+        row["folds"].append(evidence)
+        if not passed:
+            row["fold_locality"] = "fail"
+            evidence["reason"] = check.get(
+                "reason", "direct or excluded-row comparison failed"
+            )
 
 
 def measure(row, steps, runner):
@@ -223,6 +420,7 @@ def measure(row, steps, runner):
     if not steps:
         return
     request, fits = materialize(steps)
+    model = steps[-1]["role"] in ("regressor", "classifier")
     for fit in fits:
         fit["first_uses_y"] = "y" in row["inputs"]
     message = {
@@ -230,23 +428,51 @@ def measure(row, steps, runner):
         "fixture": row["fixture"],
         "request": request,
         "direct": fits,
+        "replay": model,
     }
     row.update(
-        operation="cv_refit_predict",
+        operation="cv_refit_predict"
+        if model
+        else "plan"
+        if row["role"] == "splitter"
+        else "cv_refit_data",
         request=request,
         direct=fits,
         comparison="same_host_direct",
         tolerance="exact",
     )
-    reply = json.loads(
-        subprocess.check_output([runner], input=json.dumps(message), text=True)
-    )
-    if reply["schema_version"] != 1 or reply["fixture"] != row["fixture"]:
-        raise ValueError("runner response does not match fixture")
+    reply = invoke(runner, message)
     row.update(cli=reply["cli"], n4a=reply["n4a"])
-    match = compare(reply, fits)
+    match = compare(reply, fits) if model else compare_data(row, fits)
+    comparison = reply
+    if match and row.get("probabilities") and row["role"] == "classifier":
+        extra = deepcopy(message)
+        extra["request"]["prediction_names"] = ["response"]
+        probability = invoke(runner, extra)
+        row["probability_check"] = comparison = probability
+        match = compare(probability, fits) and all(
+            "probabilities" in b and "classes" in b
+            for b in probability["n4a"]["output"]
+        )
     row["parity"] = {"status": "pass" if match else "fail"}
     if not match:
+        row["parity"]["reason"] = (
+            "; ".join(comparison[k].get("reason", "") for k in ("cli", "n4a")).strip(
+                "; "
+            )
+            or "same-host output mismatch"
+        )
+    if not match:
+        row["fold_locality"] = "fail"
+        print(
+            row["method_id"],
+            row["role"],
+            *[comparison[k].get("reason", "") for k in ("cli", "n4a")],
+            flush=True,
+        )
+        return
+    if row["role"] == "splitter":
+        row["fold_locality"] = "not_applicable"
         return
     # Change one excluded validation observation per fold. All the other
     # validation rows remain fixed probes for the same training population.
@@ -255,22 +481,38 @@ def measure(row, steps, runner):
     for fold in (0, 1):
         changed = deepcopy(message)
         source = changed["request"]["dataset"]["dataset"]
-        source["sources"][0]["array"]["values"][fold][1] += 256
+        source["sources"][0]["array"]["values"][fold][1] += 0.125
         y = source["y"]["values"]
-        y[fold] = 1 - y[fold] if row["role"] == "classifier" else y[fold] + 1024
+        if isinstance(y[fold], list):
+            y[fold][0] += 0.5
+        else:
+            y[fold] = 1 - y[fold] if row["role"] == "classifier" else y[fold] + 0.125
         changed["direct"] = []
-        check = json.loads(
-            subprocess.check_output([runner], input=json.dumps(changed), text=True)
-        )["n4a"]
+        changed["replay"] = False
+        check = invoke(runner, changed)["n4a"]
         probe = fits[fold + 1]["sample_ids"][1:]
 
-        def fixed(cell, probe):
-            ids = cell["output"][1]["sample_ids"]
-            return [cell["output"][1]["values"][ids.index(key)] for key in probe]
+        def fixed(cell, probe, fold=fold, model=model):
+            if not model:
+                block = deepcopy(cell["output"][fold])
+                block["validation"]["values"] = block["validation"]["values"][1:]
+                return block
+            block = cell["output"][fold + 1 if len(cell["output"]) == 3 else 1]
+            return {
+                k: [block[k][block["sample_ids"].index(key)] for key in probe]
+                for k in ("values", "probabilities")
+                if k in block
+            } | {"classes": block.get("classes")}
 
         passed = check["status"] == "pass" and fixed(check, probe) == fixed(
             row["n4a"], probe
         )
+        if passed and "probability_check" in row:
+            changed["request"]["prediction_names"] = ["response"]
+            check = invoke(runner, changed)["n4a"]
+            passed = check["status"] == "pass" and fixed(check, probe) == fixed(
+                row["probability_check"]["n4a"], probe
+            )
         row["perturbations"].append(
             {
                 "fold": fold,
@@ -281,6 +523,9 @@ def measure(row, steps, runner):
         )
         if not passed:
             row["fold_locality"] = "fail"
+            row["perturbations"][-1]["reason"] = check.get(
+                "reason", "fixed probe changed"
+            )
 
 
 def main():
@@ -288,7 +533,15 @@ def main():
     parser.add_argument("crosswalk", type=Path)
     parser.add_argument("runner", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--baseline", action="store_true", help="allow pending cells")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--baseline",
+        action="store_true",
+        help="run the original composed and operand fixtures",
+    )
+    scope.add_argument(
+        "--generic", action="store_true", help="require every generic method and role"
+    )
     args = parser.parse_args()
     manifest = json.loads(subprocess.check_output([args.runner, "--manifest"]))
     rows = list(inventory(json.loads(args.crosswalk.read_text()), manifest))
@@ -310,12 +563,53 @@ def main():
         ).strip(),
     }
     args.output.mkdir(parents=True, exist_ok=True)
-    with (args.output / "records.jsonl").open("w") as stream:
-        for row in rows:
-            measure(
-                row, fixtures.pop((row["method_id"], row["role"]), None), args.runner
+
+    def run_case(pair):
+        row, steps = pair
+        try:
+            if row["role"] == "generic" and not args.baseline:
+                measure_procedure(row, args.runner)
+            else:
+                if not args.baseline:
+                    if steps:
+                        steps = steps[:1]
+                        # Qualify the catalog default separately from explicitly
+                        # configured model and draw cases in the baseline suite.
+                        steps[0]["params"] = {}
+                        if "draws" in steps[0].get("fit_inputs", {}):
+                            del steps[0]["fit_inputs"]["draws"]
+                    else:
+                        steps = fixture(row)
+                measure(row, steps, args.runner)
+            if (
+                row["parity"]["status"] == "pending"
+                and row["role"] not in ("dedicated", "composition")
+                and args.generic
+            ):
+                raise ValueError("missing generic fixture")
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            subprocess.CalledProcessError,
+        ) as error:
+            failed = {"status": "fail", "reason": str(error)}
+            row.update(cli=failed, n4a=failed, parity=failed, fold_locality="fail")
+        if row["fold_locality"] == "fail":
+            if row["parity"]["status"] == "pass":
+                row["parity"] = {"status": "fail", "reason": "failed scope comparison"}
+            print("FAILED", row["method_id"], row["role"], flush=True)
+        return row
+
+    work = [(r, fixtures.pop((r["method_id"], r["role"]), None)) for r in rows]
+    with (
+        (args.output / "records.jsonl").open("w") as stream,
+        ThreadPoolExecutor(max_workers=6) as pool,
+    ):
+        for row in pool.map(run_case, work):
+            print(
+                json.dumps({**shared, **row}, allow_nan=False), file=stream, flush=True
             )
-            print(json.dumps({**shared, **row}, allow_nan=False), file=stream)
     if fixtures or len(cases) == 0:
         raise ValueError(f"unmatched fixture inventory {fixtures}")
     conditional = next(
@@ -369,6 +663,17 @@ def main():
                 sep="\t",
                 file=stream,
             )
+    if args.generic:
+        paired = next(r for r in rows if r["method_id"] == "utilities.transfer_metrics")
+        extra = {
+            k: paired[k]
+            for k in ("method_id", "inputs", "required_params", "role", "fixture")
+        }
+        extra["fixture"] += ".paired"
+        measure_procedure(extra, args.runner, paired=True)
+        (args.output / "paired.json").write_text(json.dumps({**shared, **extra}))
+        if extra["fold_locality"] != "pass":
+            raise ValueError("paired transfer comparison failed")
     counts = Counter(r["parity"]["status"] for r in rows)
     index = {
         **shared,
@@ -390,7 +695,7 @@ def main():
             counts["fail"]
             or conditional["parity"]["status"] != "pass"
             or index["locality"]["fail"]
-            or (counts["pending"] and not args.baseline)
+            or (counts["pending"] and not (args.baseline or args.generic))
         )
     )
 

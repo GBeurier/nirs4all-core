@@ -14,6 +14,8 @@ type Output = Result<Value, Box<dyn Error>>;
 #[serde(deny_unknown_fields)]
 struct Direct {
     x: Vec<Vec<f64>>,
+    train_ids: Vec<String>,
+    labels: Option<Vec<i64>>,
     y: Vec<f64>,
     first_uses_y: bool,
     probe: Vec<Vec<f64>>,
@@ -37,7 +39,9 @@ fn direct(case: &Value, data: Direct) -> Output {
         sample_ids,
         ..
     } = data;
-    let labels: Vec<_> = y.iter().map(|v| *v as i64).collect();
+    let labels: Vec<_> = data
+        .labels
+        .unwrap_or_else(|| y.iter().map(|v| *v as i64).collect());
     let ctx = Context::new()?;
     for (i, step) in case["pipeline"]["steps"]
         .as_array()
@@ -47,10 +51,20 @@ fn direct(case: &Value, data: Direct) -> Output {
     {
         let id = step["method_id"].as_str().ok_or("method_id")?;
         let mut params = Params::new(&ctx, id)?;
+        let info = roles::method_info(id)?;
+        let role = step["role"].as_str().ok_or("role")?;
+        let ids = &data.train_ids;
         for (key, value) in step["params"].as_object().ok_or("params")? {
             let param = match value {
                 Value::Bool(v) => ParamValue::Bool(*v),
                 Value::String(v) => ParamValue::Enum(v.clone()),
+                Value::Array(_)
+                    if info.params.iter().any(|p| {
+                        p.name == *key && p.param_type == roles::ParamType::DoubleArray
+                    }) =>
+                {
+                    ParamValue::DoubleArray(serde_json::from_value(value.clone())?)
+                }
                 Value::Array(_) => ParamValue::IntArray(serde_json::from_value(value.clone())?),
                 _ if value.is_i64() => ParamValue::Int(value.as_i64().unwrap()),
                 _ => ParamValue::Double(value.as_f64().ok_or("expected scalar")?),
@@ -60,10 +74,13 @@ fn direct(case: &Value, data: Direct) -> Output {
         let flat = x.concat();
         let view = || MatrixRef::row_major(&flat, x.len(), x[0].len());
         let mut inputs = FitInputs::new(view()?);
+        if role == "procedure" && case["operation"]["labels"].is_object() {
+            inputs = inputs.labels(&labels);
+        }
         if step["role"] == "classifier" {
             inputs = inputs.labels(&labels);
         } else if i > 0 || data.first_uses_y {
-            inputs = inputs.y(MatrixRef::row_major(&y, x.len(), 1)?);
+            inputs = inputs.y(MatrixRef::row_major(&y, x.len(), y.len() / x.len())?);
         }
         let target = data.target_domain.as_ref().map(|rows| rows.concat());
         let draws = data
@@ -99,15 +116,91 @@ fn direct(case: &Value, data: Direct) -> Output {
                 inputs = inputs.draws(v);
             }
         }
+        if role == "procedure" {
+            use dag_ml_core::{ProcedureF64, ProcedureI64};
+            use roles::ResultEntryKind::*;
+            let result = roles::run_procedure(&ctx, id, Some(&params), &inputs)?;
+            let mut entries = Vec::new();
+            for entry in result.entries()? {
+                let name = entry.name;
+                entries.push(match entry.kind{
+                    DoubleMatrix=>{let m=result.double_matrix(&name)?;let values=(0..m.rows).map(|i|m.data[i*m.cols..(i+1)*m.cols].iter().copied().map(ProcedureF64).collect::<Vec<_>>()).collect::<Vec<_>>();
+                        json!({"kind":"double_matrix","name":name,"rows":m.rows,"cols":m.cols,"values":values})},
+                    IntVector=>json!({"kind":"int_vector","name":name,"values":result.int_vector(&name)?}),
+                    Int64Vector=>json!({"kind":"int64_vector","name":name,"values":result.int64_vector(&name)?.into_iter().map(ProcedureI64).collect::<Vec<_>>()}),
+                    StringVector=>json!({"kind":"string_vector","name":name,"values":result.string_vector(&name)?}),
+                    Scalar=>json!({"kind":"scalar","name":name,"value":ProcedureF64(result.scalar(&name)?)}),
+                });
+            }
+            return Ok(json!({"sample_ids":ids,"outputs":entries}));
+        }
+        if role == "splitter" {
+            let folds = roles::run_procedure(&ctx, id, Some(&params), &inputs)?.folds()?;
+            return Ok(json!(folds.iter().map(|f|json!({"train_sample_ids":f.train.iter().map(|i|&ids[*i as usize]).collect::<Vec<_>>(),"validation_sample_ids":f.test.iter().map(|i|&ids[*i as usize]).collect::<Vec<_>>()})).collect::<Vec<_>>()));
+        }
+        if role == "augmenter" {
+            if data.first_uses_y {
+                params.set_bool("return_lineage", true)?;
+            }
+            let out = roles::run_procedure(&ctx, id, Some(&params), &inputs)?;
+            let matrix = out.double_matrix("X")?;
+            let mut result = json!({"parents":ids,"values":matrix.data.chunks(matrix.cols).collect::<Vec<_>>(),"mixing":null,"targets":y.iter().map(|v|vec![v]).collect::<Vec<_>>()});
+            if data.first_uses_y {
+                let targets = out.double_matrix("Y")?;
+                result["targets"] = json!(targets.data.chunks(targets.cols).collect::<Vec<_>>());
+                let partners = out.int64_vector("partner_indices")?;
+                let weights = out.double_matrix("primary_weights")?;
+                result["mixing"] = json!(partners
+                    .iter()
+                    .zip(weights.data)
+                    .map(|(i, w)| json!({"partner":ids[*i as usize],"primary_weight":w}))
+                    .collect::<Vec<_>>());
+            }
+            // DAG owns generated identities. Reconstruct them from the
+            // direct native parent indices and weights, independent of Core.
+            let parents: Vec<dag_ml_core::SampleId> =
+                serde_json::from_value(result["parents"].clone())?;
+            let mixing: Option<Vec<dag_ml_core::runtime::AugmentationMix>> =
+                serde_json::from_value(result["mixing"].clone())?;
+            result["generated_ids"] = json!(dag_ml_core::runtime::generated_sample_ids(
+                &dag_ml_core::NodeId::new("transform:0")?,
+                &parents,
+                mixing.as_deref()
+            )?);
+            return Ok(result);
+        }
         let probe_data = probe.concat();
         let test = MatrixRef::row_major(&probe_data, probe.len(), probe[0].len())?;
         let mut estimator = Estimator::new(&ctx, id, Some(&params))?;
         estimator.fit(&ctx, &inputs)?;
+        if role == "sample_filter" {
+            let keep = estimator.apply_mask(
+                &ctx,
+                view()?,
+                if data.first_uses_y {
+                    Some(MatrixRef::row_major(&y, x.len(), 1)?)
+                } else {
+                    None
+                },
+            )?;
+            return Ok(json!({"keep":keep,"sample_ids":ids}));
+        }
         if step["role"] == "transformer" || step["role"] == "selector" {
             let scored = estimator.transform(&ctx, test)?;
             probe = scored.data.chunks(scored.cols).map(Vec::from).collect();
             let out = estimator.transform(&ctx, view()?)?;
             x = out.data.chunks(out.cols).map(Vec::from).collect();
+            if case["pipeline"]["steps"].as_array().unwrap().len() == i + 1 {
+                let mut block = json!({"sample_ids":ids,"values":x,"validation":{"sample_ids":sample_ids,"values":probe}});
+                if role == "selector" {
+                    block["feature_ids"] = json!(estimator
+                        .selected_indices()?
+                        .iter()
+                        .map(|i| format!("f{i}"))
+                        .collect::<Vec<_>>());
+                }
+                return Ok(block);
+            }
         } else {
             let values = if step["role"] == "classifier" {
                 estimator
@@ -119,7 +212,13 @@ fn direct(case: &Value, data: Direct) -> Output {
                 let out = estimator.predict(&ctx, test)?;
                 out.data.chunks(out.cols).map(Vec::from).collect()
             };
-            return Ok(json!({"sample_ids":sample_ids,"values":values}));
+            let mut prediction = json!({"sample_ids":sample_ids,"values":values});
+            if case.get("prediction_names").is_some() && role == "classifier" {
+                let p = estimator.predict_proba(&ctx, test)?;
+                prediction["classes"] = json!(estimator.classes()?);
+                prediction["probabilities"] = json!(p.data.chunks(p.cols).collect::<Vec<_>>());
+            }
+            return Ok(prediction);
         }
     }
     Err("missing model".into())
@@ -159,10 +258,92 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(json!(results))
     });
     let n4a = cell(|| {
+        if let Some(operation) = case.get("operation") {
+            let run = nirs4all::procedure_charts::run_procedure(
+                &serde_json::from_value(case["source"].clone())?,
+                &serde_json::from_value(operation.clone())?,
+                "catalog:procedure",
+            )?;
+            let [result] = run.record.procedure_results.as_slice() else {
+                return Err("expected one procedure".into());
+            };
+            return Ok(json!([{"sample_ids":result.sample_ids,"outputs":result.outputs}]));
+        }
         let record = nirs4all::pipeline_workflow::run_pipeline(case, "spectra", &path, "catalog")?;
+        if let Some(blocks) = record.get("blocks") {
+            if blocks.as_array().is_some_and(Vec::is_empty) {
+                return Ok(record["split"]["fold_set"]["folds"].clone());
+            }
+            if let Some(names) = case.get("prediction_names") {
+                let mut blocks = blocks.as_array().unwrap().clone();
+                if blocks.len() != 3 {
+                    return Err("expected two folds plus refit".into());
+                }
+                blocks.rotate_right(1);
+                if input["replay"] == true {
+                    let model =
+                        nirs4all::N4mRolePipeline::from_json(&blocks[0]["fitted"].to_string())?;
+                    let x: Vec<Vec<f64>> = serde_json::from_value(
+                        case["dataset"]["dataset"]["sources"][0]["array"]["values"].clone(),
+                    )?;
+                    let values = match model.predict(&x.concat(), x.len(), None)? {
+                        nirs4all::RolePredictions::Values { data, cols, .. } => {
+                            json!(data.chunks(cols).collect::<Vec<_>>())
+                        }
+                        nirs4all::RolePredictions::ClassIds(v) => {
+                            json!(v.iter().map(|n| vec![*n as f64]).collect::<Vec<_>>())
+                        }
+                        _ => return Err("unexpected label representation".into()),
+                    };
+                    if values != blocks[0]["values"] {
+                        return Err("operation replay mismatch".into());
+                    }
+                    // DAG only publishes probability blocks on CV partitions.
+                    // Check final probabilities on the imported classifier.
+                    if blocks[1].get("probabilities").is_some() {
+                        let flat = x.concat();
+                        let p = model.pipeline().predict_proba(
+                            &Context::new()?,
+                            MatrixRef::row_major(&flat, x.len(), x[0].len())?,
+                            None,
+                        )?;
+                        blocks[0]["classes"] = json!(model.pipeline().classes()?);
+                        blocks[0]["probabilities"] =
+                            json!(p.data.chunks(p.cols).collect::<Vec<_>>());
+                    }
+                }
+                for b in &mut blocks {
+                    if b["prediction_names"] != *names {
+                        return Err("incorrect prediction names".into());
+                    }
+                    for key in ["fitted", "phase", "fold_id", "prediction_names"] {
+                        b.as_object_mut().unwrap().remove(key);
+                    }
+                }
+                return Ok(json!(blocks));
+            }
+            return Ok(blocks.clone());
+        }
         let result = &record["training_outcome"]["outputs"][0]["predictions"][0];
+        if result["target_names"] != case["dataset"]["dataset"]["target_names"] {
+            return Err("target identity or order changed".into());
+        }
         if result["partition"] != "final" {
             return Err("missing refit".into());
+        }
+        if input["replay"] == true {
+            let source = &case["dataset"]["dataset"];
+            let replay = nirs4all::pipeline_workflow::predict_pipeline(
+                &json!({"model":record,"sample_ids":source["sample_ids"],"x":source["sources"][0]["array"]["values"]}),
+                &path,
+                "cold",
+            )?;
+            let cold = &replay["outputs"][0]["predictions"][0];
+            for key in ["sample_ids", "values", "target_names"] {
+                if cold[key] != result[key] {
+                    return Err(format!("cold replay differs on {key}").into());
+                }
+            }
         }
         let oof = &record["training_outcome"]["oof_averages"][0]["predictions"];
         let ids = oof["unit_ids"]

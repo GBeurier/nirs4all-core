@@ -6,9 +6,12 @@ Use Cargo source patches for unpublished owner crates as in the other Rust tests
 
 ```sh
 python ../nirs4all-methods/catalog/scripts/render_profile_crosswalk.py --output "$TMPDIR/profiles.json"
-cargo build -p nirs4all --example catalog_runner
+cargo build -p nirs4all --example catalog_runner --bin nirs4all-core-archive
 runner="${CARGO_TARGET_DIR:-target}/debug/examples/catalog_runner"
-python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/catalog" --baseline
+export NIRS4ALL_CORE_CLI="${CARGO_TARGET_DIR:-target}/debug/nirs4all-core-archive"
+python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/catalog" --generic
+python tests/parity/catalog/run.py "$TMPDIR/profiles.json" "$runner" "$TMPDIR/baseline" --baseline
+python tests/parity/catalog/operations.py
 python tests/parity/catalog/guards.py "$runner"
 ```
 
@@ -20,29 +23,56 @@ counts once in the ID denominator and twice in the role denominator.
 
 Each process reads one JSON object with `schema_version: 1`, a `fixture`
 ID, the public `request` and a `direct` array of independent native fits.
-For these cases the array contains the authorized refit, odd-indexed training
-rows with even-indexed probes, then even-indexed training rows with odd-indexed
-probes. Each fit supplies its own matrix, responses, probe IDs and applicable
-operands. The runner returns the same version and ID with `cli` (direct Rust
-binding) and `n4a` (public Core workflow) cells. Each cell has `status`,
-`elapsed_ns` and either typed output or a failure reason.
+For learned methods the array contains the authorized refit, odd-indexed
+training rows with even-indexed probes, then even-indexed training rows with
+odd-indexed probes. Splitters read the PLAN universe once. Each analytical
+procedure gets three separate runs over the full fixture and two restricted
+populations. Its caller supplies indexed native arguments separately from
+the shuffled named chart inputs.
 
-Compare ordered sample IDs and one-column predictions exactly. The direct
-cell emits three prediction blocks. The SDK emits refit and concatenated
-out-of-fold predictions. Transform and selector cases compare downstream
-predictions. For each fold, change one excluded spectrum and response, skip
-the direct fits, and compare the other eleven fixed validation predictions
-with the original run. The guard script checks refusal reasons, paired feature
-order, repetitions, group identity and retained-test isolation.
+The runner returns the same version and ID with `cli` (direct Rust binding)
+and `n4a` (public Core workflow) cells. Each cell has `status`, `elapsed_ns`
+and either typed output or a failure reason. Compare exact ordered identities,
+values, masks, selected features, fold assignments, generated parentage and
+typed procedure entries. Prediction checks include cold application of fitted
+state. Classifiers with probability support also compare ordered classes and
+probabilities on validation and after importing the refit. Each locality check
+changes excluded data and compares the unaffected probes or training outputs.
 
 `inventory.tsv` is the current Rust snapshot. The driver writes a fresh copy,
-`index.json`, `records.jsonl` and an extra conditional EPO case in
-`conditional.json`. Records include the build, defaults, required parameters,
-executed inputs, actual results and outstanding routes. Pending means
-unmeasured, including methods with existing APIs. Omit `--baseline` for the
-complete coverage gate, which fails on pending fixtures as well as comparison
-failures. Only measured operations contribute passes. Archive replay, complete
-intermediate matrices and independent scientific oracles need separate evidence.
+`index.json`, `records.jsonl`, an additional EPO case in `conditional.json` and
+a paired transfer case in `paired.json` for the generic suite. Records include
+the build, defaults, required parameters, inputs and outputs. A pending case
+contributes no passes. The generic gate requires every manifest role. The
+baseline gate runs the earlier explicitly configured and composed fixtures.
+Omitting both flags requires coverage of the entire catalog, including dedicated
+and recipe-level entries.
+
+## Running fixed operations
+
+`pipeline_workflow::run_pipeline_typed` returns a `NativePipelineRun`.
+The JSON API and `pipeline-run` retain the predictor envelope for scored
+training. A fixed operation takes one empty candidate map and returns
+`nirs4all.native-operation.v1` with its materialized split and ordered blocks.
+
+- Put a splitter first. A single holdout refits only on its training rows.
+  PLAN and FIT_CV require target-bound IO identities. A target-free data
+  operation uses REFIT on the authorized training rows.
+- A transformer or selector returns matrices with sample and available
+  feature identities. A filter also returns its training mask.
+- Augmenters require an explicit `augmentation_policy`. Set `sample_scope`
+  to `train_only` and `feature_scope` to `none` to append samples. Reverse
+  those settings for training-only perturbation. Mixed targets need append
+  mode. Validation and cold prediction do not apply either policy.
+- For a model whose output does not correspond to a measured response,
+  supply top-level `prediction_names`. This requests unscored predictions
+  and a Methods refit state with no candidate selection.
+- A terminal `procedure` reads the REFIT data and returns ordered typed
+  entries. For raw charts, `procedure-charts-run` accepts a binary64
+  little-endian matrix and either the existing DSL and training envelope
+  or a single `operation` in the input JSON. Recorded draws belong to the
+  invocation. `operations.py` shows the exact PERMANOVA and PERMDISP
+  requests and checks both forms of the data against each other.
 
 ## Declaring inputs for a native step
 
