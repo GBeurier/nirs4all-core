@@ -7,34 +7,46 @@ from os import PathLike
 from typing import Any
 
 from dag_ml import (
-    HostControllerSpecs, JsonContract, PortablePredictorPackage, PortableRefitPackageV3,
-    PortableRefitReplayOutcomeV3, TrainingReplayOutcome, TrainingReplayRequest,
-    TrainingRequest, TrainingResult, _coerce_json,
+    HostControllerSpecs,
+    JsonContract,
+    PortablePredictorPackage,
+    PortableRefitPackageV3,
+    PortableRefitReplayOutcomeV3,
+    TrainingReplayOutcome,
+    TrainingReplayRequest,
+    TrainingRequest,
+    TrainingResult,
+    _coerce_json,
 )
 
+from .. import _native
 from .._native import (
-    run_pipeline_json,
-    predict_pipeline_json,
-    run_procedure_json,
-    generated_sample_ids_json,
-    run_cv_refit_methods_in_process,
-    validate_methods_plan_json,
-    MethodsTerminalPredictionReceipt,
     MethodsTerminalPredictionResult,
     n4m_host_controller_specs_json,
-    n4m_terminal_procedure_refs_json,
-    n4m_terminal_procedure_role_refs_json,
-    validate_native_fold_hpo_state_json,
     native_fold_hpo_state_from_package_json,
-    methods_pls_role_pipeline_contract_json as _native_methods_pls_role_pipeline_contract_json,
-    inspect_methods_role_pipeline_params_json as _native_inspect_methods_role_pipeline_params_json,
-    configure_methods_runtime as _native_configure_methods_runtime,
-    execute_loaded_methods_portable_refit_replay_v3_json as _native_execute_loaded_methods_portable_refit_replay_v3_json,
-    execute_loaded_methods_predictor_replay_json as _native_execute_loaded_methods_predictor_replay_json,
-    execute_methods_cv_refit_terminal_predict_json as _native_execute_methods_cv_refit_terminal_predict_json,
-    execute_methods_portable_full_refit_json as _native_execute_methods_portable_full_refit_json,
-    execute_methods_training_json as _native_execute_methods_training_json,
+    validate_methods_plan_json,
+    validate_native_fold_hpo_state_json,
 )
+
+# Re-exported by the lazy methods namespace.
+MethodsTerminalPredictionReceipt = _native.MethodsTerminalPredictionReceipt
+generated_sample_ids_json = _native.generated_sample_ids_json
+n4m_terminal_procedure_refs_json = _native.n4m_terminal_procedure_refs_json
+n4m_terminal_procedure_role_refs_json = _native.n4m_terminal_procedure_role_refs_json
+predict_pipeline_json = _native.predict_pipeline_json
+run_cv_refit_methods_in_process = _native.run_cv_refit_methods_in_process
+run_pipeline_json = _native.run_pipeline_json
+run_procedure_json = _native.run_procedure_json
+
+
+_native_methods_pls_role_pipeline_contract_json = _native.methods_pls_role_pipeline_contract_json
+_native_inspect_methods_role_pipeline_params_json = _native.inspect_methods_role_pipeline_params_json
+_native_configure_methods_runtime = _native.configure_methods_runtime
+_native_execute_loaded_methods_portable_refit_replay_v3_json = _native.execute_loaded_methods_portable_refit_replay_v3_json
+_native_execute_loaded_methods_predictor_replay_json = _native.execute_loaded_methods_predictor_replay_json
+_native_execute_methods_cv_refit_terminal_predict_json = _native.execute_methods_cv_refit_terminal_predict_json
+_native_execute_methods_portable_full_refit_json = _native.execute_methods_portable_full_refit_json
+_native_execute_methods_training_json = _native.execute_methods_training_json
 
 
 def validate_plan(plan: Any) -> None:
