@@ -618,19 +618,28 @@ def main():
         "--generic", action="store_true", help="require every generic method and role"
     )
     parser.add_argument(
-        "--sdk", default="rust", choices=("rust", "r", "octave", "wasm")
+        "--sdk", default="rust", choices=("rust", "python", "r", "octave", "wasm")
     )
     parser.add_argument("--entry", type=Path, help="host runner script")
     args = parser.parse_args()
     if args.sdk != "rust" and args.entry is None:
-        parser.error("--entry is required for R, Octave and WASM")
+        parser.error("--entry is required for Python, R, Octave and WASM")
+    if args.sdk == "python":
+        import runpy
+
+        host = runpy.run_path(str(args.entry))
+        with host["python_runner"](args.runner) as runner:
+            return run_suite(args, host["manifest"](), runner)
     if args.sdk == "wasm":
         from browser import Browser
 
         browser = Browser(args.runner, args.entry.resolve())
-        manifest = browser.manifest
-    else:
-        manifest = json.loads(subprocess.check_output([args.runner, "--manifest"]))
+        return run_suite(args, browser.manifest, browser)
+    manifest = json.loads(subprocess.check_output([args.runner, "--manifest"]))
+    return run_suite(args, manifest)
+
+
+def run_suite(args, manifest, runner=None):
     rows = list(inventory(json.loads(args.crosswalk.read_text()), manifest))
     cases = json.loads((HERE / "baseline.json").read_text())
     cases += json.loads((HERE / "operands.json").read_text())
@@ -660,11 +669,9 @@ def main():
         shared["sdk_revision"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=entry.parent, text=True
         ).strip()
-        args.runner = (
-            browser
-            if args.sdk == "wasm"
-            else Host(args.sdk, args.runner, entry, manifest)
-        )
+        args.runner = runner or Host(args.sdk, args.runner, entry, manifest)
+        if args.sdk == "python":
+            shared["python"] = platform.python_version()
     args.output.mkdir(parents=True, exist_ok=True)
 
     def run_case(pair):

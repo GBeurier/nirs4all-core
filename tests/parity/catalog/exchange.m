@@ -1,0 +1,13 @@
+args = argv();
+cd(args{1});
+ids = jsondecode(fileread('names'));
+f = fopen('probe.bin', 'rb', 'ieee-le');
+x = fread(f, [8, numel(ids)], 'double').';
+fclose(f);
+loaded = nirs4all.NativePipeline.load('incoming');
+[~, received] = loaded.predict(x, 'sampleIds', ids);
+trained = nirs4all.runPipeline(fileread('dataset'), fileread('pipeline'));
+trained.export('outgoing');
+[~, own] = trained.predict(x, 'sampleIds', ids);
+f = fopen('received', 'w'); fprintf(f, '%s', received); fclose(f);
+f = fopen('local', 'w'); fprintf(f, '%s', own); fclose(f);
