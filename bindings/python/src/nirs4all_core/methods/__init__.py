@@ -29,6 +29,7 @@ __all__ = [
     "replay_loaded_methods_portable_refit_package_v3",
     "replay_loaded_methods_predictor_package",
     "run_cv_refit_methods_in_process",
+    "run_numerical_procedure_json",
     "run_pipeline_json",
     "run_procedure_json",
     "validate_native_fold_hpo_state_json",

@@ -2828,6 +2828,17 @@ fn predict_pipeline_json(
     serialize_json(&output)
 }
 
+/// Gather the requested population in Core before invoking the structured operation.
+#[pyfunction]
+fn run_numerical_procedure_json(py: Python<'_>, request: &str, library: &str) -> PyResult<String> {
+    let request = parse_strict_json(request, "numerical procedure")?;
+    runtime_from_source(library.as_ref()).map_err(py_core_error)?;
+    let result = py
+        .detach(|| nirs4all::procedure_charts::run_numerical_procedure(&request))
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+    serialize_json(&result)
+}
+
 #[pyfunction]
 fn run_procedure_json(
     py: Python<'_>,
@@ -3002,6 +3013,7 @@ fn py_core_error(error: CoreDagMlError) -> PyErr {
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(run_numerical_procedure_json, module)?)?;
     module.add_function(wrap_pyfunction!(run_pipeline_json, module)?)?;
     module.add_function(wrap_pyfunction!(predict_pipeline_json, module)?)?;
     module.add_function(wrap_pyfunction!(run_procedure_json, module)?)?;
