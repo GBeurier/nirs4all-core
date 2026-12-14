@@ -15,13 +15,13 @@ const pipeline={steps:[{method_id:'preprocessing.scaling.standard_scale',role:'t
 test('WASM role nodes retain one N4ME each; grouped multi-target replay cannot fit', {skip:!qualified}, async()=>{
   const options={...await dependencies(),pipeline};
   const y=X.map(row=>[row[0]*2-row[2]+.7,row[1]*-.5+row[4]*.3]);
-  const input=options.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y,targetNames:['a','b'],groups:X.map((_,i)=>`group:${Math.floor(i/2)}`),foldIds:X.map((_,i)=>`fold:${Math.floor(i/2)%3}`)});
+  const input=options.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id-${i}`),y,targetNames:['a','b'],groups:X.map((_,i)=>`group-${Math.floor(i/2)}`),foldIds:X.map((_,i)=>`fold-${Math.floor(i/2)%3}`)});
   const model=await runBrowserPipeline(input.toJSON(),options);
   assert.equal(model.outcome.execution_bundle.refit_artifacts.length,2);
   assert.equal(model.outcome.effective_plan.variants.length,2);
   assert.equal(model.outcome.effective_plan.fold_set.folds.length,3);
   for(const fold of model.outcome.effective_plan.fold_set.folds) {
-    const group=id=>Math.floor(Number(id.split(':')[1])/2);
+    const group=id=>Math.floor(Number(id.split('-')[1])/2);
     assert.ok(fold.train_sample_ids.every(id=>!fold.validation_sample_ids.some(other=>group(id)===group(other))));
   }
   const inference=options.io.Dataset.fromSources({spectra:X.slice(0,3)},{sampleIds:['new:0','new:1','new:2'],targetNames:['a','b'],partitions:['predict','predict','predict']});
@@ -34,17 +34,17 @@ test('WASM role nodes retain one N4ME each; grouped multi-target replay cannot f
     assert.ok(out.outputs[0].predictions[0].values.every(row=>row.length===2&&row.every(Number.isFinite)));
     const bad=inference.toJSON();bad.dataset.sources[0].axis_units.wavelength='changed';
     await assert.rejects(restored.predict(bad,options),/schema differs/);
-    await assert.rejects(runBrowserPipeline(input.toJSON(),{...options,pipeline:{...pipeline,candidates:[{alpha:'1'}]}}),/parameter type/);
+    await assert.rejects(runBrowserPipeline(input.toJSON(),{...options,pipeline:{...pipeline,candidates:[{alpha:'1'}]}}),/invalid or missing parameter|parameter type/);
     const oversized=structuredClone(pipeline);oversized.steps[1].method_id='models.pls.pls_regression';oversized.steps[1].params.n_components=Number.MAX_SAFE_INTEGER+1;oversized.candidates=[{}];
-    await assert.rejects(runBrowserPipeline(input.toJSON(),{...options,pipeline:oversized}),/parameter type|method\/role/);
+    await assert.rejects(runBrowserPipeline(input.toJSON(),{...options,pipeline:oversized}),/invalid or missing parameter|parameter type|method\/role/);
     const unsafe=structuredClone(pipeline);unsafe.steps[0].params.with_mean='yes';
-    await assert.rejects(runBrowserPipeline(input.toJSON(),{...options,pipeline:unsafe}),/parameter type/);
+    await assert.rejects(runBrowserPipeline(input.toJSON(),{...options,pipeline:unsafe}),/invalid or missing parameter|parameter type/);
   }finally{native.ccall=original;}
 });
 test('PLS-LDA classification uses native labels through CV/refit/replay', {skip:!qualified}, async()=>{
   const options={...await dependencies(),pipeline:{steps:[{method_id:'models.classification.pls_lda',role:'classifier',params:{n_components:1}}],candidates:[{}]}};
-  const input=options.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y:X.map((_,i)=>Math.floor(i/2)%2),taskType:'classification',targetNames:['class']});
-  const unsafeLabels=options.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y:X.map((_,i)=>i%2 ? 16777217 : 0),taskType:'classification',targetNames:['class']});
+  const input=options.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id-${i}`),y:X.map((_,i)=>Math.floor(i/2)%2),taskType:'classification',targetNames:['class']});
+  const unsafeLabels=options.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id-${i}`),y:X.map((_,i)=>i%2 ? 16777217 : 0),taskType:'classification',targetNames:['class']});
   const fit=options.methods.NativeEstimator.prototype.fit;
   options.methods.NativeEstimator.prototype.fit=()=>{throw Error('FIT before label validation');};
   try {await assert.rejects(runBrowserPipeline(unsafeLabels.toJSON(),options),/exactly representable/);} finally {options.methods.NativeEstimator.prototype.fit=fit;}
@@ -62,9 +62,12 @@ test('PLS-LDA classification uses native labels through CV/refit/replay', {skip:
 test('Train-scope augmentation receives the IO axis and reports DAG-ML receipts', {skip:!qualified}, async()=>{
   const deps=await dependencies();
   const y=X.map(row=>[row[0]*2-row[2]+.7]);
-  const input=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y,targetNames:['a'],
+  const input=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id-${i}`),y,targetNames:['a'],
     axisCoordinates:{spectra:{wavelength:X[0].map((_,j)=>1100+j*2)}},axisUnits:{spectra:{wavelength:'nm'}}}).toJSON();
-  const ridge=train_augmentation=>({steps:[{method_id:'models.regularized.ridge',role:'regressor',params:{train_augmentation}}],candidates:[{alpha:1}]});
+  const ridge=augmentation=>({steps:[{...augmentation,role:'augmenter',
+    augmentation_policy:{sample_scope:'train_only',feature_scope:'none'},
+    ...(augmentation.method_id.includes('edge_')?{fit_inputs:{axis:{source:true,unit:'nm'}}}:{})},
+    {method_id:'models.regularized.ridge',role:'regressor',params:{}}],candidates:[{alpha:1}]});
   const receipts=[];
   const mixed=await runBrowserPipeline(input,{...deps,folds:3,pipeline:ridge({method_id:'augmentation.mixup.local_mixup',params:{alpha:.65,k_neighbors:2,seed:3}}),
     onTrainingAugmentation:receipt=>receipts.push(receipt)});
@@ -82,7 +85,51 @@ test('Train-scope augmentation receives the IO axis and reports DAG-ML receipts'
   await runBrowserPipeline(input,{...deps,pipeline:ridge({method_id:'augmentation.edge_artifacts.edge_curvature',params:{seed:5}}),
     onTrainingAugmentation:receipt=>axisReceipts.push(receipt)});
   assert.equal(axisReceipts.at(-1).phase,'REFIT');
-  const noAxis=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id:${i}`),y,targetNames:['a']}).toJSON();
+  const noAxis=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>`id-${i}`),y,targetNames:['a']}).toJSON();
   await assert.rejects(runBrowserPipeline(noAxis,{...deps,pipeline:ridge({method_id:'augmentation.edge_artifacts.edge_curvature',params:{seed:5}})}),
-    /spectral coordinate/);
+    /missing source axis/);
+});
+
+test('Fold-local keyed weights preserve binary64 input and reject missing identities', {skip:!qualified}, async()=>{
+  const deps=await dependencies();
+  const ids=X.map((_,i)=>'s'+i);
+  const y=X.map(row=>[row[0]*2-row[2]+.7]);
+  const input=deps.io.Dataset.fromSources({spectra:X},{sampleIds:ids,y,targetNames:['response']}).toJSON();
+  const method_id='models.regularized.weighted_pls';
+  const pipeline={steps:[{method_id,role:'regressor',params:{n_components:1},
+    fit_inputs:{sample_weight:{metadata:'weight'}}}],candidates:[{}]};
+  const weights=ids.map((_,i)=>1+i%3);
+  const weight=Object.fromEntries(ids.map((id,i)=>[id,weights[i]]).reverse());
+  const options={...deps,pipeline,operands:{metadata:{weight}}};
+  const trained=await runBrowserPipeline(input,options);
+  const direct=new (deps.methods.methodClass(method_id))({n_components:1});
+  const dense=data=>({rows:data.length,cols:data[0].length,data:Float64Array.from(data.flat())});
+  try {
+    // Match the DAG refit's canonical sample order (s10 precedes s2).
+    const order=[...ids].sort();
+    const gather=data=>order.map(id=>data[ids.indexOf(id)]);
+    const fitInputs={sampleWeight:gather(weights)};
+    direct.fit(dense(gather(X)),dense(gather(y)),fitInputs);
+    const exact=Array.from(direct.predict(dense(gather(X))).data);
+    const block=trained.outcome.outputs[0].predictions[0];
+    assert.deepEqual(block.sample_ids,order);
+    assert.deepEqual(block.values.flat(),exact);
+    const rounded=gather(X).map(row=>row.map(Math.fround));
+    direct.fit(dense(rounded),dense(gather(y).map(row=>row.map(Math.fround))),fitInputs);
+    assert.notDeepEqual(Array.from(direct.predict(dense(rounded)).data),exact);
+  } finally {direct.dispose();}
+  delete weight.s0;
+  await assert.rejects(runBrowserPipeline(input,options),/weight|metadata|s0/);
+});
+
+test('A group crossing declared folds cannot reach Methods', {skip:!qualified}, async()=>{
+  const deps=await dependencies();
+  const input=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>'s'+i),
+    y:X.map(row=>row[0]),targetNames:['y'],groups:X.map((_,i)=>'g'+Math.floor(i/2)),
+    foldIds:X.map((_,i)=>'f'+Math.floor(i/2)%2)}).toJSON();
+  input.fold_ids[0]='f1';
+  const fit=deps.methods.NativeEstimator.prototype.fit;
+  deps.methods.NativeEstimator.prototype.fit=()=>{throw Error('FIT before fold validation');};
+  try {await assert.rejects(runBrowserPipeline(input,{...deps,pipeline}),/group|leak/);}
+  finally {deps.methods.NativeEstimator.prototype.fit=fit;}
 });

@@ -1,15 +1,10 @@
+import {bindOperations} from './browser-operations.mjs';
 /** Thin N4ME role bridge. DAG owns task scope/OOF; Methods owns all numerics. */
 const requireValue = (ok, message) => { if (!ok) throw new TypeError(message); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const capabilityNames = ['transform', 'predict', 'predict_proba', 'decision_function', 'predict_labels', 'selected_indices', 'apply_mask', 'serializable', 'affine', 'retains_training_rows'];
 const scope = task => JSON.stringify([task.run_id, task.phase, task.variant_id, task.fold_id]);
 const rows = matrix => Array.from({length: matrix.rows}, (_, i) => Array.from(matrix.data.subarray(i * matrix.cols, (i + 1) * matrix.cols)));
-function appendBatch(base, generated) {
-  const data = new Float64Array(base.data.length + generated.data.length);
-  data.set(base.data);
-  data.set(generated.data, base.data.length);
-  return {data, rows: base.rows + generated.rows, cols: base.cols};
-}
 function checkMatrix(matrix, ids) {
   requireValue(matrix?.data instanceof Float64Array && Number.isSafeInteger(matrix.rows) && Number.isSafeInteger(matrix.cols)
     && matrix.rows === ids.length && matrix.rows > 0 && matrix.cols > 0 && matrix.data.length === matrix.rows * matrix.cols
@@ -33,7 +28,7 @@ function checkedParams(info, params) {
 }
 /** Read identity, capabilities and explicit params from native bytes, never JSON declarations. */
 function inspectState(methods, payload, info, params) {
-  requireValue(payload instanceof Uint8Array && payload.length > 0 && payload.length <= 64 * 1024 * 1024, 'Invalid N4ME bytes');
+  requireValue(payload instanceof Uint8Array && payload.length > 0, 'Invalid N4ME bytes');
   const m = methods.getModule(), allocations = [];
   const alloc = count => { const pointer = m._malloc(Math.max(1, count)); requireValue(pointer, 'Native allocation failed'); allocations.push(pointer); return pointer; };
   const call = (name, types, values) => { requireValue(m.ccall(name, 'number', types, values) === 0, 'Native inspection failed: ' + name); };
@@ -66,7 +61,7 @@ function inspectState(methods, payload, info, params) {
         : new DataView(m.HEAPU8.buffer).getBigInt64(data + i * 8, true));
       requireValue(actual.every((item, i) => item === (isDouble ? expected[i] : BigInt(expected[i]))), 'N4ME parameter differs: ' + name);
     }
-    return {method_id: id, roles: [...info.roles], capabilities};
+    return {method_id: id, roles: [...info.roles], capabilities, bits:Number(bits)};
   } finally {
     if (resolved) m.ccall('n4m_params_destroy', null, ['number'], [resolved]);
     if (estimator) m.ccall('n4m_estimator_destroy', null, ['number'], [estimator]);
@@ -76,6 +71,7 @@ function inspectState(methods, payload, info, params) {
 }
 /** Registration shares only invocation-local, identity-keyed transform buffers. */
 export class N4mWasmEstimatorControllers {
+  static bindMethods(methods, native, options) { return bindOperations(methods, native, options, inspectState); }
   constructor({methods, dagMl, coreNative, digest, resolveFeatures, resolveTargets, targetNames, onTrainingAugmentation}) {
     requireValue(methods?.NativeEstimator && typeof digest === 'function' && typeof resolveFeatures === 'function' && typeof resolveTargets === 'function', 'Native role runtime/resolvers required');
     requireValue(onTrainingAugmentation === undefined || typeof onTrainingAugmentation === 'function',
@@ -99,28 +95,10 @@ export class N4mWasmEstimatorControllers {
     requireValue(info?.kind === 'estimator' && info.roles.includes(role), 'Native method/role mismatch');
     requireValue(node.operator_ref === undefined || node.operator_ref === 'n4m:' + id, 'Native operator/method mismatch');
     const params = Object.fromEntries(Object.entries(node.params).filter(([key]) =>
-      !['method_id', 'unsafe_flags', 'train_augmentation'].includes(key)));
+      !['method_id', 'unsafe_flags'].includes(key)));
     // Kernel/local state retention needs a separately qualified opt-in profile.
     requireValue(!(node.params.unsafe_flags?.length) && !info.capabilities.includes('retains_training_rows'), 'This browser profile refuses training-row state retention');
-    requireValue(Object.entries(info.inputs).every(([key, requirement]) => requirement === 'none' || ['x', 'y', 'labels'].includes(key)), 'Native method needs an unsupported fit input');
-    const augmentation = Object.hasOwn(node.params, 'train_augmentation')
-      ? this.augmentationPlan(node.params.train_augmentation, role) : undefined;
-    return {info, params: checkedParams(info, params), role, augmentation};
-  }
-  augmentationPlan(spec, role) {
-    requireValue(role === 'regressor', 'Training augmentation requires a regression learner');
-    requireValue(spec && typeof spec === 'object' && !Array.isArray(spec)
-      && Object.keys(spec).every(key => ['method_id', 'params'].includes(key)), 'Invalid training augmentation step');
-    const info = this.catalog.get(spec.method_id);
-    requireValue(info?.kind === 'procedure' && info.roles.includes('augmenter'), 'Expected a Methods augmentation role');
-    const params = spec.params;
-    requireValue(params && typeof params === 'object' && !Array.isArray(params)
-      && Number.isSafeInteger(params.seed) && params.seed >= 0, 'Training augmentation requires a recorded nonnegative seed');
-    requireValue(Object.entries(info.inputs).every(([key, requirement]) =>
-      requirement === 'none' || ['y', 'axis'].includes(key)), 'Augmentation needs an unsupported fit input');
-    const mixesTargets = info.inputs.y === 'required';
-    const nativeParams = mixesTargets ? {...params, return_lineage: true} : params;
-    return {info, params: checkedParams(info, nativeParams), mixesTargets};
+    return {info, params: checkedParams(info, params), role};
   }
   featuresFor(task) {
     let featureSet;
@@ -154,45 +132,8 @@ export class N4mWasmEstimatorControllers {
     requireValue(resolved && typeof resolved.then !== 'function' && same(resolved.sampleIds, block.sampleIds), 'Target IDs disagree with the native task');
     return checkMatrix(resolved.matrix, block.sampleIds);
   }
-  augmentFit(plan, features, targets, task) {
-    requireValue(targets, 'Training augmentation requires calibration targets');
-    // Methods sees the fitting rows in scheduler view order (no host reordering).
-    const {axis, sampleIds, matrix} = features.fit, target = targets;
-    if (plan.info.inputs.axis === 'required' || axis && plan.info.inputs.axis === 'optional') {
-      requireValue(axis?.length === matrix.cols && Array.from(axis).every(Number.isFinite),
-        'Augmentation requires one finite spectral coordinate per column');
-    }
-    const operator = new (this.methods.methodClass(plan.info.method_id))(plan.params);
-    const coordinates = plan.info.inputs.axis === 'none' ? undefined : axis;
-    const augmented = plan.mixesTargets ? operator.augment(matrix, target, coordinates)
-      : {X: operator.augment(matrix, coordinates), Y: target};
-    checkMatrix(augmented.X, sampleIds);
-    checkMatrix(augmented.Y, sampleIds);
-    requireValue(augmented.X.cols === matrix.cols && augmented.Y.cols === target.cols,
-      'Augmentation changed the feature or target width');
-    const lineage = augmented.lineage;
-    if (plan.mixesTargets) {
-      requireValue(lineage?.partnerIndices?.length === sampleIds.length
-        && lineage.primaryWeights?.length === sampleIds.length, 'Mixing augmentation requires native parent lineage');
-      requireValue(lineage.partnerIndices.every(index => Number.isSafeInteger(index) && index >= 0 && index < sampleIds.length)
-        && lineage.primaryWeights.every(weight => Number.isFinite(weight) && weight >= 0 && weight <= 1),
-      'Augmentation parent lineage is outside the fitting view');
-    }
-    return {
-      x: appendBatch(matrix, augmented.X), y: appendBatch(target, augmented.Y),
-      receipt: this.onTrainingAugmentation ? {
-        methodId: plan.info.method_id, seed: plan.params.seed, nodeId: task.node_plan.node_id,
-        phase: task.phase, foldId: task.fold_id ?? null,
-        calibrationIds: [...sampleIds], evaluationIds: [...(features.prediction?.sampleIds ?? [])],
-        spectra: rows(augmented.X), targets: rows(augmented.Y),
-        parentIds: sampleIds.map((id, row) => lineage ? [id, sampleIds[lineage.partnerIndices[row]]] : [id]),
-        parentWeights: sampleIds.map((_, row) => lineage
-          ? [lineage.primaryWeights[row], 1 - lineage.primaryWeights[row]] : [1]),
-      } : undefined,
-    };
-  }
   descriptor(bytes, owner, planned) {
-    const native = inspectState(this.methods, bytes, planned.info, planned.params);
+    const {bits, ...native} = inspectState(this.methods, bytes, planned.info, planned.params);
     return JSON.parse(this.dag.native_estimator_descriptor_json(JSON.stringify({descriptor_type: 'dagml.native_estimator_descriptor.v1', schema_version: 1,
       artifact_sha256: this.digest(bytes), owner_controller: owner, format: 'N4ME', ...native, descriptor_fingerprint: ''})));
   }
@@ -222,9 +163,7 @@ export class N4mWasmEstimatorControllers {
         const needY = ['y', 'labels'].some(key => planned.info.inputs[key] && planned.info.inputs[key] !== 'none');
         const target = needY ? this.targets(features.fit, task) : undefined;
         if (planned.role === 'classifier') requireValue(target?.cols === 1, 'Classification requires one target');
-        const augmented = planned.augmentation ? this.augmentFit(planned.augmentation, features, target, task) : undefined;
-        model.fit(augmented?.x ?? features.fit.matrix, augmented?.y ?? (planned.role === 'classifier' ? target.data : target));
-        if (augmented?.receipt) this.onTrainingAugmentation(augmented.receipt);
+        model.fit(features.fit.matrix, planned.role === 'classifier' ? target.data : target);
         if (task.phase === 'REFIT') {
           const bytes = model.toN4me(), descriptor = this.descriptor(bytes, owner, planned);
           const id = 'artifact:n4m:' + node.node_id + ':' + (task.variant_id ?? 'base') + ':refit';

@@ -23,6 +23,7 @@ export async function consumeBrowserTransport(
     },
   };
   const fitted = await runBrowserPipeline(record, options);
+  if ("blocks" in fitted) return fitted.blocks;
   const loaded = await loadBrowserPipeline(fitted.export(), options);
   await loaded.predict(record);
   await loaded.retrain(record);
@@ -41,4 +42,28 @@ export async function methodsBridge(): Promise<
   EstimatorControllerOptions['coreNative'] & ProcedureChartOptions['coreNative']
 > {
   return loadArchiveV2Native();
+}
+
+import {
+  runBrowserNumericalProcedure,
+  runProcedureCharts,
+  runStagedSelectionPipeline,
+  type BrowserStackRecipe,
+  type ProcedureMatrix,
+} from 'nirs4all';
+
+export async function consumeMethodsOperations(
+  record: BrowserNativeDatasetRecord,
+  stack: BrowserStackRecipe,
+  source: ProcedureMatrix,
+  operation: Record<string, unknown>,
+  methodsWasmSha256: string,
+) {
+  const stacked = await runStagedSelectionPipeline(record, { stack });
+  const result = await runBrowserPipeline(record, {
+    pipeline: { steps: [{ method_id: 'filters.y_outlier', role: 'sample_filter' }], candidates: [{}] },
+  });
+  const chart = await runProcedureCharts({ operation }, source, { methodsWasmSha256 });
+  const analysis = await runBrowserNumericalProcedure({ source, operation, sample_ids: source.sample_ids });
+  return [stacked.export(), 'blocks' in result && result.blocks, chart.recordJson, analysis.outputs];
 }

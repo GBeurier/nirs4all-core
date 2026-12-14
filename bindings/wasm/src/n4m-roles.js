@@ -257,22 +257,7 @@ export class N4mRolePipeline {
   toJSON(options) {
     if (isRetentionRecipe(this.pipeline)) throw new Error(RETENTION_ONLY);
     const allowTrainingRows = options?.allowTrainingRows === true; // JSON.stringify passes a key string
-    const states = this.pipeline.exportStates({ allowTrainingRows }).map((state) => {
-      const n4meBase64 = bytesToBase64(state.n4me);
-      return {
-        method_id: state.methodId,
-        n4me_base64: n4meBase64,
-        sha256: this.#digests.get(n4meBase64),
-        contains_training_rows: state.containsTrainingRows,
-      };
-    });
-    // Classifier label names (N4ME holds integer class ids only): the facade's label table.
-    const classNames = this.pipeline.labelNames();
-    if (classNames !== undefined) states.at(-1).class_names = [...classNames];
-    const envelope = { schema: N4M_TRAINED_PIPELINE_SCHEMA, recipe: this.recipe, n_features: this.nFeatures };
-    if (this.featureNames !== undefined) envelope.feature_names = this.featureNames;
-    envelope.states = states;
-    return envelope;
+    return roleEnvelope(this, allowTrainingRows, (_, base64) => this.#digests.get(base64));
   }
 
   /**
@@ -474,6 +459,27 @@ export class N4mRolePipeline {
 
 const RETENTION_ONLY = 'the recipe holds sample filters only (a retention recipe): it keeps no fitted state, has no '
   + 'input width, no v8 envelope and no predict-time operation; its result is calibrationRetention().';
+
+// The synchronous browser controller receives the same refit states from
+// DAG and hashes them with Core. The public facade has already cached digests.
+export function roleEnvelope({pipeline, recipe, nFeatures, featureNames}, allowTrainingRows, digest) {
+  const states = pipeline.exportStates({ allowTrainingRows }).map((state) => {
+    const n4meBase64 = bytesToBase64(state.n4me);
+    return {
+      method_id: state.methodId,
+      n4me_base64: n4meBase64,
+      sha256: digest(state.n4me, n4meBase64),
+      contains_training_rows: state.containsTrainingRows,
+    };
+  });
+  // Classifier label names (N4ME holds integer class ids only): the facade's label table.
+  const classNames = pipeline.labelNames();
+  if (classNames !== undefined) states.at(-1).class_names = [...classNames];
+  const envelope = { schema: N4M_TRAINED_PIPELINE_SCHEMA, recipe, n_features: nFeatures };
+  if (featureNames !== undefined) envelope.feature_names = featureNames;
+  envelope.states = states;
+  return envelope;
+}
 
 // True for a recipe of sample filters only: no step keeps a fitted state.
 function isRetentionRecipe(pipeline) {

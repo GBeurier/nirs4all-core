@@ -97,7 +97,7 @@ function checkedParams(entry, params) {
 }
 
 /** Wire form of the typed entries of `NativeProcedure.runTyped`, in native order. */
-function wireOutputs(entries) {
+export function wireOutputs(entries) {
   return entries.map(({ name, kind, value }) => {
     if (kind === "double_matrix") {
       const { data, rows, cols } = value;

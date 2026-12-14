@@ -21,10 +21,49 @@ export interface BrowserNativeDatasetRecord {
   origin_ids: string[];
   fold_ids: (string | null)[];
 }
-export interface BrowserNativeStep { method_id: string; role: 'transformer' | 'selector' | 'regressor' | 'classifier'; params?: Record<string, unknown>; }
-export interface BrowserNativeRecipe { steps: BrowserNativeStep[]; candidates: Record<string, unknown>[]; }
-export interface BrowserNativePipelineOptions {
-  pipeline: BrowserNativeRecipe;
+
+export interface BrowserNativeStep {
+  method_id: string;
+  role:
+    | 'transformer'
+    | 'selector'
+    | 'regressor'
+    | 'classifier'
+    | 'sample_filter'
+    | 'splitter'
+    | 'augmenter'
+    | 'procedure';
+  params?: Record<string, unknown>;
+  fit_inputs?: Record<string, unknown>;
+  allow_training_rows_in_artifact?: boolean;
+  augmentation_policy?: { sample_scope: 'train_only' | 'none'; feature_scope: 'train_only' | 'none' };
+}
+export interface BrowserNativeRecipe {
+  steps: BrowserNativeStep[];
+  candidates: Record<string, unknown>[];
+}
+export interface BrowserStackRecipe {
+  method_id: string;
+  bases: BrowserNativeStep[];
+  inner_folds: number;
+  ridge_lambda: number;
+}
+export interface BrowserOperands {
+  metadata?: Record<string, Record<string, unknown>>;
+  feature_ids?: string[];
+  feature_groups?: Record<string, number>;
+  axis?: { unit: string; coordinates: Record<string, number> };
+  domains?: Record<
+    string,
+    {
+      mode: 'paired' | 'independent';
+      feature_ids: string[];
+      rows: Record<string, number[]>;
+      origins?: Record<string, string>;
+    }
+  >;
+}
+export interface BrowserRuntimeOptions {
   sourceId?: string;
   seed?: number;
   folds?: number;
@@ -33,16 +72,74 @@ export interface BrowserNativePipelineOptions {
   methods?: unknown;
   io?: unknown;
   estimatorAdapter?: unknown;
-  onTrainingAugmentation?: (receipt: import('./methods/n4m_estimator_controller.d.ts').TrainingAugmentationReceipt) => void;
+  operands?: BrowserOperands;
+  onTrainingAugmentation?: (
+    receipt: import('./methods/n4m_estimator_controller.d.ts').TrainingAugmentationReceipt,
+  ) => void;
+}
+export interface BrowserNativePipelineOptions extends BrowserRuntimeOptions {
+  pipeline: BrowserNativeRecipe;
+  predictionNames?: string[];
+}
+export interface BrowserOperation {
+  schema: 'nirs4all.native-operation.v1';
+  schema_version: 1;
+  config: { source_id: string; pipeline: BrowserNativeRecipe };
+  split: Record<string, unknown> | null;
+  blocks: Array<{
+    phase: string;
+    sample_ids: string[];
+    fold_id?: string | null;
+    values?: number[][];
+    outputs?: unknown[];
+    mask?: { sample_ids: string[]; keep: boolean[] };
+    validation?: { sample_ids: string[]; values: number[][] };
+    [field: string]: unknown;
+  }>;
 }
 export declare class BrowserNativePipeline {
-  readonly config: { source_id: string; pipeline: BrowserNativeRecipe };
+  readonly config: { source_id: string } & ({ pipeline: BrowserNativeRecipe } | { stack: BrowserStackRecipe });
   readonly outcome: Record<string, unknown>;
   export(): string;
-  predict(value: BrowserNativeDatasetRecord, options?: Partial<BrowserNativePipelineOptions>): Promise<Record<string, unknown>>;
-  retrain(value: BrowserNativeDatasetRecord, options?: Partial<BrowserNativePipelineOptions>): Promise<BrowserNativePipeline>;
+  predict(value: BrowserNativeDatasetRecord, options?: BrowserRuntimeOptions): Promise<Record<string, unknown>>;
+  retrain(value: BrowserNativeDatasetRecord, options?: BrowserRuntimeOptions): Promise<BrowserNativePipeline>;
   compare(query?: Record<string, unknown>): unknown;
 }
-export declare function runBrowserPipeline(value: BrowserNativeDatasetRecord, options: BrowserNativePipelineOptions): Promise<BrowserNativePipeline>;
-export declare function loadBrowserPipeline(text: string, options?: Partial<BrowserNativePipelineOptions>): Promise<BrowserNativePipeline>;
-export declare function predictBrowserPipeline(model: BrowserNativePipeline, value: BrowserNativeDatasetRecord, options?: Partial<BrowserNativePipelineOptions>): Promise<Record<string, unknown>>;
+export declare function runBrowserPipeline(
+  value: BrowserNativeDatasetRecord,
+  options: BrowserRuntimeOptions & { stack: BrowserStackRecipe },
+): Promise<BrowserNativePipeline>;
+export declare function runBrowserPipeline(
+  value: BrowserNativeDatasetRecord,
+  options: BrowserNativePipelineOptions & { predictionNames: string[] },
+): Promise<BrowserOperation>;
+export declare function runBrowserPipeline(
+  value: BrowserNativeDatasetRecord,
+  options: BrowserNativePipelineOptions & {
+    pipeline: { steps: [...BrowserNativeStep[], BrowserNativeStep & { role: 'regressor' | 'classifier' }] };
+    predictionNames?: never;
+  },
+): Promise<BrowserNativePipeline>;
+export declare function runBrowserPipeline(
+  value: BrowserNativeDatasetRecord,
+  options: BrowserNativePipelineOptions,
+): Promise<BrowserNativePipeline | BrowserOperation>;
+export declare function loadBrowserPipeline(
+  text: string,
+  options?: BrowserRuntimeOptions,
+): Promise<BrowserNativePipeline>;
+export declare function predictBrowserPipeline(
+  model: BrowserNativePipeline,
+  value: BrowserNativeDatasetRecord,
+  options?: BrowserRuntimeOptions,
+): Promise<Record<string, unknown>>;
+export interface ProcedureMatrix {
+  sample_ids: string[];
+  cols: number;
+  x: number[] | Float64Array;
+  axis?: number[] | Float64Array;
+}
+export declare function runBrowserNumericalProcedure(
+  request: { source: ProcedureMatrix; sample_ids: string[]; operation: Record<string, unknown> },
+  options?: BrowserRuntimeOptions,
+): Promise<{ sample_ids: string[]; outputs: Record<string, unknown> }>;

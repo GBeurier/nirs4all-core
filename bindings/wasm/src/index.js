@@ -1,4 +1,6 @@
-export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
+import { runBrowserPipeline } from './browser-native-pipeline.js';
+export { runBrowserPipeline };
+export { runBrowserNumericalProcedure, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
 import { parse as parseYaml } from 'yaml';
 import { NATIVE_X_AUGMENTATION_CLASS, parseTrainAugmentation } from './native-augmentation.js';
 import { n4mRoleMethodId, resolvesN4mRole } from './n4m-roles.js';
@@ -377,9 +379,12 @@ export { NativePipeline, runPipeline } from "./native-pipeline.js";
 
 import { loadArchiveV2Native } from './archive-v2.js';
 
-// Core lowers Methods recipes. DAG owns fold validation and ranked selection. The registered
-// host controller receives the same tasks as the Rust SDK surface.
+// Methods campaigns and stacks use Core's invocation-local callback. The JSON
+// overload still accepts a host controller for generic DAG ranking tasks.
 export async function runStagedSelectionPipeline(recipe, invoke, options = {}) {
+  if (recipe?.dataset && invoke && typeof invoke === 'object') {
+    return runBrowserPipeline(recipe, invoke);
+  }
   if (typeof recipe !== 'string' || typeof invoke !== 'function') {
     throw new TypeError('Expected JSON recipe text and a staged selection controller.');
   }

@@ -12,6 +12,8 @@
 // record with its recipe in a Core `.n4a`, under the content types that DAG-ML
 // declares (`dag-ml-wasm/procedure-results`). It parses no result, computes no
 // scientific digest and has no other procedure route.
+import { executeBrowserMethods } from './browser-native-pipeline.js';
+import { exactJson } from './methods/browser-operations.mjs';
 import { loadArchiveV2Native } from './archive-v2.js';
 import { loadDagMlWasm, loadMethodsWasm } from './index.js';
 import { openN4aContainer, writeN4aContainer } from './n4a.js';
@@ -140,6 +142,14 @@ function textOf(value, name) {
  */
 export async function runProcedureCharts(recipe, source, options = {}) {
   requireValue(isObject(recipe), 'recipe must be an object.');
+  if (recipe.operation) {
+    requireValue(/^[0-9a-f]{64}$/.test(options.methodsWasmSha256), 'methodsWasmSha256 is required.');
+    const text = await executeBrowserMethods('procedure', exactJson({source, operation:recipe.operation},true), options);
+    const run = Object.fromEntries(Object.entries(JSON.parse(text)).map(([key,value]) =>
+      [key.replace(/_([a-z])/g, (_,c)=>c.toUpperCase()),value]));
+    run.runtime.wasm_sha256 = run.runtime.library_sha256;
+    return {...run, record:JSON.parse(run.recordJson), package:JSON.parse(run.packageJson)};
+  }
   const hasNamedInputs = source?.roles !== undefined || recipe.procedureReferences !== undefined;
   const { sourceId, controllerId } = chartRecipe(recipe.dsl, hasNamedInputs);
   const ids = recipe.trainingSampleIds;

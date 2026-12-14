@@ -187,6 +187,57 @@ remain byte-based and bounded by WASM linear memory.
 
 ## Native execution and historical references
 
+### Browser Methods workflows
+
+Pass an IO dataset record and a native recipe to the npm package. Core
+selects a numeric source (default `spectra`) and joins the operand columns
+by identity. The browser uses the same Rust admission and DAG scheduler as
+the native workflow. The Methods JS module owns the estimator handles.
+
+```js
+import {runBrowserPipeline, loadBrowserPipeline} from 'nirs4all';
+
+const pipeline = {
+  steps: [
+    {role: 'transformer', method_id: 'preprocessing.scaling.standard_scale'},
+    {role: 'regressor', method_id: 'models.regularized.weighted_pls',
+      params: {n_components: 1}, fit_inputs: {sample_weight: {metadata: 'weight'}}},
+  ],
+  candidates: [{}],
+};
+const model = await runBrowserPipeline(training, {
+  pipeline, operands: {metadata: {weight: weightsBySampleId}},
+});
+const restored = await loadBrowserPipeline(model.export());
+const result = await restored.predict(targetFreePredictRows);
+```
+
+Supply the same feature schema on replay. Keep the exported JSON text
+intact for signed package fields. Use BigInt for integer operands outside
+the safe Number range. Training now preserves binary64 measurements through
+IO. Older JS workflows rounded them to float32 before fitting and prediction,
+so results can change. IO's DAG package requires training sample and group
+identifiers of up to 128 ASCII letters, digits, hyphens, underscores or dots.
+Keep dependent samples in the same declared fold or use an admitted
+group-aware split. Core refuses missing weights and leaking folds.
+
+A standalone splitter returns `split`. Fixed data operations and unscored
+predictions (set `predictionNames`) return `blocks` in a
+`nirs4all.native-operation.v1` record. A training augmenter is a graph
+step with `role: 'augmenter'` and an explicit `augmentation_policy`. Set
+`sample_scope: 'train_only'` and `feature_scope: 'none'` to append samples.
+The former learner parameter `train_augmentation` is refused.
+
+Use `runStagedSelectionPipeline(training, {pipeline, operands})` for native
+campaign regressors or `{stack, operands}` for nested OOF stacks. Both use
+Core's controller. Use `runProcedureCharts({operation}, source, {methodsWasmSha256})`
+for a raw chart and `runBrowserNumericalProcedure({source, sample_ids, operation})`
+for a structured analysis. Each source supplies `sample_ids`, flattened
+row-major `x` and `cols`. The [catalog fixtures](../../tests/parity/catalog/README.md)
+show keyed responses, domain references, feature groups and draw records.
+
+### Other package routes
+
 The JS portable runner and its coefficient DTOs have been retired. The package
 does not export `runPortablePipeline`, `predictPortablePipeline` or
 `parseExecutionPlan`, and does not convert legacy fitted JSON into owner packages.

@@ -1,5 +1,14 @@
-export { runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
-
+export { runBrowserNumericalProcedure, runBrowserPipeline, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
+export type { BrowserStackRecipe, BrowserRuntimeOptions, BrowserOperands, BrowserOperation, ProcedureMatrix } from "./browser-native-pipeline.js";
+/** Run staged Methods estimators and nested stacks with the Core controller. */
+export function runStagedSelectionPipeline(
+  dataset: import("./browser-native-pipeline.js").BrowserNativeDatasetRecord,
+  options: import("./browser-native-pipeline.js").BrowserRuntimeOptions & {stack: import("./browser-native-pipeline.js").BrowserStackRecipe}
+): Promise<import("./browser-native-pipeline.js").BrowserNativePipeline>;
+export function runStagedSelectionPipeline(
+  dataset: import("./browser-native-pipeline.js").BrowserNativeDatasetRecord,
+  options: import("./browser-native-pipeline.js").BrowserNativePipelineOptions
+): ReturnType<typeof import("./browser-native-pipeline.js").runBrowserPipeline>;
 /** Run a DAG-ranked selection recipe with a registered host task controller. */
 export function runStagedSelectionPipeline(
   recipe: string,

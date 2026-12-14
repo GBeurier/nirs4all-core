@@ -7,7 +7,7 @@ export interface EstimatorFeatureResolution {
 }
 export interface TrainingAugmentationReceipt {
   methodId: string;
-  seed: number;
+  seed: number | null;
   nodeId: string;
   phase: 'FIT_CV' | 'REFIT';
   foldId: string | null;
@@ -29,6 +29,7 @@ export interface EstimatorControllerOptions {
   onTrainingAugmentation?: (receipt: TrainingAugmentationReceipt) => void;
 }
 export declare class N4mWasmEstimatorControllers {
+  static bindMethods(methods: object, native: object, options: object): (name:string, ...args:unknown[]) => unknown;
   constructor(options: EstimatorControllerOptions);
   readonly manifests: Record<string, unknown>[];
   readonly callback: (owner: string, taskJson: string) => string;

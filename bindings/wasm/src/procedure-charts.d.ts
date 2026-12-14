@@ -94,6 +94,9 @@ export interface ProcedureChartResults {
 }
 
 /** Run a procedure-only chart recipe once (DAG-ML initial full refit, no splitter) on raw rows. */
+export declare function runProcedureCharts(recipe: {operation:Record<string,unknown>},
+  source: import("./browser-native-pipeline.js").ProcedureMatrix,
+  options: ProcedureChartOptions & {methodsWasmSha256:string;runId?:string}): Promise<ProcedureChartRun & {effectiveInput:string}>;
 export declare function runProcedureCharts(recipe: ProcedureChartRecipe, source: ProcedureChartSource,
   options?: ProcedureChartOptions): Promise<ProcedureChartRun>;
 
