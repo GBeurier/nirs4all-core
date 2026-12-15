@@ -117,7 +117,7 @@ impl<'a> FitInputs<'a> {
     vector!(axis, "axis", f64, Float64Array);
 }
 
-pub struct Estimator(JsValue, Params);
+pub struct Estimator(pub(super) JsValue, Params);
 impl Drop for Estimator {
     fn drop(&mut self) {
         let _ = call("dispose", std::slice::from_ref(&self.0));

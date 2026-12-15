@@ -173,7 +173,7 @@ function direct(c, d) {
           values: rows(x),
           validation: { sample_ids: d.sample_ids, values: rows(probe) },
         };
-        if (role === 'selector') result.feature_ids = model.selectedIndices().map((j) => 'f' + j);
+        if (role === 'selector') result.feature_ids = model.selectedIndices().sort((a, b) => a - b).map((j) => 'f' + j);
       } else {
         result = {
           sample_ids: d.sample_ids,

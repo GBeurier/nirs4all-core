@@ -157,17 +157,14 @@ impl Layout {
             layout.derived_axis = None;
         }
         if let Some(spec) = axis {
-            let result = estimator
-                .fit_result()
-                .map_err(|e| native_error("fit_result", e))?;
-            let owner =
-                crate::n4m_roles::OwnerCoordinates::read(result.as_deref(), &method.method_id)
-                    .map_err(invalid)?;
-            if let Some(values) = owner.axis {
+            if let Some((unit, values)) =
+                crate::n4m_roles::output_axis(estimator, &method.method_id, fit.x.cols)
+                    .map_err(invalid)?
+            {
                 if values.len() != out_width || !values.iter().all(|v| v.is_finite()) {
                     return Err(invalid("invalid fitted output axis"));
                 }
-                let unit = match owner.axis_unit {
+                let unit = match unit {
                     Some(unit) => unit,
                     None => self.axis_values(spec)?.0.to_owned(),
                 };

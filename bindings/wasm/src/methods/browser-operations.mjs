@@ -1,3 +1,4 @@
+import { ownerCoordinates } from '../n4m-role-spectra.js';
 import { roleEnvelope } from '../n4m-roles.js';
 import { wireOutputs, n4mProcedureOutputsJson } from './n4m_procedure_chart.mjs';
 import { analysis } from './browser-analysis.mjs';
@@ -150,6 +151,10 @@ export function bindOperations(methods, native, options, inspectState) {
     classes: (model) => JSON.stringify(model.classes()),
     probabilities: (model, x) => model.predictProba(x),
     mask: (model, x, y) => JSON.stringify(model.getMask(x, y?.data)),
+    outputAxis: (model, label, width) => {
+      const { axis, axisUnit } = ownerCoordinates(model.fitResult(), label, width);
+      return exactJson(axis ? [axisUnit, axis] : null);
+    },
     indices: (model) => JSON.stringify(model.selectedIndices()),
     id: (model) => model.methodId,
     import: (bytes) => {

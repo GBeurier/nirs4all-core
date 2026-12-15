@@ -244,6 +244,19 @@ pub(crate) fn inspect_methods_native_predictor_bytes_v1(
 use sha2::Digest;
 pub(crate) mod n4m_roles {
     use super::*;
+    type OutputAxis = (Option<String>, Vec<f64>);
+
+    pub(crate) fn output_axis(
+        estimator: &roles::Estimator,
+        label: &str,
+        width: usize,
+    ) -> Transport<Option<OutputAxis>> {
+        decode(call(
+            "outputAxis",
+            &[estimator.0.clone(), label.into(), width.into()],
+        )?)
+    }
+
     pub struct N4mRolePipeline;
     impl N4mRolePipeline {
         pub fn from_refit_states(recipe: &Value, states: &[&[u8]]) -> Transport<Value> {

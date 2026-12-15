@@ -184,7 +184,7 @@ for i=1:numel(steps)
         out = struct('sample_ids',{d.train_ids},'values',{rows(x)}, ...
           'validation',struct('sample_ids',{d.sample_ids},'values',{rows(probe)}));
         if strcmp(role,'selector')
-            idx = model.stepFitResult(0).selected_indices;
+            idx = sort(model.stepFitResult(0).selected_indices);
             out.feature_ids = arrayfun(@(k) sprintf('f%d',k),idx,'UniformOutput',false);
         end
     else

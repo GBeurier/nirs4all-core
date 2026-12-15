@@ -195,11 +195,10 @@ fn direct(case: &Value, data: Direct) -> Output {
             if case["pipeline"]["steps"].as_array().unwrap().len() == i + 1 {
                 let mut block = json!({"sample_ids":ids,"values":x,"validation":{"sample_ids":sample_ids,"values":probe}});
                 if role == "selector" {
-                    block["feature_ids"] = json!(estimator
-                        .selected_indices()?
-                        .iter()
-                        .map(|i| format!("f{i}"))
-                        .collect::<Vec<_>>());
+                    let mut columns = estimator.selected_indices()?;
+                    columns.sort_unstable();
+                    block["feature_ids"] =
+                        json!(columns.iter().map(|i| format!("f{i}")).collect::<Vec<_>>());
                 }
                 return Ok(block);
             }

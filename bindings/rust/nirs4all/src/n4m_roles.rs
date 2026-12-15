@@ -40,7 +40,19 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 mod spectra;
-pub(crate) use spectra::OwnerCoordinates;
+
+type OutputAxis = (Option<String>, Vec<f64>);
+
+pub(crate) fn output_axis(
+    estimator: &roles::Estimator,
+    label: &str,
+    _width: usize,
+) -> Result<Option<OutputAxis>, String> {
+    let result = estimator.fit_result().map_err(|e| e.to_string())?;
+    let owner = spectra::OwnerCoordinates::read(result.as_deref(), label)?;
+    Ok(owner.axis.map(|values| (owner.axis_unit, values)))
+}
+
 pub use spectra::{
     CalibrationRetention, ComponentScores, IntegerRowValues, OrderedDraws, RowInputs, RowValues,
     Spectra, SpectraFitInputs, SpectralAxisBasis, SpectralAxisStep, TargetDomain,
