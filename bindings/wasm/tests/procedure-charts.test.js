@@ -19,7 +19,7 @@ import {
 
 const fixture = JSON.parse(readFileSync(new URL('../../rust/nirs4all/tests/fixtures/procedure_charts_v1/cases.json',
   import.meta.url), 'utf8'));
-const current = JSON.parse(readFileSync(new URL('../../rust/nirs4all/tests/fixtures/procedure_charts_v1/methods19.json',
+const current = JSON.parse(readFileSync(new URL('../../rust/nirs4all/tests/fixtures/procedure_charts_v1/methods110.json',
   import.meta.url), 'utf8'));
 const WASM_CONTROLLER = 'controller:methods.wasm.diagnostic-chart';
 const SEALED_CASE = 'utilities.finite_column_quantiles/finite_column_quantiles-finite-and-missing';

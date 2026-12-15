@@ -54,7 +54,7 @@ include = [
     "tests/parity/expected/portable_python_oracle.json",
     "tests/parity/expected/n4m_roles_v8_r_trained_oracle.json",
     "tests/parity/expected/n4m_roles_v8_named_refit_methods139.json",
-    "tests/parity/expected/n4m_roles_methods19.json",
+    "tests/parity/expected/n4m_roles_methods110.json",
 ]
 
 [lib]

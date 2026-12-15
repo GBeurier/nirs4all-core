@@ -123,8 +123,8 @@ declared in
 `nirs4all-formats` `"0.4"`, `nirs4all-io*` `"0.5"`), the Python extras
 (`dag-ml>=0.10,<0.11`, `dag-ml-data>=0.3,<0.4`,
 `nirs4all-formats>=0.4,<0.5`, `nirs4all-io>=0.5,<0.6`,
-`nirs4all-datasets>=0.4,<0.5`, `nirs4all-methods`/`pls4all>=1.9,<1.10`) and
-the npm peers (DAG `^0.10.0`, DMD `^0.3.0`, Methods `~1.9.0`,
+`nirs4all-datasets>=0.4,<0.5`, `nirs4all-methods`/`pls4all>=1.10,<1.11`) and
+the npm peers (DAG `^0.10.0`, DMD `^0.3.0`, Methods `~1.10.0`,
 Formats and Datasets `^0.4.0`, IO `^0.5.0`). Exact versions live in the
 lockfiles and parity refs. The crates and bindings of this repository stay
 in lockstep through `scripts/bump_version.sh`.

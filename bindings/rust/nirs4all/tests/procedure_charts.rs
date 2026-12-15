@@ -108,7 +108,7 @@ fn cases() -> Vec<Case> {
     let doc: Value =
         serde_json::from_str(include_str!("fixtures/procedure_charts_v1/cases.json")).unwrap();
     let current: Value =
-        serde_json::from_str(include_str!("fixtures/procedure_charts_v1/methods19.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/procedure_charts_v1/methods110.json")).unwrap();
     doc["cases"]
         .as_array()
         .unwrap()

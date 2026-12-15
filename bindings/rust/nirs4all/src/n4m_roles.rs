@@ -938,9 +938,9 @@ mod tests {
         fixture(text).get("feature_names").is_none()
     }
 
-    fn methods19_predictions() -> Value {
+    fn methods110_predictions() -> Value {
         fixture(include_str!(
-            "../tests/parity/expected/n4m_roles_methods19.json"
+            "../tests/parity/expected/n4m_roles_methods110.json"
         ))
     }
 
@@ -951,7 +951,7 @@ mod tests {
         }
         let text = include_str!("../tests/parity/fixtures/n4m_roles_v8_r_trained.json");
         let mut envelope = fixture(text);
-        let candidate = methods19_predictions();
+        let candidate = methods110_predictions();
         assert_eq!(
             format!("{:x}", Sha256::digest(text.as_bytes())),
             candidate["r_refit"]["fixture_sha256"].as_str().unwrap()
@@ -984,7 +984,7 @@ mod tests {
         let refit = N4mRolePipeline::fit_recipe(&envelope["recipe"], &x, n, p, None, &y).unwrap();
         let expected = numbers(&candidate["r_refit"]["predict"]);
         let diff = max_diff(&values(refit.predict(&x_test, m, None).unwrap()), &expected);
-        eprintln!("rust-fitted regression vs Methods 1.9 max diff {diff:e}");
+        eprintln!("rust-fitted regression vs Methods 1.10 max diff {diff:e}");
         assert!(diff <= 1e-9);
     }
 
@@ -1111,7 +1111,7 @@ mod tests {
         assert!(
             max_diff(
                 data,
-                &rows(&methods19_predictions()["multi_target"]["predict"]).0
+                &rows(&methods110_predictions()["multi_target"]["predict"]).0
             ) <= 1e-9
         );
         let replayed = N4mRolePipeline::from_json(&fitted.to_json(false).unwrap()).unwrap();

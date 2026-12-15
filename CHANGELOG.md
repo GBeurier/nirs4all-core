@@ -2,7 +2,12 @@
 
 ## 0.8.0
 
-- Target Methods 1.9 (ABI 2.31). Fresh fits use the corrected three-channel
+- Target Methods 1.10 (ABI 2.31). Transfer centroid and spread now use
+  pooled PCA. EMSC refuses rank-deficient designs. VSN uses direct SVD
+  and stable centering, which can change weak-contrast results. For
+  Norris–Williams use `formulation="smooth_then_difference"` in place
+  of the removed `nirs4all_0_9_1` preset.
+- Since Methods 1.9, fresh fits use the corrected three-channel
   AsLS penalty, explicit unclipped absorbance and requested spline degrees.
   Refit migrated recipes and compare results before reusing prior scores.
 - The final Methods 1.7 candidate changes fresh SAPS, mixed-effects, WVC

@@ -51,7 +51,7 @@ and recipe-level entries.
 `presets.jsonl` records additional comparisons outside the default matrix.
 Each host compares the public and direct results of named HDBSCAN, ECR,
 diPLS, icoshift and airPLS profiles, including two restricted populations.
-Methods 1.9 keeps their implementation choices internal. For HDBSCAN the
+Methods 1.10 keeps their implementation choices internal. For HDBSCAN the
 Prim edge permutation is a recorded draw scoped to each population.
 The PlantCV preset must match explicit clipping. Additional cases exercise
 batch draws, PCA and distance controls, k-means bins, trust omission,

@@ -583,7 +583,7 @@ class ReleaseTopologyManifestTests(unittest.TestCase):
         # order carry the exact cohort, and the Methods runtime ABI check refuses an
         # older native library.
         pinned_peers = {
-            "@nirs4all/methods": "~1.9.0",
+            "@nirs4all/methods": "~1.10.0",
             "dag-ml-wasm": "^0.10.0",
             "dag-ml-data-wasm": "^0.3.0",
             "@nirs4all/formats-wasm": "^0.4.0",
@@ -656,15 +656,15 @@ class ReleaseTopologyManifestTests(unittest.TestCase):
         )
         self.assertEqual(extras["datasets"], ["nirs4all-datasets>=0.4,<0.5"])
         self.assertEqual(extras["dag-ml"], ["dag-ml>=0.10,<0.11"])
-        self.assertIn("nirs4all-methods>=1.9,<1.10", extras["methods"])
-        self.assertIn("pls4all>=1.9,<1.10", extras["methods"])
+        self.assertIn("nirs4all-methods>=1.10,<1.11", extras["methods"])
+        self.assertIn("pls4all>=1.10,<1.11", extras["methods"])
         self.assertIn("scikit-learn>=1.3", extras["methods"])
         self.assertIn("nirs4all-formats>=0.4,<0.5", all_extra)
         self.assertIn("nirs4all-io>=0.5,<0.6", all_extra)
         self.assertIn("dag-ml>=0.10,<0.11", all_extra)
         self.assertIn("dag-ml-data>=0.3,<0.4", all_extra)
-        self.assertIn("nirs4all-methods>=1.9,<1.10", all_extra)
-        self.assertIn("pls4all>=1.9,<1.10", all_extra)
+        self.assertIn("nirs4all-methods>=1.10,<1.11", all_extra)
+        self.assertIn("pls4all>=1.10,<1.11", all_extra)
         self.assertNotIn("nirs4all-methods>=1.0.5", extras["methods"])
 
     def test_compat_registry_matches_release_topology_packages(self) -> None:

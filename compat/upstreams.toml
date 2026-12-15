@@ -62,8 +62,8 @@ wasm_packages = ["@nirs4all/datasets-wasm"]
 [[upstream]]
 key = "methods"
 repo = "GBeurier/nirs4all-methods"
-ref = "e0dfe814303e3a33924ca7bc81d82e3ef270f465"
-version = "1.9.0"
+ref = "2aed6bedcf6e3f7bac49a0674eedd953c1f5c066"
+version = "1.10.0"
 status = "candidate"
 role = "Portable C ABI PLS/NIRS numerical engine"
 bindings = ["python", "r", "matlab", "octave", "wasm", "rust"]
