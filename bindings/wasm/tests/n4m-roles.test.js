@@ -29,7 +29,7 @@ const namedRefit = read('expected/n4m_roles_v8_named_refit_methods139.json');
 const shared = read('fixtures/n4m_role_pipeline_methods.json');
 const rTrained = read('fixtures/n4m_roles_v8_r_trained.json');
 const rOracle = read('expected/n4m_roles_v8_r_trained_oracle.json');
-const methods17 = read('expected/n4m_roles_methods17.json');
+const methods19 = read('expected/n4m_roles_methods19.json');
 const cases = Object.fromEntries(shared.cases.map((item) => [item.name, item]));
 
 const matrix = (rows, featureNames) => ({ X: rows, rows: rows.length, cols: rows[0].length, featureNames });
@@ -124,7 +124,7 @@ test('WASM replays envelopes written before the additive fields', async (t) => {
 
   await assert.rejects(N4mRolePipeline.fromJSON(rTrained, { methods }), /scale_x/);
   const migrated = structuredClone(rTrained);
-  Object.assign(migrated.recipe.pipeline[2].params, methods17.r_refit.params);
+  Object.assign(migrated.recipe.pipeline[2].params, methods19.r_refit.params);
   const fromR = await N4mRolePipeline.fromJSON(migrated, { methods });
   assert.ok(maxAbsDiff(fromR.predict(matrix(rOracle.x_test)).data, rOracle.predict) <= 1e-12);
   fromR.dispose();
@@ -206,7 +206,7 @@ test('multi-target Y reaches supervised transformers (F06)', async (t) => {
   const fitted = await N4mRolePipeline.fit({ pipeline: item.steps }, { ...matrix(shared.x_train), y: shared.y2_train }, { methods });
   const predicted = fitted.predict(matrix(shared.x_test));
   assert.equal(predicted.cols, 2);
-  assert.ok(maxAbsDiff(predicted.data, methods17.multi_target.predict.flat()) <= 1e-9);
+  assert.ok(maxAbsDiff(predicted.data, methods19.multi_target.predict.flat()) <= 1e-9);
   const replayed = await N4mRolePipeline.fromJSON(JSON.stringify(fitted), { methods });
   assert.deepEqual(replayed.predict(matrix(shared.x_test)), predicted);
   fitted.dispose();

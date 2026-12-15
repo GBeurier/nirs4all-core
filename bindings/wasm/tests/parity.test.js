@@ -5,7 +5,7 @@ import test from 'node:test';
 import { N4mRolePipeline } from '../src/index.js';
 import { requireMethodsArtifact } from './methods-artifact.js';
 
-const current = JSON.parse(readFileSync(new URL('../../../tests/parity/expected/n4m_roles_methods17.json', import.meta.url), 'utf8'));
+const current = JSON.parse(readFileSync(new URL('../../../tests/parity/expected/n4m_roles_methods19.json', import.meta.url), 'utf8'));
 
 function fixture(cols) {
   const rows = 21;
@@ -28,7 +28,7 @@ const cases = [
 ];
 
 for (const item of cases) {
-  test(`Methods 1.7 WASM ${item.id} matches the native owner prediction`, async (t) => {
+  test(`Methods 1.9 WASM ${item.id} matches the native owner prediction`, async (t) => {
     const artifact = requireMethodsArtifact(t);
     if (!artifact) return;
     const methods = await import(artifact.indexUrl.href);

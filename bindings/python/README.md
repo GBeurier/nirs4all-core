@@ -189,5 +189,5 @@ integer equal to the native width, a column name holding NUL, and a
 numbers labelling every fitted class id (index = id); missing or non-finite
 labels are refused at fit. `recipe` is a copy of the recipe the states attest,
 which is also the one exported. Core 0.8.0's Methods extra requires
-`nirs4all-methods>=1.7,<1.8` (ABI 2.29). The role envelope's native format
+`nirs4all-methods>=1.9,<1.10` (ABI 2.31). The role envelope's native format
 remains compatible with ABI 2.14.

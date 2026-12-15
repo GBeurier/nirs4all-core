@@ -1,10 +1,10 @@
 {
   "methods": {
     "linkage": "dynamic",
-    "library_sha256": "555a4ab9a4a3afa7bd12ae2ed8876e3bb37e49eaffa8feee91c49b7e145013ed",
-    "abi": "2.29.0",
-    "version": "1.7.0+abi.2.29.0",
-    "revision": "dced3518562ebd373ca57325e153b8ac0e4db6e6"
+    "library_sha256": "34c86aaac3dbf9430074826d6112db3f343aebf48370e30be02b31f4a3fca697",
+    "abi": "2.31.0",
+    "version": "1.9.0+abi.2.31.0",
+    "revision": "e0dfe814303e3a33924ca7bc81d82e3ef270f465"
   },
   "cases": {
     "diagnostics.local_density/local_density-identical-unavailable": {
