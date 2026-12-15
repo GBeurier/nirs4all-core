@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
-from fixtures import PRESETS, SHAPES, fixture, numerical, procedure
+from fixtures import OPTIONS, PRESETS, SHAPES, fixture, numerical, procedure
 
 HERE = Path(__file__).resolve().parent
 COMPOSED = {
@@ -652,19 +652,21 @@ def check_presets(rows, runner, path):
     """Compare explicit options and preset expansion through both public routes."""
     catalog = {row["method_id"]: row for row in rows}
     with path.open("w") as stream:
+        cases = {name: {"options": params} for name, params in OPTIONS.items()}
         for name, (preset, options, common) in PRESETS.items():
+            cases[name] = {"preset": common | {"preset": preset}}
+            if options is not None:
+                cases[name]["explicit"] = common | options
+        for name, variants in cases.items():
             primary = catalog[name]
             outputs = []
-            for label, params in (
-                ("explicit", options),
-                ("preset", {"preset": preset}),
-            ):
+            for label, params in variants.items():
                 probe = {
                     k: primary[k]
-                    for k in ("method_id", "role", "inputs", "required_params")
+                    for k in ("method_id", "role", "inputs", "required_params", "defaults")
                 }
                 probe["fixture"] = f"{primary['fixture']}.{label}"
-                probe["options"] = common | params
+                probe["options"] = params
                 if probe["role"] == "generic":
                     measure_procedure(probe, runner)
                 else:
@@ -672,12 +674,13 @@ def check_presets(rows, runner, path):
                     steps[0]["params"].update(probe["options"])
                     measure(probe, steps, runner)
                 print(json.dumps(probe, allow_nan=False), file=stream)
-                if probe["fold_locality"] != "pass":
+                expected = "not_applicable" if probe["role"] == "splitter" else "pass"
+                if probe["fold_locality"] != expected:
                     raise ValueError(f"{name} {label} failed: {probe['parity']}")
                 outputs.append(
                     [case["n4a"]["output"] for case in [probe, *probe.get("folds", [])]]
                 )
-            if outputs[0] != outputs[1]:
+            if len(outputs) == 2 and outputs[0] != outputs[1]:
                 raise ValueError(f"{name} preset differs from explicit options")
 
 

@@ -39,30 +39,35 @@ PARAMS = {
     "splitters.kennard_stone": {"test_size": 0.25},
 }
 
-# Each named preset must agree with the corresponding explicit options.
-# Keep these probes separate from the catalog's default-parameter cases.
+# Only compare a preset with explicit options when Methods publishes both.
+# A preset can select internal controls that have no public parameter.
 PRESETS = {
-    "diagnostics.hdbscan": (
-        "hdbscan_generic",
-        {"count_self": False},
-        {"mst_tie_order": []},
-    ),
-    "models.specialized.ecr": (
-        "libpls_1_95",
-        {"eigenvector_stop": "relative_change"},
-        {},
-    ),
-    "models.transfer.di_pls": ("diplslib_2_5", {"target_deflation": "nonzero_sum"}, {}),
+    "diagnostics.hdbscan": ("hdbscan_generic", None, {}),
+    "models.specialized.ecr": ("libpls_1_95", None, {}),
+    "models.transfer.di_pls": ("diplslib_2_5", None, {}),
     "preprocessing.alignment.icoshift_align": (
         "icoshift_octave",
-        {"correlation_peak": "magnitude_full_intervals"},
+        None,
         {"interval_size": 4, "max_shift": 1},
     ),
-    "preprocessing.baselines.airpls": (
-        "authors_m",
-        {"residual_mode": "subtraction", "solve_policy": "cholesky_pivots"},
-        {"lam": 10},
+    "preprocessing.baselines.airpls": ("authors_m", None, {"lam": 10}),
+    "preprocessing.signal_conversion.reflectance_from_references": (
+        "plantcv",
+        {"clip": "unit_interval"},
+        {"white_reference": [20.0] * 8},
     ),
+}
+
+OPTIONS = {
+    "augmentation.spectral.band_perturb": {"variation_scope": "batch", "bw_hi": 6},
+    "splitters.kmeans": {"metric": "manhattan", "pca_components": 2},
+    "splitters.binned_strat_group_kfold": {"strategy": "kmeans", "n_bins": 2},
+    "utilities.transfer_metrics": {"compute_trust": False},
+    "preprocessing.baselines.detrend": {"bp": [3, 5]},
+    "preprocessing.scatter.emsc": {"degree": 0},
+    "preprocessing.wavelets.wavelet": {"family": "db2", "mode": "reflect"},
+    "models.pls.pls_regression": {"solver": "kernel_algorithm", "kernel_variant": "ikpls2"},
+    "filters.x_outlier": {"diagnostics": True},
 }
 
 
@@ -137,9 +142,6 @@ def procedure(row, scope=0, paired=False):
     indices = list(range(n)) if not scope else list(range(scope - 1, n, 2))
     ids = [f"s{7 * i + 3:04}" for i in indices]
     params.update(row.get("options", {}))
-    if "mst_tie_order" in params:
-        # Reverse the Prim edge order within each authorized population.
-        params["mst_tie_order"] = list(reversed(range(len(ids) - 1)))
     population = [
         [
             ((i + 1) * (j + 3) ** 2 + i * i + 3 * j) % 37 / 64 + (i + 1) / 256
@@ -189,12 +191,16 @@ def procedure(row, scope=0, paired=False):
             },
         ]
         fit["target_domain"] = ref
-    if "draws" in row["inputs"]:
+    if params.get("preset") == "hdbscan_generic":
+        # One recorded permutation of Prim edges per fit population.
+        fit["draws"] = [list(reversed(range(len(ids) - 1)))]
+    elif "draws" in row["inputs"] and "n_permutations" in row["defaults"]:
         rng = random.Random(135)
         fit["draws"] = [
             rng.sample(range(len(ids)), len(ids))
             for _ in range(row["defaults"]["n_permutations"])
         ]
+    if "draws" in fit:
         operation["draws"] = {
             "node_id": "chart:procedure",
             "phase": "REFIT",
@@ -213,6 +219,9 @@ def procedure(row, scope=0, paired=False):
 
 
 SHAPES = {
+    # Use the bounded random design. On the integer grid the default RBF
+    # Gram matrix rounds to identity, leaving no orthogonal direction.
+    "models.pls.kopls": (48, 16),
     "models.ensembles.random_subspace_pls": (48, 16),
     "models.multiblock.o2pls": (48, 16),
     "preprocessing.alignment.cow_align": (24, 128),

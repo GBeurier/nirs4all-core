@@ -146,7 +146,8 @@ pub fn run_procedure(
         }
         domains.insert("reference".into(), reference.clone());
     }
-    let uses_roles = !roles.is_empty();
+    // Draws contribute to the effective input even without a paired role port.
+    let uses_roles = !roles.is_empty() || operation.draws.is_some();
     let dsl=json!({"id":"dsl:procedure","input":{"name":"x","representation":"tabular_numeric"},"root_seed":0,"data_bindings":bindings,
         "steps":[{"kind":"chart","id":"chart:procedure","operator":{"type":"MethodsDiagnosticChart"},"metadata":{"controller_id":METHODS_PROCEDURE_CHART_CONTROLLER_ID},
         "terminal_procedures":[{"name":"result","operator":operator,"input_port":"x","params":params,"role_inputs":roles}]}]}).to_string();

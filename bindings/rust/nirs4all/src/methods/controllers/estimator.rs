@@ -6694,7 +6694,9 @@ pub fn preflight_methods_feature_graph_for(
         let names = info
             .params
             .iter()
-            .filter(|param| param.name != "seed")
+            // NativeXAugmentation stores the positional prefix before seed.
+            // Later named options belong to catalog recipes, not this wire vector.
+            .take_while(|param| param.name != "seed")
             .collect::<Vec<_>>();
         if values.len() != names.len() {
             return Err(invalid(

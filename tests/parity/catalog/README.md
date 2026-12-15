@@ -49,10 +49,14 @@ Omitting both flags requires coverage of the entire catalog, including dedicated
 and recipe-level entries.
 
 `presets.jsonl` records additional comparisons outside the default matrix.
-Each host runs HDBSCAN, ECR, diPLS, icoshift and airPLS with named presets and
-with their equivalent explicit parameters. The HDBSCAN fixture supplies a
-permutation of the Prim edges for each population. Both forms must match the
-direct binding and each other, including the two restricted fits.
+Each host compares the public and direct results of named HDBSCAN, ECR,
+diPLS, icoshift and airPLS profiles, including two restricted populations.
+Methods 1.9 keeps their implementation choices internal. For HDBSCAN the
+Prim edge permutation is a recorded draw scoped to each population.
+The PlantCV preset must match explicit clipping. Additional cases exercise
+batch draws, PCA and distance controls, k-means bins, trust omission,
+piecewise detrending, degree-zero EMSC, db2 reflection, IKPLS and filter
+diagnostics through the same parameter contract.
 
 ## Running fixed operations
 
