@@ -108,6 +108,8 @@ model_selection.mixed_effects	dedicated	dedicated	pass	pass	-
 model_selection.normalize_loss	generic	procedure	pass	pass	y
 model_selection.ranking	generic	procedure	pass	pass	-
 model_selection.relative_gain	generic	procedure	pass	pass	-
+models.classification.opls_da	classifier	estimator	pass	pass	labels
+models.classification.pls_da	classifier	estimator	pass	pass	labels
 models.classification.pls_lda	classifier	estimator	pass	pass	labels
 models.classification.pls_logistic	classifier	estimator	pass	pass	labels
 models.classification.pls_qda	classifier	estimator	pass	pass	labels
@@ -118,6 +120,7 @@ models.ensembles.moment_stack	composition	composition	pass	pass	-
 models.ensembles.random_subspace_pls	regressor	estimator	pass	pass	y
 models.heads.pls_cox	regressor	estimator	pass	pass	y
 models.heads.pls_glm	regressor	estimator	pass	pass	y
+models.local.local_ridge	generic	procedure	pass	pass	y,target_domain
 models.local.lw_pls	regressor	estimator	pass	pass	y
 models.multiblock.mb_pls	regressor	estimator	pass	pass	y,blocks
 models.multiblock.mb_pls_standardized_simpls	regressor	estimator	pass	pass	y,blocks
@@ -129,8 +132,10 @@ models.multiblock.so_pls	regressor	estimator	pass	pass	y,blocks
 models.neural.multibranch_regressor	transformer	estimator	pass	pass	y
 models.neural.multibranch_regressor	regressor	estimator	pass	pass	y
 models.pls.cppls	regressor	estimator	pass	pass	y
+models.pls.dynamic_pls	generic	procedure	pass	pass	y,target_domain
 models.pls.kernel	regressor	estimator	pass	pass	y
 models.pls.kernel_rosipal_trejo	regressor	estimator	pass	pass	y
+models.pls.kopls	regressor	estimator	pass	pass	y
 models.pls.opls	transformer	estimator	pass	pass	y
 models.pls.opls	regressor	estimator	pass	pass	y
 models.pls.pcr	transformer	estimator	pass	pass	y
@@ -149,6 +154,8 @@ models.sparse.group_sparse_pls	regressor	estimator	pass	pass	y,feature_groups
 models.sparse.sparse_pls_da	classifier	estimator	pass	pass	labels
 models.sparse.sparse_simpls	regressor	estimator	pass	pass	y
 models.specialized.ecr	regressor	estimator	pass	pass	y
+models.specialized.exponential_pls	transformer	estimator	pass	pass	y
+models.specialized.exponential_pls	regressor	estimator	pass	pass	y
 models.specialized.gpr_pls	regressor	estimator	pass	pass	y
 models.specialized.missing_aware_nipals	regressor	estimator	pass	pass	y
 models.specialized.recursive	transformer	estimator	pass	pass	y
