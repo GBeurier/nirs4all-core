@@ -33,6 +33,8 @@ impl<'a> From<&'a NodeTask> for Scope<'a> {
 pub(super) struct Layout {
     pub data: Arc<MethodsDatasetOperands>,
     pub(super) columns: Option<Vec<String>>,
+    // Physical coordinates from the fitted owner are distinct from raw feature IDs.
+    derived_axis: Option<Arc<(String, Vec<f64>)>>,
     blocks: Option<Vec<i64>>,
     parents: BTreeMap<String, String>,
     paired: BTreeMap<String, Arc<BTreeMap<String, Vec<f64>>>>,
@@ -81,6 +83,7 @@ impl Layout {
         if !aligned {
             layout.columns = None;
             layout.blocks = None;
+            layout.derived_axis = None;
         }
         Ok(layout)
     }
@@ -88,6 +91,7 @@ impl Layout {
     pub fn transformed(
         &self,
         method: &NativeMethod,
+        axis: Option<&AxisRef>,
         estimator: &Estimator,
         ctx: &Context,
         fit: &NumericView,
@@ -95,11 +99,26 @@ impl Layout {
     ) -> Result<Self> {
         let mut layout = self.clone();
         if method.capabilities.contains("selected_indices") {
-            let indices = estimator
+            let mut indices = estimator
                 .selected_indices()
                 .map_err(|e| native_error("selected_indices", e))?;
+            // Native metadata keeps rank order. Transform emits ascending source columns.
+            indices.sort_unstable();
             if indices.len() != out_width {
                 return Err(invalid("selector identity count mismatch"));
+            }
+            if let Some(previous) = &self.derived_axis {
+                let values = indices
+                    .iter()
+                    .map(|i| {
+                        previous
+                            .1
+                            .get(*i as usize)
+                            .copied()
+                            .ok_or_else(|| invalid("selector index outside fitted axis"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                layout.derived_axis = Some(Arc::new((previous.0.clone(), values)));
             }
             if let Some(ids) = &self.columns {
                 layout.columns = Some(
@@ -135,6 +154,25 @@ impl Layout {
         } else if !method.capabilities.contains("column_aligned") || fit.x.cols != out_width {
             layout.columns = None;
             layout.blocks = None;
+            layout.derived_axis = None;
+        }
+        if let Some(spec) = axis {
+            let result = estimator
+                .fit_result()
+                .map_err(|e| native_error("fit_result", e))?;
+            let owner =
+                crate::n4m_roles::OwnerCoordinates::read(result.as_deref(), &method.method_id)
+                    .map_err(invalid)?;
+            if let Some(values) = owner.axis {
+                if values.len() != out_width || !values.iter().all(|v| v.is_finite()) {
+                    return Err(invalid("invalid fitted output axis"));
+                }
+                let unit = match owner.axis_unit {
+                    Some(unit) => unit,
+                    None => self.axis_values(spec)?.0.to_owned(),
+                };
+                layout.derived_axis = Some(Arc::new((unit, values)));
+            }
         }
         for (name, table) in &mut layout.paired {
             let ids = fit
@@ -394,6 +432,29 @@ impl Layout {
         Ok(values)
     }
 
+    fn axis_values<'a>(&'a self, spec: &'a AxisRef) -> Result<(&'a str, Vec<f64>)> {
+        match spec {
+            AxisRef::Explicit(axis) => Ok((&axis.unit, self.features(&axis.coordinates)?)),
+            AxisRef::Source { source: true, unit } => {
+                let (actual, values) = if let Some(axis) = &self.derived_axis {
+                    (axis.0.as_str(), axis.1.clone())
+                } else {
+                    let axis = self
+                        .data
+                        .axis
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing source axis"))?;
+                    (axis.unit.as_str(), self.features(&axis.coordinates)?)
+                };
+                if unit.as_deref().is_some_and(|u| u != actual) {
+                    return Err(invalid("incompatible axis unit"));
+                }
+                Ok((actual, values))
+            }
+            _ => Err(invalid("invalid axis source")),
+        }
+    }
+
     fn features<T: Copy>(&self, table: &BTreeMap<String, T>) -> Result<Vec<T>> {
         self.columns
             .as_ref()
@@ -570,17 +631,7 @@ impl Layout {
             .axis
             .as_ref()
             .map(|spec| {
-                let (axis, required) = match spec {
-                    AxisRef::Explicit(axis) => (axis, None),
-                    AxisRef::Source { source: true, unit } => (
-                        self.data
-                            .axis
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing source axis"))?,
-                        unit.as_deref(),
-                    ),
-                    _ => return Err(invalid("invalid axis source")),
-                };
+                let (unit, values) = self.axis_values(spec)?;
                 let from_params = |key: &str| {
                     scope
                         .params
@@ -590,16 +641,15 @@ impl Layout {
                 };
                 if from_params("axis_unit")
                     .or_else(|| from_params("source_unit"))
-                    .is_some_and(|u| u != "unspecified" && u != axis.unit)
-                    || axis.unit.is_empty()
-                    || required.is_some_and(|u| u != axis.unit)
+                    .is_some_and(|u| u != "unspecified" && u != unit)
+                    || unit.is_empty()
                     || (method.roles.contains(&N4mRole::Augmenter)
                         && method.inputs["axis"] == "required"
-                        && axis.unit != "nm")
+                        && unit != "nm")
                 {
                     return Err(invalid("incompatible axis unit"));
                 }
-                self.features(&axis.coordinates)
+                Ok(values)
             })
             .transpose()?;
         let target = decl
@@ -722,6 +772,39 @@ mod tests {
             target_names: vec![],
             y_validity_masks: None,
         }
+    }
+
+    #[test]
+    fn derived_coordinates_are_not_raw_feature_identities() {
+        let layout = Layout {
+            derived_axis: Some(Arc::new(("nm".into(), vec![910., 920.]))),
+            ..Layout::default()
+        };
+        let source = AxisRef::Source {
+            source: true,
+            unit: None,
+        };
+        assert_eq!(
+            layout.axis_values(&source).unwrap(),
+            ("nm", vec![910., 920.])
+        );
+        assert!(layout.features::<f64>(&BTreeMap::new()).is_err());
+        assert!(layout
+            .axis_values(&AxisRef::Source {
+                source: true,
+                unit: Some("cm-1".into())
+            })
+            .is_err());
+        assert!(layout
+            .host_output(false)
+            .unwrap()
+            .axis_values(&source)
+            .is_err());
+        assert!(layout
+            .host_output(true)
+            .unwrap()
+            .axis_values(&source)
+            .is_ok());
     }
 
     #[test]

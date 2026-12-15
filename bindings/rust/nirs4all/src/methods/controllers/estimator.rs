@@ -1430,6 +1430,7 @@ impl MethodsEstimatorController {
         let output = Arc::new(FeatureSet {
             layout: features.layout.transformed(
                 &method.info,
+                method.declared.axis.as_ref(),
                 &estimator,
                 &context,
                 &features.fit,

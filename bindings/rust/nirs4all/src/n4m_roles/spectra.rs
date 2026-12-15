@@ -265,15 +265,15 @@ pub struct TransformedSpectra {
 }
 
 /// The coordinate entries that one fitted state publishes.
-struct OwnerCoordinates {
-    axis: Option<Vec<f64>>,
-    axis_unit: Option<String>,
+pub(crate) struct OwnerCoordinates {
+    pub(crate) axis: Option<Vec<f64>>,
+    pub(crate) axis_unit: Option<String>,
     fit_axis: Option<(Vec<f64>, Vec<i64>)>,
     fit_axis_unit: Option<String>,
 }
 
 impl OwnerCoordinates {
-    fn read(result: Option<&MethodResult>, label: &str) -> Result<Self, String> {
+    pub(crate) fn read(result: Option<&MethodResult>, label: &str) -> Result<Self, String> {
         let mut coordinates = Self {
             axis: None,
             axis_unit: None,

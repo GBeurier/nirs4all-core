@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 mod spectra;
+pub(crate) use spectra::OwnerCoordinates;
 pub use spectra::{
     CalibrationRetention, ComponentScores, IntegerRowValues, OrderedDraws, RowInputs, RowValues,
     Spectra, SpectraFitInputs, SpectralAxisBasis, SpectralAxisStep, TargetDomain,
