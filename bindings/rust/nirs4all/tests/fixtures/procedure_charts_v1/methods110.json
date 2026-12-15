@@ -1,10 +1,10 @@
 {
   "methods": {
     "linkage": "dynamic",
-    "library_sha256": "5eb518f2c4ab57158b93ff803764daa54c550bcd41f7205037236a7e62635c35",
+    "library_sha256": "d7739a3c217b6139ba7e4f4c3a60748a0f802dbc4798d7271b19d99c87499b75",
     "abi": "2.31.0",
     "version": "1.10.0+abi.2.31.0",
-    "revision": "2aed6bedcf6e3f7bac49a0674eedd953c1f5c066"
+    "revision": "8fc17bc19b485a748d0fcf2ca2dfc1ef8a4d355c"
   },
   "cases": {
     "diagnostics.local_density/local_density-identical-unavailable": {
