@@ -6278,6 +6278,9 @@ mod tests {
 
     #[test]
     fn feature_classification_preflight_uses_the_declared_live_terminal_role() {
+        // A live registry lookup must use the same attested image as replay,
+        // even when this test runs first in the process.
+        let selected = runtime();
         let admission = crate::methods::admit_portable_pipeline(&json!([
             {"branch":[[{"class":"n4m.SNV"}],[{"class":"n4m.MSC"}]]},
             {"merge":"features"},{"model":{"class":"n4m.SparsePLSDA"}}
@@ -6312,6 +6315,7 @@ mod tests {
         .to_string();
         assert!(error.contains("$.recipe[2]"), "{error}");
         assert!(error.contains("declared terminal role"), "{error}");
+        selected.ensure_process_binding().unwrap();
     }
 
     #[test]
@@ -6345,6 +6349,7 @@ mod tests {
             .iter()
             .map(|v| v.as_i64().unwrap())
             .collect::<Vec<_>>();
+        runtime();
         let context = Context::new().unwrap();
         for (model, method, keep_groups, inputs) in [
             (
