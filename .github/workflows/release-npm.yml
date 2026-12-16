@@ -49,6 +49,8 @@ permissions:
 jobs:
   release-preflight:
     name: Guard manual publication version
+    outputs:
+      npm_ready: ${{ steps.locks.outputs.npm_ready }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
@@ -61,6 +63,8 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      - id: locks
+        run: python3 scripts/check_upstream_locks.py --github-output "$GITHUB_OUTPUT"
       - name: Guard manual npm publication
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
         run: |
@@ -80,6 +84,7 @@ jobs:
 
   build-and-publish:
     needs: release-preflight
+    if: github.event_name == 'workflow_dispatch' || needs.release-preflight.outputs.npm_ready == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
@@ -97,6 +102,8 @@ jobs:
         with:
           version: "v0.15.0"
 
+      - name: Require published upstream tarballs before packaging
+        run: python3 scripts/check_upstream_locks.py --published --resolve-npm
       - name: Install and typecheck the package
         run: |
           npm ci --prefix bindings/wasm

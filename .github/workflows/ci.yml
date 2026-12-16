@@ -25,6 +25,8 @@ on:
 jobs:
   repair-guard:
     name: Guard qualification source
+    outputs:
+      npm_ready: ${{ steps.locks.outputs.npm_ready }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
@@ -40,9 +42,12 @@ jobs:
         run: |
           set -euo pipefail
           scripts/bump_version.sh --check
-          python3 scripts/check_upstream_locks.py
           python3 scripts/check_ci_source.py --repair-tag "$REPAIR_TAG" --methods-ref "$METHODS_REF"
           python3 -m unittest discover -s tests -p test_ci_source.py
+
+      - id: locks
+        run: python3 scripts/check_upstream_locks.py --github-output "$GITHUB_OUTPUT"
+      - run: python3 -m unittest discover -s tests -p test_upstream_locks.py
 
   rust:
     needs: repair-guard
@@ -50,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.0
       - uses: dtolnay/rust-toolchain@stable
-      - run: python3 scripts/check_upstream_locks.py --published
+      - run: python3 scripts/check_upstream_locks.py --published-cargo
       - name: Resolve published binding and pinned Methods runtime
         id: n4m-release
         shell: python
@@ -166,6 +171,7 @@ jobs:
           path: dist/python/*
 
   npm:
+    if: needs.repair-guard.outputs.npm_ready == 'true'
     needs: repair-guard
     runs-on: ubuntu-latest
     steps:
