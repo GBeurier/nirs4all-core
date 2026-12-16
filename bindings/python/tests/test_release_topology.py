@@ -463,6 +463,15 @@ class ReleaseTopologyManifestTests(unittest.TestCase):
         self.assertIn("bindings/python/src/nirs4all_core/__init__.py", syncer)
         self.assertIn("root_lock_ver", syncer)
 
+    def test_windows_checkout_supports_digest_addressed_fixture_paths(self) -> None:
+        for workflow, job in (("ci.yml", "windows-archive-durability"), ("release-python.yml", "build")):
+            steps = _load_workflow_yaml(workflow)["jobs"][job]["steps"]
+            checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+            env = checkout["env"]
+            self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+            self.assertEqual(env["GIT_CONFIG_KEY_0"], "core.longpaths")
+            self.assertEqual(env["GIT_CONFIG_VALUE_0"], "true")
+
     def test_ci_exercises_atomic_archive_publication_on_windows(self) -> None:
         workflow = _load_workflow_yaml("ci.yml")
         job = workflow["jobs"]["windows-archive-durability"]
