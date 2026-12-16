@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0
+## 0.8.0 (2026-12-16)
 
 - Target Methods 1.10 (ABI 2.31). Transfer centroid and spread now use
   pooled PCA. EMSC refuses rank-deficient designs. VSN uses direct SVD
@@ -43,7 +43,7 @@
   Generic host search checks classifier and PCA feasibility at fit entry.
   Fixed plans retain preflight admission.
 
-- Adopt Methods 1.7 (native ABI 2.29 and `n4m` 0.7), DAG-ML 0.10 and
+- Adopt Methods 1.10 (native ABI 2.31 and `n4m` 0.7), DAG-ML 0.10 and
   DMD 0.3. IO 0.5 and Formats 0.4 keep the IO bridge on a single DMD
   and Formats series. New fits use the updated Methods catalog and numerical
   behavior.

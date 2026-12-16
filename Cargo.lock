@@ -555,6 +555,8 @@ dependencies = [
 [[package]]
 name = "dag-ml"
 version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1dc155fd95aafe40c9490262f0e382d0e067a0fc73cb008079c872798d48ea7"
 dependencies = [
  "dag-ml-core",
 ]
@@ -562,6 +564,8 @@ dependencies = [
 [[package]]
 name = "dag-ml-core"
 version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aece9d0a86e1ba1cc8e96c8bee0831892b94a0eb16b2c07008447b7e28b5c34"
 dependencies = [
  "indexmap",
  "serde",
@@ -609,6 +613,8 @@ dependencies = [
 [[package]]
 name = "dag-ml-results"
 version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e300126c1de8cd9dfe5aa23189e8b9cfb582be065ae5e21566745a8521d6fe55"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1018,6 +1024,8 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "n4m"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15a6ef776b3955b556fd888d522c4629cb56a562125fa62eefb4ecda654fd228"
 dependencies = [
  "cc",
  "libloading",

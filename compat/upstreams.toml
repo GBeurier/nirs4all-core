@@ -6,9 +6,9 @@
 [[upstream]]
 key = "dag_ml"
 repo = "GBeurier/dag-ml"
-ref = "025d8bccdce80231117225416b23bab10063bc6d"
+ref = "5aa36f17032b71dea8c1ec4e961f9d06b8fbc45d"
 version = "0.10.0"
-status = "candidate"
+status = "npm-pending"
 role = "Leakage-safe DAG/ML execution coordinator"
 bindings = ["rust", "c", "python", "r", "matlab", "octave", "wasm"]
 python_imports = ["dag_ml"]
@@ -62,9 +62,9 @@ wasm_packages = ["@nirs4all/datasets-wasm"]
 [[upstream]]
 key = "methods"
 repo = "GBeurier/nirs4all-methods"
-ref = "8fc17bc19b485a748d0fcf2ca2dfc1ef8a4d355c"
+ref = "ab943c96f157cbc86898c147db8295d008375e61"
 version = "1.10.0"
-status = "candidate"
+status = "npm-pending"
 role = "Portable C ABI PLS/NIRS numerical engine"
 bindings = ["python", "r", "matlab", "octave", "wasm", "rust"]
 python_imports = ["nirs4all_methods", "pls4all", "n4m", "nirs4all.methods"]

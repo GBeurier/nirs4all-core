@@ -129,11 +129,14 @@ Formats and Datasets `^0.4.0`, IO `^0.5.0`). Exact versions live in the
 lockfiles and parity refs. The crates and bindings of this repository stay
 in lockstep through `scripts/bump_version.sh`.
 
-For the Core 0.8.0 candidate, the lockfiles resolve unpublished DAG-ML and
-Methods candidates through local Cargo patches and a scratch npm install.
-`python3.11 scripts/check_upstream_locks.py` checks the candidate cohort.
-The `--published` gate requires the actual registry source and integrity
-records after the owners publish.
+Core 0.8.0 locks the published Rust crates. The two owners marked
+`npm-pending` still need public npm integrity records. CI checks the Cargo
+registry with `python3.11 scripts/check_upstream_locks.py --published-cargo`.
+The npm job waits for both packages. Once available, dispatch
+`release-npm.yml` at the tag with the expected version and `publish=true`.
+The workflow resolves only the pending exact versions in its checkout and
+requires the complete `--published` check before `npm ci`. Commit the
+refreshed lock and remove the pending markers for subsequent releases.
 
 Native Methods libraries negotiate the required ABI. The Rust binding
 `n4m` 0.7 needs Methods ABI 2.31 or later in the 2.x series. The full policy is
