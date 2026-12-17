@@ -339,3 +339,108 @@ def test_snapshot_identity_conflict_rolls_back_new_run(tmp_path):
             with pytest.raises(RuntimeError, match="identity_conflict"):
                 native_workspace(root, "import_experiment", **request)
             assert native_workspace(root, "list") == before
+
+
+def test_experiment_model_is_an_explicit_export_choice(tmp_path):
+    from nirs4all_core._results import save_experiment
+    from nirs4all_core._workflow import run
+    from test_workflow_native import fixture
+
+    triple = tmp_path / "triple"
+    run_id = "run:paired"
+    fitted = run(
+        fixture(),
+        archive=tmp_path / "model.n4a",
+        results_directory=triple,
+        run_id=run_id,
+    )
+    manifest = json.loads((triple / "manifest.json").read_bytes())
+    sources = {}
+    for with_model in (False, True):
+        source = tmp_path / f"source{with_model}"
+        save_experiment(
+            triple,
+            source,
+            run_id=run_id,
+            winner_variant_id=manifest["selected_variant_id"],
+            model_archive=fitted.archive if with_model else None,
+        )
+        digest = hashlib.sha256((source / "experiment.json").read_bytes()).hexdigest()
+        sources[digest] = source
+
+    changed = fixture()
+    changed["dataset"]["y"]["values"][0] += 3
+    foreign = tmp_path / "different"
+    other = run(
+        changed,
+        archive=tmp_path / "foreign.n4a",
+        results_directory=foreign,
+        run_id=run_id,
+    )
+    other_manifest = json.loads((foreign / "manifest.json").read_bytes())
+    conflict = tmp_path / "conflict"
+    save_experiment(
+        foreign,
+        conflict,
+        run_id=run_id,
+        winner_variant_id=other_manifest["selected_variant_id"],
+        model_archive=other.archive,
+    )
+
+    for order, pair in enumerate((list(sources), list(reversed(sources)))):
+        root = tmp_path / f"project{order}"
+        native_workspace(root, "create", project_id="paired")
+        for _ in range(2):
+            for revision, digest in enumerate(pair, 1):
+                receipt = native_workspace(
+                    root, "import_experiment", artifact=str(sources[digest])
+                )
+                assert receipt["revision"] == revision
+                if revision == 1:
+                    before = native_workspace(root, "list")
+                    with pytest.raises(RuntimeError, match="identity_conflict"):
+                        native_workspace(root, "import_experiment", artifact=str(conflict))
+                    assert native_workspace(root, "list") == before
+        backup = tmp_path / f"backup{order}"
+        native_workspace(root, "backup", destination=str(backup))
+        catalog = native_workspace(backup, "list")["result"]
+        [first] = catalog["runs"]
+        [second] = catalog["experiment_variants"]
+        assert [first["sha256"], second["sha256"]] == pair
+        assert first["run_id"] == second["run_id"] == run_id
+        assert first["model_retained"] != second["model_retained"]
+        with pytest.raises(RuntimeError, match="export_experiment_for_replay"):
+            native_workspace(
+                backup, "predict", artifact_id=run_id, prediction_id="cold", dataset={}
+            )
+        for fields, reason in [
+            ({}, "experiment_choice_required"),
+            ({"experiment_sha256": "0" * 64}, "unknown_experiment"),
+        ]:
+            with pytest.raises(RuntimeError, match=reason):
+                native_workspace(
+                    backup,
+                    "export_run",
+                    run_id=run_id,
+                    destination=str(tmp_path / "refused"),
+                    **fields,
+                )
+            assert not (tmp_path / "refused").exists()
+        for digest, source in sources.items():
+            dest = tmp_path / f"export{order}-{digest}"
+            native_workspace(
+                backup,
+                "export_run",
+                run_id=run_id,
+                destination=str(dest),
+                experiment_sha256=digest,
+            )
+            assert {
+                f.relative_to(dest): f.read_bytes()
+                for f in dest.rglob("*")
+                if f.is_file()
+            } == {
+                f.relative_to(source): f.read_bytes()
+                for f in source.rglob("*")
+                if f.is_file()
+            }

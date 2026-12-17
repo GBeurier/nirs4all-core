@@ -15,6 +15,35 @@ pub(super) const PROFILE: &str = "nirs4all.experiment.v1";
 const INDEX: &str = "experiment.json";
 const VIEW: &str = "result_view.json";
 const MODEL: &str = "model.n4a";
+const VARIANT: &str = "experiment_variant";
+
+fn variant_key(run_id: &str) -> String {
+    format!("experiment/{run_id}")
+}
+
+pub(super) fn variant(db: &Connection, run_id: &str) -> Result<Option<Value>> {
+    super::lookup_optional(db, &variant_key(run_id), VARIANT)
+}
+
+pub(super) fn select_export(db: &Connection, run_id: &str, hash: Option<&str>) -> Result<Value> {
+    let first = super::lookup(db, run_id, "run")?;
+    if !super::is_experiment(&first)? {
+        return if hash.is_none() {
+            Ok(first)
+        } else {
+            Err("unexpected_experiment_digest".into())
+        };
+    }
+    let other = variant(db, run_id)?;
+    match hash {
+        None if other.is_some() => Err("experiment_choice_required".into()),
+        None => Ok(first),
+        Some(hash) if reference(&first)? == hash => Ok(first),
+        Some(hash) => other
+            .filter(|entry| entry["sha256"] == hash)
+            .ok_or_else(|| "unknown_experiment".into()),
+    }
+}
 
 fn members(with_model: bool) -> impl Iterator<Item = String> {
     [INDEX, VIEW]
@@ -91,15 +120,31 @@ pub(super) fn import(
         inventory[name] = json!({"sha256":hash});
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Both indexes have passed the owner reader. Admit exactly one complementary
+    // retention choice, only for the same byte-identical result triple and view.
+    let with_model = verified.model_archive.is_some();
+    let complementary =
+        super::lookup_optional(&tx, &verified.run_id, "run")?.is_some_and(|first| {
+            first["profile"] == PROFILE
+                && first["model_retained"] == !with_model
+                && members(false)
+                    .filter(|name| name != INDEX)
+                    .all(|name| first["members"][&name] == inventory[&name])
+        });
+    let (key, kind) = if complementary {
+        (variant_key(&verified.run_id), VARIANT)
+    } else {
+        (verified.run_id.clone(), "run")
+    };
     let mut revision = insert_entry(
         &tx,
-        &verified.run_id,
-        "run",
+        &key,
+        kind,
         json!({
             "run_id": verified.run_id, "profile": PROFILE, "sha256": index_hash,
             "winner_variant_id": verified.winner_variant_id, "members": inventory,
-            "model_retained": verified.model_archive.is_some(),
-            "validation_level": if verified.model_archive.is_some() {
+            "model_retained": with_model,
+            "validation_level": if with_model {
                 "native_results_and_model_prediction_closure"
             } else { "native_results" },
             "unattested_display_fields": ["dataset", "task_type"]

@@ -52,6 +52,7 @@ enum Operation {
     ExportRun {
         run_id: String,
         destination: PathBuf,
+        experiment_sha256: Option<String>,
     },
     ExportState {
         artifact_id: String,
@@ -145,15 +146,18 @@ fn create(root: &Path, project: &str) -> Result<()> {
 }
 
 fn lookup(db: &Connection, id: &str, kind: &str) -> Result<Value> {
-    let text: String = db
+    lookup_optional(db, id, kind)?.ok_or_else(|| "unknown_entry".into())
+}
+
+fn lookup_optional(db: &Connection, id: &str, kind: &str) -> Result<Option<Value>> {
+    let text: Option<String> = db
         .query_row(
             "SELECT metadata FROM entries WHERE id=?1 AND kind=?2",
             [id, kind],
             |row| row.get(0),
         )
-        .optional()?
-        .ok_or("unknown_entry")?;
-    Ok(serde_json::from_str(&text)?)
+        .optional()?;
+    Ok(text.as_deref().map(serde_json::from_str).transpose()?)
 }
 
 // Expensive validation and staging happen before acquiring a writer lock.
@@ -257,7 +261,7 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     let objects = stage.path().join("objects");
     fs::create_dir(&objects)?;
     let mut hashes = std::collections::BTreeSet::new();
-    for run in &view.runs {
+    for run in view.runs.iter().chain(&view.experiment_variants) {
         hashes.insert(reference(run)?);
         if is_experiment(run)? {
             for member in run["members"]
@@ -408,6 +412,8 @@ fn history(model: &Value) -> Result<Value> {
 struct Catalog {
     recipes: Vec<Value>,
     runs: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    experiment_variants: Vec<Value>,
     unavailable: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     snapshot_origins: Vec<Value>,
@@ -418,6 +424,7 @@ fn list(db: &Connection) -> Result<Catalog> {
     let mut rows = entries.query([])?;
     let mut recipes = Vec::new();
     let mut runs = Vec::new();
+    let mut experiment_variants = Vec::new();
     let mut unavailable = Vec::new();
     let mut snapshot_origins = Vec::new();
     while let Some(row) = rows.next()? {
@@ -425,6 +432,7 @@ fn list(db: &Connection) -> Result<Catalog> {
         match row.get::<_, String>(0)?.as_str() {
             "recipe" => recipes.push(value),
             "run" => runs.push(value),
+            "experiment_variant" => experiment_variants.push(value),
             "external" => unavailable.push(value),
             "snapshot_origin" => snapshot_origins.push(value),
             _ => return Err("unsupported_entry".into()),
@@ -433,6 +441,7 @@ fn list(db: &Connection) -> Result<Catalog> {
     Ok(Catalog {
         recipes,
         runs,
+        experiment_variants,
         unavailable,
         snapshot_origins,
     })
@@ -548,8 +557,9 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         ExportRun {
             run_id,
             destination,
+            experiment_sha256,
         } => {
-            let entry = lookup(&db, &run_id, "run")?;
+            let entry = experiment::select_export(&db, &run_id, experiment_sha256.as_deref())?;
             drop(db);
             if is_experiment(&entry)? {
                 experiment::export(root, &entry, &destination)?;
@@ -598,15 +608,17 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
                 return Err("unavailable_controller".into());
             }
             let entry = lookup(&db, &artifact_id, "run")?;
-            drop(db);
             if is_experiment(&entry)? {
-                return Err(if entry["model_retained"] == true {
+                return Err(if entry["model_retained"] == true
+                    || experiment::variant(&db, &artifact_id)?.is_some()
+                {
                     "export_experiment_for_replay"
                 } else {
                     "model_not_retained"
                 }
                 .into());
             }
+            drop(db);
             let model = read_json_object(root, &entry)?;
             predict_multimodal(
                 &json!({"model":model,"dataset":dataset}),

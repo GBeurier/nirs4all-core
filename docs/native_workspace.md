@@ -146,7 +146,26 @@ is valid history. Workspace prediction returns `model_not_retained` or
 `export_experiment_for_replay`. Open a restored experiment with the
 existing host reader for supported archive actions. The directory alone
 contains no source SDK run UUID, project memberships or SDK sidecars.
-A changed set of members at an existing ID is a conflict.
+
+An experiment with and without its fitted model can share the same run
+when the entire result triple and result view match byte for byte.
+Both directories must pass normal admission. The first index stays in
+`runs`, the complementary index appears in `experiment_variants`, and
+the catalog retains both inventories through backup. A changed result
+or a second different model still returns `identity_conflict`.
+
+If both exist, `export_run` requires `experiment_sha256` to select the
+original index explicitly. This prevents accidentally sharing fitted
+state. To export just the results from a paired run, use
+
+```python
+catalog = native_workspace("fruit", "list", read_only=True)["result"]
+choices = catalog["runs"] + catalog.get("experiment_variants", [])
+selected = next(item for item in choices
+                if item["run_id"] == run_id and not item["model_retained"])
+native_workspace("fruit", "export_run", run_id=run_id, destination="results-only",
+                 experiment_sha256=selected["sha256"], read_only=True)
+```
 
 ### Preserve the source SDK run ID
 
