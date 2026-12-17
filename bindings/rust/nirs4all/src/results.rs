@@ -12,7 +12,8 @@ use dag_ml_results::{read_native_results, NativePredictionRow, NativeResultsView
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const RESULT_FILES: [&str; 3] = ["manifest.json", "score_set.json", "predictions.parquet"];
+pub(crate) const RESULT_FILES: [&str; 3] =
+    ["manifest.json", "score_set.json", "predictions.parquet"];
 
 /// A closed, checked view of one persisted experiment.
 pub struct ExperimentResults {
@@ -88,7 +89,7 @@ fn invalid(message: impl Into<String>) -> String {
     message.into()
 }
 
-fn regular_file(path: &Path) -> Result<(), String> {
+pub(crate) fn regular_file(path: &Path) -> Result<(), String> {
     let metadata =
         fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !metadata.file_type().is_file() {

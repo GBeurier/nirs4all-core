@@ -211,3 +211,89 @@ def test_opaque_state_backup(tmp_path):
         native_workspace(
             backup, "predict", artifact_id="custom", prediction_id="cold", dataset={}
         )
+
+
+def test_import_experiment_keeps_model_optional_and_owner_bytes(tmp_path):
+    from nirs4all_core._results import open_experiment, save_experiment
+    from nirs4all_core._workflow import run
+    from test_workflow_native import fixture
+
+    triple = tmp_path / "native"
+    fitted = run(
+        fixture(),
+        archive=tmp_path / "dense.n4a",
+        results_directory=triple,
+        run_id="run:dense",
+    )
+    manifest = json.loads((triple / "manifest.json").read_bytes())
+    run_id = manifest["run_id"]
+    for with_model in (False, True):
+        base = tmp_path / str(with_model)
+        source = base / "source"
+        original = save_experiment(
+            triple,
+            source,
+            run_id=run_id,
+            winner_variant_id=manifest["selected_variant_id"],
+            model_archive=fitted.archive if with_model else None,
+        )
+        root = base / "workspace"
+        native_workspace(root, "create", project_id="dense")
+        for _ in range(2):
+            receipt = native_workspace(root, "import_experiment", artifact=str(source))
+            assert receipt["revision"] == 1
+        [entry] = native_workspace(root, "list")["result"]["runs"]
+        assert entry["profile"] == "nirs4all.experiment.v1"
+        assert entry["run_id"] == run_id
+        assert entry["model_retained"] is with_model
+        assert entry["winner_variant_id"] == manifest["selected_variant_id"]
+        files = {
+            f.relative_to(source): f.read_bytes()
+            for f in source.rglob("*")
+            if f.is_file()
+        }
+        (source / "results" / "predictions.parquet").write_bytes(b"corrupt")
+        with pytest.raises(RuntimeError, match="hash mismatch"):
+            native_workspace(root, "import_experiment", artifact=str(source))
+        snapshot = base / "backup"
+        native_workspace(root, "backup", destination=str(snapshot))
+        assert (
+            native_workspace(snapshot, "query", run_id=run_id)["result"]
+            == original.view
+        )
+        reason = "export_experiment_for_replay" if with_model else "model_not_retained"
+        with pytest.raises(RuntimeError, match=reason):
+            native_workspace(
+                snapshot,
+                "predict",
+                artifact_id=run_id,
+                prediction_id="cold",
+                dataset={},
+            )
+        target = base / "exported"
+        native_workspace(snapshot, "export_run", run_id=run_id, destination=str(target))
+        assert {
+            f.relative_to(target): f.read_bytes()
+            for f in target.rglob("*")
+            if f.is_file()
+        } == files
+        assert (
+            open_experiment(target).summary()["validation_level"]
+            == original.summary()["validation_level"]
+        )
+
+
+def test_unknown_run_profile_never_exports_an_incomplete_backup(tmp_path):
+    root = tmp_path / "source"
+    native_workspace(root, "create", project_id="lab")
+    future = {"profile": "future.v1", "run_id": "unavailable", "sha256": "a" * 64}
+    with sqlite3.connect(root / "catalog.sqlite") as db:
+        db.execute(
+            "INSERT INTO entries(id,kind,metadata) VALUES('unavailable','run',?)",
+            [json.dumps(future)],
+        )
+    db.close()
+    assert native_workspace(root, "list")["result"]["runs"] == [future]
+    with pytest.raises(RuntimeError, match="unsupported_run_profile"):
+        native_workspace(root, "backup", destination=str(tmp_path / "saved"))
+    assert not (tmp_path / "saved").exists()

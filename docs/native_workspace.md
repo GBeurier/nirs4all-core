@@ -2,7 +2,7 @@
 
 This experimental local CPU profile provides one project per new directory.
 Use it for explicit retention of complete `nirs4all.native-multimodal.v1`
-exports, including fitted state and training evidence. Treat the directory
+exports and closed `nirs4all.experiment.v1` directories. Treat the directory
 as private. Work on a trusted local filesystem. No worker, interpreter
 selection, package installation or Methods library is required for inspection.
 The existing [Python snapshot bridge](workspace-session-bridge.md) and SDK
@@ -70,11 +70,12 @@ does not establish rollback. Retry the identical append or list the catalog.
 | create | `project_id`. Requires an absent directory under an existing parent. Starts at revision zero. |
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
+| import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
-| query | `run_id`. Verify the stored digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
+| query | `run_id`. Return the checked experiment view or verify the stored multimodal digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
-| export_run | `run_id`, `destination`. Extract the unchanged validated native multimodal JSON to a new file. Returns the run reference. |
+| export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON to a new file or the experiment to a new directory. Returns the run reference. |
 | export_state | `artifact_id`, `destination`. Extract verified opaque bytes into a new file outside the project. |
 | predict | `artifact_id` (the native run ID or external identifier), `prediction_id`, target-free `dataset`. External dependencies refuse with `unavailable_controller` before dispatch. Native replay requires explicit local `--methods-library` and passes through the usual native validator. |
 
@@ -119,6 +120,33 @@ native_workspace("second", "append", recipe_id=entry["recipe_id"],
 
 This preserves the original run ID and bytes. It does not merge projects,
 copy unrelated requirements or convert the export into an `.n4a` archive.
+
+## Import a closed experiment
+
+Use the original directory produced by the experiment writer. The source
+must be closed during import. The project filesystem must support hard
+links within the local object directory. Core validates a private staged
+copy through `open_experiment_results` before publishing a run. Repeating
+an identical import preserves the revision.
+
+```python
+native_workspace("fruit", "import_experiment", artifact="experiment")
+entry = native_workspace("fruit", "list")["result"]["runs"][-1]
+view = native_workspace("fruit", "query", run_id=entry["run_id"])["result"]
+native_workspace("fruit", "export_run", run_id=entry["run_id"],
+                 destination="restored-experiment", read_only=True)
+```
+
+For this profile, the catalog digest covers `experiment.json`. Its
+`members` inventory retains the original result triple, checked JSON
+projection, index and optional archive by digest. Query reads the verified
+projection alone, including the native manifest, score set and prediction
+rows. Dataset and task display labels remain unattested. A missing model
+is valid history. Workspace prediction returns `model_not_retained` or
+`export_experiment_for_replay`. Open a restored experiment with the
+existing host reader for supported archive actions. No SQLite v5 UUIDs,
+project memberships or other SDK sidecars are imported by this operation.
+A changed set of members at an existing ID is a conflict.
 
 ## Private backup and opaque state
 

@@ -1,5 +1,7 @@
 //! Append-only local project history. The catalog contains references, never
 //! executable paths. Only an explicit native prediction may load Methods.
+mod experiment;
+
 use crate::multimodal_workflow::{predict_multimodal, validate_multimodal, SourcePolicy};
 use crate::native_pipeline_contract::NativePipelineRecipe;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -42,6 +44,9 @@ enum Operation {
     },
     Backup {
         destination: PathBuf,
+    },
+    ImportExperiment {
+        artifact: PathBuf,
     },
     ExportRun {
         run_id: String,
@@ -226,6 +231,14 @@ fn export_object(root: &Path, entry: &Value, destination: &Path) -> Result<()> {
     copy_verified(&root.join("objects").join(hash), destination, hash, false)
 }
 
+fn is_experiment(run: &Value) -> Result<bool> {
+    match run["profile"].as_str() {
+        Some(experiment::PROFILE) => Ok(true),
+        Some("nirs4all.native-multimodal.v1") => Ok(false),
+        _ => Err("unsupported_run_profile".into()),
+    }
+}
+
 fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     outside_workspace(root, destination)?;
     let parent = parent_directory(destination);
@@ -245,6 +258,15 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     let mut hashes = std::collections::BTreeSet::new();
     for run in &view.runs {
         hashes.insert(reference(run)?);
+        if is_experiment(run)? {
+            for member in run["members"]
+                .as_object()
+                .ok_or("invalid_reference")?
+                .values()
+            {
+                hashes.insert(reference(member)?);
+            }
+        }
     }
     for external in &view.unavailable {
         if let Some(state) = external.get("state") {
@@ -341,7 +363,7 @@ fn append(
     )
 }
 
-fn read_model(root: &Path, entry: &Value) -> Result<Value> {
+fn read_json_object(root: &Path, entry: &Value) -> Result<Value> {
     let hash = reference(entry)?;
     let bytes = fs::read(root.join("objects").join(hash))?;
     if digest(&bytes) != hash {
@@ -499,13 +521,21 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             backup(root, db, &destination)?;
             Value::Null
         }
+        ImportExperiment { artifact } => {
+            revision = experiment::import(&mut db, root, &artifact)?;
+            Value::Null
+        }
         ExportRun {
             run_id,
             destination,
         } => {
             let entry = lookup(&db, &run_id, "run")?;
             drop(db);
-            export_object(root, &entry, &destination)?;
+            if is_experiment(&entry)? {
+                experiment::export(root, &entry, &destination)?;
+            } else {
+                export_object(root, &entry, &destination)?;
+            }
             entry
         }
         ExportState {
@@ -530,7 +560,11 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         Query { run_id } => {
             let entry = lookup(&db, &run_id, "run")?;
             drop(db);
-            history(&read_model(root, &entry)?)?
+            if is_experiment(&entry)? {
+                experiment::query(root, &entry)?
+            } else {
+                history(&read_json_object(root, &entry)?)?
+            }
         }
         Predict {
             artifact_id,
@@ -545,7 +579,15 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             }
             let entry = lookup(&db, &artifact_id, "run")?;
             drop(db);
-            let model = read_model(root, &entry)?;
+            if is_experiment(&entry)? {
+                return Err(if entry["model_retained"] == true {
+                    "export_experiment_for_replay"
+                } else {
+                    "model_not_retained"
+                }
+                .into());
+            }
+            let model = read_json_object(root, &entry)?;
             predict_multimodal(
                 &json!({"model":model,"dataset":dataset}),
                 library.ok_or("methods_library_required")?,
