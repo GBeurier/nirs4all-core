@@ -195,7 +195,8 @@ def consumers(root):
     env.update(HOME=str(root), PATH=str(tools), WORKSPACE_TEST_PATH=str(tools))
     rscript = shutil.which(os.environ.get("RSCRIPT", "Rscript"))
     octave = shutil.which(os.environ.get("OCTAVE", "octave-cli"))
-    assert rscript and octave
+    node = shutil.which("node")
+    assert rscript and octave and node
     lib = os.environ["N4M_LIBRARY_PATH"]
     subprocess.run(
         [rscript, "--vanilla", HERE / "append.R"],
@@ -211,6 +212,40 @@ def consumers(root):
         )
         artifact.unlink()
     subprocess.run([octave, "-qf", HERE / "inspect.m"], cwd=root, check=True, env=env)
+
+    # A new language needs only the public command and contract. The reader
+    # receives no SDK paths, interpreter selection or Methods library.
+    reader = HERE.parents[2] / "examples/adapters/read-workspace.mjs"
+    isolated = {
+        "PATH": str(tools),
+        "HOME": str(root),
+        "NIRS4ALL_CORE_CLI": env["NIRS4ALL_CORE_CLI"],
+    }
+    for filename, args in [
+        ("list", []),
+        ("python-query", ["run:python"]),
+        ("r-query", ["run:r"]),
+    ]:
+        result = subprocess.run(
+            [node, reader, "moved", *args],
+            cwd=root,
+            check=True,
+            env=isolated,
+            stdout=subprocess.PIPE,
+        )
+        assert json.loads(result.stdout) == json.loads(
+            (root / f"{filename}.json").read_bytes()
+        )
+    refused = subprocess.run(
+        [node, reader, "moved", "unknown"],
+        cwd=root,
+        env=isolated,
+        check=False,
+        capture_output=True,
+    )
+    assert (
+        refused.returncode and b"unknown_entry" in refused.stderr and not refused.stdout
+    )
 
 
 def verify(root):
@@ -266,7 +301,7 @@ def verify(root):
         np.testing.assert_allclose(
             block["values"], oracle[:, None], rtol=2e-8, atol=2e-8
         )
-    print("workspace-reopen passed for Python, R and Octave")
+    print("workspace-reopen passed for Python, R, Octave and Node")
 
 
 if __name__ == "__main__":
