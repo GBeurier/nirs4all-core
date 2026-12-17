@@ -105,4 +105,4 @@ unicode-normalization = "0.1"
 
 # Local project history. The browser binding has its own snapshot transport.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }

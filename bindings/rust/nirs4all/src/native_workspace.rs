@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = "nirs4all.native-workspace.v1";
@@ -38,6 +38,14 @@ enum Operation {
         artifact_id: String,
         controller: String,
         requirements: Vec<Requirement>,
+        state: Option<OpaqueState>,
+    },
+    Backup {
+        destination: PathBuf,
+    },
+    ExportState {
+        artifact_id: String,
+        destination: PathBuf,
     },
     Append {
         run_id: String,
@@ -53,6 +61,14 @@ enum Operation {
         dataset: Value,
         prediction_id: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpaqueState {
+    artifact: PathBuf,
+    codec: String,
+    sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,12 +101,15 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn create(root: &Path, project: &str) -> Result<()> {
     identifier(project)?;
-    let parent = root
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = parent_directory(root);
     let stage = tempfile::tempdir_in(parent)?;
     fs::create_dir(stage.path().join("objects"))?;
     let db = Connection::open(stage.path().join(CATALOG))?;
@@ -134,16 +153,105 @@ fn publish(root: &Path, bytes: &[u8], hash: &str) -> Result<()> {
     let path = objects.join(hash);
     let mut stage = tempfile::NamedTempFile::new_in(&objects)?;
     stage.write_all(bytes)?;
+    publish_file(stage, &path, hash, true)
+}
+
+// Copy inert bytes with bounded working memory. Check the bytes actually
+// written, even when the caller supplied a path to a mutable source.
+fn copy_verified(source: &Path, target: &Path, expected: &str, deduplicate: bool) -> Result<()> {
+    let parent = parent_directory(target);
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    let mut input = fs::File::open(source)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        stage.write_all(&buffer[..n])?;
+    }
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err("object_integrity".into());
+    }
+    publish_file(stage, target, expected, deduplicate)
+}
+
+fn publish_file(
+    stage: tempfile::NamedTempFile,
+    target: &Path,
+    expected: &str,
+    deduplicate: bool,
+) -> Result<()> {
     stage.as_file().sync_all()?;
-    if let Err(error) = stage.persist_noclobber(&path) {
-        if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+    if let Err(error) = stage.persist_noclobber(target) {
+        if !deduplicate || error.error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(error.into());
         }
-        if digest(&fs::read(path)?) != hash {
+        let mut existing = Sha256::new();
+        std::io::copy(&mut fs::File::open(target)?, &mut existing)?;
+        if format!("{:x}", existing.finalize()) != expected {
             return Err("object_integrity".into());
         }
     }
-    crate::durability::sync_directory(&objects)?;
+    crate::durability::sync_directory(parent_directory(target))?;
+    Ok(())
+}
+
+fn outside_workspace(root: &Path, destination: &Path) -> Result<()> {
+    if parent_directory(destination)
+        .canonicalize()?
+        .starts_with(root.canonicalize()?)
+    {
+        return Err("inside_workspace".into());
+    }
+    Ok(())
+}
+
+fn reference(entry: &Value) -> Result<&str> {
+    entry["sha256"]
+        .as_str()
+        .filter(|h| is_digest(h))
+        .ok_or_else(|| "invalid_reference".into())
+}
+
+fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
+    outside_workspace(root, destination)?;
+    let parent = parent_directory(destination);
+    let stage = tempfile::tempdir_in(parent)?;
+    let mut saved = Connection::open(stage.path().join(CATALOG))?;
+    // The existing read transaction pins the revision in the response.
+    // Release it before reading any potentially large immutable objects.
+    let result = rusqlite::backup::Backup::new(&db, &mut saved)?.step(-1)?;
+    if result != rusqlite::backup::StepResult::Done {
+        return Err("backup_busy".into());
+    }
+    drop(db);
+    let view = list(&saved)?;
+    drop(saved);
+    let objects = stage.path().join("objects");
+    fs::create_dir(&objects)?;
+    let mut hashes = std::collections::BTreeSet::new();
+    for run in &view.runs {
+        hashes.insert(reference(run)?);
+    }
+    for external in &view.unavailable {
+        if let Some(state) = external.get("state") {
+            hashes.insert(reference(state)?);
+        }
+    }
+    for hash in hashes {
+        copy_verified(
+            &root.join("objects").join(hash),
+            &objects.join(hash),
+            hash,
+            false,
+        )?;
+    }
+    crate::durability::sync_directory(stage.path())?;
+    crate::publication::publish_directory_noreplace(stage.path(), destination)?;
+    crate::durability::sync_directory(parent)?;
     Ok(())
 }
 
@@ -224,10 +332,7 @@ fn append(
 }
 
 fn read_model(root: &Path, entry: &Value) -> Result<Value> {
-    let hash = entry["sha256"]
-        .as_str()
-        .filter(|h| is_digest(h))
-        .ok_or("invalid_reference")?;
+    let hash = reference(entry)?;
     let bytes = fs::read(root.join("objects").join(hash))?;
     if digest(&bytes) != hash {
         return Err("object_integrity".into());
@@ -257,7 +362,14 @@ fn history(model: &Value) -> Result<Value> {
     Ok(json!({"projection":model["training_projection_provenance"], "targets":targets}))
 }
 
-fn list(db: &Connection) -> Result<Value> {
+#[derive(Serialize)]
+struct Catalog {
+    recipes: Vec<Value>,
+    runs: Vec<Value>,
+    unavailable: Vec<Value>,
+}
+
+fn list(db: &Connection) -> Result<Catalog> {
     let mut entries = db.prepare("SELECT kind,metadata FROM entries ORDER BY revision")?;
     let mut rows = entries.query([])?;
     let mut recipes = Vec::new();
@@ -272,7 +384,11 @@ fn list(db: &Connection) -> Result<Value> {
             _ => return Err("unsupported_entry".into()),
         }
     }
-    Ok(json!({"recipes":recipes,"runs":runs,"unavailable":unavailable}))
+    Ok(Catalog {
+        recipes,
+        runs,
+        unavailable,
+    })
 }
 
 /// Execute one versioned request. The caller supplies local paths separately.
@@ -283,7 +399,10 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         return Err("unsupported_workspace_protocol".into());
     }
     use Operation::*;
-    let write = !matches!(request.operation, List {} | Query { .. } | Predict { .. });
+    let write = !matches!(
+        request.operation,
+        List {} | Query { .. } | Predict { .. } | Backup { .. } | ExportState { .. }
+    );
     if write && request.read_only {
         return Err("read_only".into());
     }
@@ -333,7 +452,9 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             artifact_id,
             controller,
             requirements,
+            state,
         } => {
+            identifier(&artifact_id)?;
             identifier(&controller)?;
             let mut nodes = std::collections::BTreeSet::new();
             if requirements.is_empty() {
@@ -346,13 +467,34 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
                     return Err("invalid_requirement".into());
                 }
             }
-            revision = insert(
-                &mut db,
-                &artifact_id,
-                "external",
-                json!({"artifact_id":artifact_id,"controller":controller,"operation":"predict","missing":requirements}),
-            )?;
+            let mut metadata = json!({"artifact_id":artifact_id,"controller":controller,"operation":"predict","missing":requirements});
+            if let Some(state) = state {
+                identifier(&state.codec)?;
+                if !is_digest(&state.sha256) {
+                    return Err("invalid_reference".into());
+                }
+                let object = root.join("objects").join(&state.sha256);
+                copy_verified(&state.artifact, &object, &state.sha256, true)?;
+                metadata["state"] = json!({"codec":state.codec,"sha256":state.sha256});
+            }
+            revision = insert(&mut db, &artifact_id, "external", metadata)?;
             Value::Null
+        }
+        Backup { destination } => {
+            backup(root, db, &destination)?;
+            Value::Null
+        }
+        ExportState {
+            artifact_id,
+            destination,
+        } => {
+            outside_workspace(root, &destination)?;
+            let entry = lookup(&db, &artifact_id, "external")?;
+            drop(db);
+            let state = entry.get("state").ok_or("missing_state")?;
+            let hash = reference(state)?;
+            copy_verified(&root.join("objects").join(hash), &destination, hash, false)?;
+            state.clone()
         }
         Append {
             run_id,
@@ -362,7 +504,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             revision = append(&mut db, root, &run_id, &recipe_id, &artifact)?;
             Value::Null
         }
-        List {} => list(&db)?,
+        List {} => serde_json::to_value(list(&db)?)?,
         Query { run_id } => {
             let entry = lookup(&db, &run_id, "run")?;
             drop(db);

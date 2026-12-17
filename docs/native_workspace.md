@@ -70,7 +70,9 @@ does not establish rollback. Retry the identical append or list the catalog.
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Verify the stored digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
-| register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. This stores inert references only. |
+| register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
+| backup | `destination`. Copy the committed revision to a new directory outside the project. |
+| export_state | `artifact_id`, `destination`. Extract verified opaque bytes into a new file outside the project. |
 | predict | `artifact_id` (the native run ID or external identifier), `prediction_id`, target-free `dataset`. External dependencies refuse with `unavailable_controller` before dispatch. Native replay requires explicit local `--methods-library` and passes through the usual native validator. |
 
 All catalog entry IDs share one namespace. Use ASCII letters, digits,
@@ -82,7 +84,7 @@ the original revision. A different entry at that ID fails with
 
 The SQLite catalog indexes immutable files under `objects/`. Publication
 flushes the validated bytes and directory before committing the reference.
-An interrupted writer can leave an unreferenced file. No cleanup or backup
+An interrupted writer can leave an unreferenced file. No automatic cleanup
 policy is implied. Move the entire closed directory together. Scores and
 prediction order come directly from DAG. Join each truth and prediction
 by unit ID and respect `validity_masks`. The dense native results V2 row
@@ -91,7 +93,45 @@ envelope. No SQL score table or reconstructed metric is involved.
 
 This is a local pilot. It does not import untrusted catalogs, run external
 controllers, recover missing dependencies, support concurrent network
-storage, or provide general cross-run ranking, migration or backup.
+storage, or provide general cross-run ranking, migration or incremental backups.
+
+## Private backup and opaque state
+
+Use a new local directory with an existing parent. The backup has the same
+workspace ID and revision. Open the copy directly to restore it. Keep one
+active copy per identity. There is no reconciliation of divergent writes.
+
+```python
+native_workspace("fruit", "backup", destination="saved", read_only=True)
+native_workspace("saved", "list", read_only=True)
+```
+
+SQLite copies the catalog at one committed revision. Core then releases
+the read transaction and streams only referenced immutable objects, checking
+their SHA-256 before publication. A missing or corrupt object fails the
+copy. Writers may stage or append while the backup copies objects.
+A backup is private, including retained fitted states. This operation
+does not create an exchange bundle, capture local installations, or grant
+execution rights.
+
+To retain an unavailable controller's original bytes, supply this optional
+`state` field to `register` alongside the requirements. Use the actual
+expected digest from the producer. The input path is local to this request.
+
+```python
+state = {"artifact": "refit.bin", "codec": "example.v1", "sha256": expected_digest}
+native_workspace("fruit", "register", artifact_id="custom",
+                 controller="lab.regressor", requirements=requirements, state=state)
+native_workspace("fruit", "export_state", artifact_id="custom",
+                 destination="restored.bin", read_only=True)
+```
+
+The catalog carries just the codec identifier and digest for the state.
+Core never decodes these bytes, even if a matching runtime is installed.
+Only the originating host can decide whether to trust and load them.
+The two copy operations permit a read-only source and refuse existing
+destinations. An external reference without retained state returns
+`missing_state` on extraction.
 
 ## Qualification
 

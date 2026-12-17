@@ -6,8 +6,8 @@ use std::path::Path;
 /// Reserve the destination exclusively, then publish only the verified stage.
 ///
 /// POSIX replaces our own empty reservation with one atomic rename. Windows
-/// moves the prepared members and publishes the experiment index last, so a
-/// reader cannot open an incomplete experiment as a valid one.
+/// moves the prepared members and publishes the experiment or workspace
+/// index last, so a reader cannot open an incomplete directory as valid.
 pub fn publish_directory_noreplace(source: &Path, target: &Path) -> Result<(), String> {
     if !fs::symlink_metadata(source)
         .map_err(|error| error.to_string())?
@@ -43,7 +43,10 @@ fn publish_reserved_directory(
 #[cfg(windows)]
 fn publish_members(source: &Path, target: &Path) -> std::io::Result<()> {
     let mut entries = fs::read_dir(source)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| (entry.file_name() == "experiment.json", entry.file_name()));
+    entries.sort_by_key(|entry| {
+        let name = entry.file_name();
+        (name == "experiment.json" || name == "catalog.sqlite", name)
+    });
     let mut moved = Vec::new();
     for entry in entries {
         let origin = entry.path();

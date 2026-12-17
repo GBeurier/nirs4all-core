@@ -13,8 +13,9 @@ python -m pytest -q -rs bindings/python/tests/test_native_workspace.py
 ```
 
 The runner uses the existing synthetic two-target ragged fixture with distinct
-origin IDs. Python creates the project, R appends and Octave reads the relocated
-history without the original exports. The Node example reads the same
+origin IDs. Python creates the project and registers opaque bytes. R appends and backs
+up the project. Octave reads the relocated backup and extracts the inert
+state without the original exports. The Node example reads the same
 responses using only Core CLI and rejects an unknown run. R and Octave run with an allowlist of
 shell utilities and check that Python is absent from PATH. The Python harness
 verifies the raw responses, including fold membership, score populations,

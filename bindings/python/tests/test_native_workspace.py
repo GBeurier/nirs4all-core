@@ -110,6 +110,12 @@ def test_interrupted_publication(tmp_path):
                 assert child.poll() is None and time.monotonic() < deadline
                 time.sleep(0.01)
             assert child.poll() is None
+            # The staged object is visible on disk but absent from this snapshot.
+            saved = tmp_path / "saved"
+            receipt = native_workspace(root, "backup", destination=str(saved))
+            assert receipt["revision"] == before["revision"]
+            assert not (saved / "objects" / digest).exists()
+            assert native_workspace(saved, "query", run_id="previous") == before
         finally:
             if child.poll() is None and os.getpgid(child.pid) == child.pid:
                 os.killpg(child.pid, signal.SIGKILL)
@@ -119,3 +125,56 @@ def test_interrupted_publication(tmp_path):
     with pytest.raises(RuntimeError, match="unknown_entry"):
         native_workspace(root, "query", run_id="pending")
     assert native_workspace(root, "append", **request)["revision"] == 3
+
+
+def test_opaque_state_backup(tmp_path):
+    root = tmp_path / "source"
+    native_workspace(root, "create", project_id="lab")
+    source = tmp_path / "host-state"
+    payload = b"\x80\x05opaque\x00\xff" * 10000
+    source.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    request = {
+        "artifact_id": "custom",
+        "controller": "lab.regressor",
+        "requirements": [
+            {"node": "learner", "runtime": "python", "lock_sha256": "b" * 64}
+        ],
+        "state": {"artifact": str(source), "codec": "future.v3", "sha256": digest},
+    }
+    source.write_bytes(b"substitution")
+    with pytest.raises(RuntimeError, match="object_integrity"):
+        native_workspace(root, "register", **request)
+    assert native_workspace(root, "list")["revision"] == 0
+    source.write_bytes(payload)
+    assert native_workspace(root, "register", **request)["revision"] == 1
+    source.unlink()
+    view = native_workspace(root, "list")
+    [external] = view["result"]["unavailable"]
+    assert external["state"] == {"codec": "future.v3", "sha256": digest}
+    assert str(tmp_path) not in json.dumps(view)
+    backup = tmp_path / "saved"
+    native_workspace(root, "backup", destination=str(backup), read_only=True)
+    with pytest.raises(RuntimeError, match="cannot reserve"):
+        native_workspace(root, "backup", destination=str(backup))
+    with pytest.raises(RuntimeError, match="inside_workspace"):
+        native_workspace(root, "backup", destination=str(root / "nested"))
+    (root / "objects" / digest).write_bytes(b"damaged")
+    with pytest.raises(RuntimeError, match="object_integrity"):
+        native_workspace(root, "backup", destination=str(tmp_path / "invalid"))
+    assert not (tmp_path / "invalid").exists()
+    root.rename(tmp_path / "offline")
+    assert native_workspace(backup, "list") == view
+    output = tmp_path / "state.bin"
+    native_workspace(
+        backup,
+        "export_state",
+        artifact_id="custom",
+        destination=str(output),
+        read_only=True,
+    )
+    assert output.read_bytes() == payload
+    with pytest.raises(RuntimeError, match="unavailable_controller"):
+        native_workspace(
+            backup, "predict", artifact_id="custom", prediction_id="cold", dataset={}
+        )

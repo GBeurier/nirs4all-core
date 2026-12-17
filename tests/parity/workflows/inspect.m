@@ -4,6 +4,9 @@ assert(system('command -v python || command -v python3') ~= 0);
 [view, raw] = nirs4all.nativeWorkspace('moved', 'list', struct(), 'readOnly', true);
 assert(view.revision == 4 && numel(view.result.runs) == 2);
 assert(numel(view.result.unavailable.missing) == 2);
+state = nirs4all.nativeWorkspace('moved', 'export_state', ...
+    struct('artifact_id','custom','destination','extracted.bin'), 'readOnly', true);
+assert(strcmp(state.result.codec, 'future.v3'));
 file = fopen('list.json', 'w'); fprintf(file, '%s', raw); fclose(file);
 for host = {'python', 'r'}
     id = ['run:' host{1}];

@@ -22,6 +22,8 @@ import itertools
 from test_native_multimodal import predict_record, ragged_fixture
 
 SCHEMA = "nirs4all.native-workspace.v1"
+OPAQUE = b"unavailable host state\x00\xff"
+STATE = {"codec": "future.v3", "sha256": hashlib.sha256(OPAQUE).hexdigest()}
 LOCKS = [
     {"node": "encoder", "runtime": "python", "lock_sha256": "a" * 64},
     {"node": "learner", "runtime": "r", "lock_sha256": "b" * 64},
@@ -51,13 +53,17 @@ def create(root):
         pipeline=pipeline,
         source_policies=policies,
     )
+    state = root / "host.bin"
+    state.write_bytes(OPAQUE)
     native_workspace(
         path,
         "register",
         artifact_id="custom",
         controller="lab.regressor",
         requirements=LOCKS,
+        state={**STATE, "artifact": str(state)},
     )
+    state.unlink()
     model = run_multimodal(data, pipeline, policies, run_id="run:python")
     model.export(root / "model.json")
     receipt = native_workspace(
@@ -204,7 +210,8 @@ def consumers(root):
         check=True,
         env=dict(env, N4M_LIBRARY_PATH=lib, N4M_LIB_PATH=lib),
     )
-    (root / "history").rename(root / "moved")
+    (root / "history").rename(root / "offline")
+    (root / "snapshot").rename(root / "moved")
     for host, filename in [("python", "model.json"), ("r", "r.json")]:
         artifact = root / filename
         (root / (host + ".sha256")).write_text(
@@ -254,6 +261,7 @@ def verify(root):
     path = root / "moved"
     view = json.loads((root / "list.json").read_text())
     assert view == native_workspace(path, "list", read_only=True)
+    assert (root / "extracted.bin").read_bytes() == OPAQUE
     assert view["schema"] == SCHEMA and view["project_id"] == "fruit"
     assert view["workspace_id"] == (root / "workspace.id").read_text()
     assert view["result"]["unavailable"] == [
@@ -262,6 +270,7 @@ def verify(root):
             "controller": "lab.regressor",
             "operation": "predict",
             "missing": LOCKS,
+            "state": STATE,
         }
     ]
     assert [r["run_id"] for r in view["result"]["runs"]] == ["run:python", "run:r"]
