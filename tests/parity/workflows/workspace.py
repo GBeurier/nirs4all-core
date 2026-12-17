@@ -1,0 +1,284 @@
+"""workspace-reopen: exercise installed clients on one shared ragged case."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from copy import deepcopy
+from pathlib import Path
+from unittest import TestCase
+
+import numpy as np
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "bindings/python/tests"))
+import itertools
+
+from test_native_multimodal import predict_record, ragged_fixture
+
+SCHEMA = "nirs4all.native-workspace.v1"
+LOCKS = [
+    {"node": "encoder", "runtime": "python", "lock_sha256": "a" * 64},
+    {"node": "learner", "runtime": "r", "lock_sha256": "b" * 64},
+]
+
+
+def create(root):
+    from nirs4all_core import native_workspace, run_multimodal
+
+    path = root / "history"
+    data, policies, pipeline, *_ = ragged_fixture()
+    data["origin_ids"] = ["origin-" + name for name in data["origin_ids"]]
+    for name, value in [
+        ("train", data),
+        ("policies", policies),
+        ("pipeline", pipeline),
+        ("predict", predict_record(data)),
+    ]:
+        (root / f"{name}.json").write_text(json.dumps(value, allow_nan=False))
+    created = native_workspace(path, "create", project_id="fruit")
+    assert created["revision"] == 0
+    (root / "workspace.id").write_text(created["workspace_id"])
+    native_workspace(
+        path,
+        "save_recipe",
+        recipe_id="ridge.1",
+        pipeline=pipeline,
+        source_policies=policies,
+    )
+    native_workspace(
+        path,
+        "register",
+        artifact_id="custom",
+        controller="lab.regressor",
+        requirements=LOCKS,
+    )
+    model = run_multimodal(data, pipeline, policies, run_id="run:python")
+    model.export(root / "model.json")
+    receipt = native_workspace(
+        path,
+        "append",
+        recipe_id="ridge.1",
+        run_id="run:python",
+        artifact=str(root / "model.json"),
+    )
+    assert receipt["revision"] == 3
+
+
+def features():
+    """Reconstruct the synthetic encoder at full precision independently."""
+    data, _, _, rounded, y, mask = ragged_fixture()
+    spectra, kinetics = data["dataset"]["sources"]
+    rows = np.array(kinetics["array"]["values"])
+    offsets = kinetics["offsets"]["values"]
+    summary = []
+    for start, stop in itertools.pairwise(offsets):
+        v = rows[start:stop]
+        if len(v):
+            stats = np.stack([v.mean(0), v.std(0), v.min(0), v.max(0)], axis=1)
+            summary.append(np.r_[stats.ravel(), len(v), (len(v) - 1) * 0.25, 1])
+        else:
+            summary.append(np.zeros(11))
+    x = np.column_stack([spectra["array"]["values"], summary])
+    np.testing.assert_array_equal(x.astype(np.float32).astype(float), rounded)
+    return x, y, mask
+
+
+def compare(result, run_id):
+    x, y, mask = features()
+    ids = [f"s{i}" for i in range(12)]
+    assert result["projection"]["sample_ids"] == ids
+    presence = result["projection"]["source_projections"][1]["input_presence_mask"]
+    assert presence["values"] == [i not in (2, 7) for i in range(12)]
+    assert [t["target_name"] for t in result["targets"]] == ["protein", "moisture"]
+    for t, target in enumerate(result["targets"]):
+        assert target["run_id"] == f"{run_id}:target:{t}"
+        assert target["score_set"]["selection_metric"] == "rmse"
+        average, weighted = target["oof_averages"]
+        assert average["predictions"]["fold_id"] == "avg"
+        assert weighted["predictions"]["fold_id"] == "w_avg"
+        block, truth = average["predictions"], average["y_true"]
+        assert block["target_names"] == truth["target_names"] == [target["target_name"]]
+        assert block["unit_ids"] == truth["unit_ids"]
+        ordered = [unit["id"] for unit in block["unit_ids"]]
+        assert ordered == sorted(ids[::2]) + sorted(ids[1::2])
+        indices = [ids.index(key) for key in ordered]
+        observed = mask[indices, t]
+        np.testing.assert_array_equal(np.array(truth["validity_masks"])[:, 0], observed)
+        np.testing.assert_array_equal(
+            np.array(truth["values"])[observed, 0], y[indices, t][observed]
+        )
+        predictions = np.empty(len(ids))
+        folds = target["fold_set"]["folds"]
+        assert len(folds) == 2
+        for f, fold in enumerate(folds):
+            train = np.arange(1 - f, 12, 2)
+            valid = np.arange(f, 12, 2)
+            assert fold["train_sample_ids"] == sorted(ids[1 - f :: 2])
+            assert fold["validation_sample_ids"] == sorted(ids[f::2])
+            influence = target["training_influence"]["entries"]
+            records = [
+                r for r in influence if r["scope_id"] == "fit_cv:" + fold["fold_id"]
+            ]
+            assert {r["kind"] for r in records} >= {"model_fit", "transform_fit"}
+            for record in records:
+                if record["kind"] in ("model_fit", "transform_fit"):
+                    assert record["physical_sample_ids"] == fold["train_sample_ids"]
+                    assert record["group_ids"] == [
+                        "origin-" + key for key in fold["train_sample_ids"]
+                    ]
+            z = StandardScaler().fit(x[train]).transform(x)
+            fit = train[mask[train, t]]
+            predictions[valid] = Ridge(1.0).fit(z[fit], y[fit, t]).predict(z[valid])
+            (score,) = [
+                r
+                for r in target["score_set"]["reports"]
+                if r["fold_id"] == fold["fold_id"]
+                and r["partition"] == "validation"
+                and r["variant_id"] == target["selected_variant_id"]
+            ]
+            assert score["target_names"] == [target["target_name"]]
+            assert score["producer_node"] == block["producer_node"]
+            scored = valid[mask[valid, t]]
+            expected = np.sqrt(np.mean((predictions[scored] - y[scored, t]) ** 2))
+            np.testing.assert_allclose(
+                score["metrics"]["rmse"], expected, rtol=2e-8, atol=2e-8
+            )
+        np.testing.assert_allclose(
+            block["values"], predictions[indices, None], rtol=2e-8, atol=2e-8
+        )
+
+
+def consumers(root):
+    # POSIX test harness. Expose only shell utilities needed by R and Octave.
+    tools = root / "bin"
+    tools.mkdir()
+    for name in [
+        "sh",
+        "bash",
+        "sed",
+        "uname",
+        "dirname",
+        "basename",
+        "rm",
+        "mktemp",
+        "tr",
+        "cat",
+        "ls",
+        "grep",
+        "cut",
+        "sort",
+        "head",
+        "tail",
+        "which",
+        "id",
+        "env",
+    ]:
+        if path := shutil.which(name):
+            (tools / name).symlink_to(path)
+    env = {
+        k: os.environ[k]
+        for k in (
+            "R_LIBS_USER",
+            "OCTAVE_HOME",
+            "NIRS4ALL_CORE_CLI",
+            "NIRS4ALL_MATLAB",
+            "N4M_EXPECTED_LIBRARY_SHA256",
+        )
+        if k in os.environ
+    }
+    env.update(HOME=str(root), PATH=str(tools), WORKSPACE_TEST_PATH=str(tools))
+    rscript = shutil.which(os.environ.get("RSCRIPT", "Rscript"))
+    octave = shutil.which(os.environ.get("OCTAVE", "octave-cli"))
+    assert rscript and octave
+    lib = os.environ["N4M_LIBRARY_PATH"]
+    subprocess.run(
+        [rscript, "--vanilla", HERE / "append.R"],
+        cwd=root,
+        check=True,
+        env=dict(env, N4M_LIBRARY_PATH=lib, N4M_LIB_PATH=lib),
+    )
+    (root / "history").rename(root / "moved")
+    for host, filename in [("python", "model.json"), ("r", "r.json")]:
+        artifact = root / filename
+        (root / (host + ".sha256")).write_text(
+            hashlib.sha256(artifact.read_bytes()).hexdigest()
+        )
+        artifact.unlink()
+    subprocess.run([octave, "-qf", HERE / "inspect.m"], cwd=root, check=True, env=env)
+
+
+def verify(root):
+    from nirs4all_core import native_workspace
+
+    path = root / "moved"
+    view = json.loads((root / "list.json").read_text())
+    assert view == native_workspace(path, "list", read_only=True)
+    assert view["schema"] == SCHEMA and view["project_id"] == "fruit"
+    assert view["workspace_id"] == (root / "workspace.id").read_text()
+    assert view["result"]["unavailable"] == [
+        {
+            "artifact_id": "custom",
+            "controller": "lab.regressor",
+            "operation": "predict",
+            "missing": LOCKS,
+        }
+    ]
+    assert [r["run_id"] for r in view["result"]["runs"]] == ["run:python", "run:r"]
+    for host, receipt in zip(["python", "r"], view["result"]["runs"], strict=True):
+        assert receipt["sha256"] == (root / (host + ".sha256")).read_text()
+        assert receipt["recipe_id"] == "ridge.1"
+        query = json.loads((root / f"{host}-query.json").read_text())
+        assert query == native_workspace(path, "query", run_id=receipt["run_id"])
+        compare(query["result"], receipt["run_id"])
+    # Negative controls check that the comparator cannot pass by counting runs.
+    broken = deepcopy(query["result"])
+    broken["targets"][0]["oof_averages"][0]["predictions"]["values"][0][0] += 1
+    with TestCase().assertRaises(AssertionError):
+        compare(broken, "run:r")
+    missing = deepcopy(query["result"])
+    missing["targets"].pop()
+    with TestCase().assertRaises(AssertionError):
+        compare(missing, "run:r")
+    # Cold prediction from the moved project, after deleting the original exports.
+    prediction = native_workspace(
+        path,
+        "predict",
+        artifact_id="run:r",
+        prediction_id="cold",
+        dataset=json.loads((root / "predict.json").read_text()),
+        methods_library_path=os.environ["N4M_LIBRARY_PATH"],
+    )["result"]
+    x, y, mask = features()
+    z = StandardScaler().fit_transform(x)
+    assert len(prediction["target_results"]) == 2
+    for t, entry in enumerate(prediction["target_results"]):
+        assert {r["phase"] for r in entry["replay"]["lineage"]} == {"PREDICT"}
+        block = entry["replay"]["outputs"][0]["predictions"][0]
+        assert block["sample_ids"] == [f"s{i}" for i in range(12)]
+        fit = mask[:, t]
+        oracle = Ridge(1.0).fit(z[fit], y[fit, t]).predict(z)
+        np.testing.assert_allclose(
+            block["values"], oracle[:, None], rtol=2e-8, atol=2e-8
+        )
+    print("workspace-reopen passed for Python, R and Octave")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["create"]:
+        create(Path.cwd())
+    else:
+        with tempfile.TemporaryDirectory(prefix="workspace é ") as folder:
+            root = Path(folder)
+            subprocess.run(
+                [sys.executable, Path(__file__).resolve(), "create"],
+                cwd=root,
+                check=True,
+            )
+            consumers(root)
+            verify(root)

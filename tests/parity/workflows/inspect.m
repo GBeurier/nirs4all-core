@@ -1,0 +1,23 @@
+setenv('PATH', getenv('WORKSPACE_TEST_PATH'));
+addpath(getenv('NIRS4ALL_MATLAB'));
+assert(system('command -v python || command -v python3') ~= 0);
+[view, raw] = nirs4all.nativeWorkspace('moved', 'list', struct(), 'readOnly', true);
+assert(view.revision == 4 && numel(view.result.runs) == 2);
+assert(numel(view.result.unavailable.missing) == 2);
+file = fopen('list.json', 'w'); fprintf(file, '%s', raw); fclose(file);
+for host = {'python', 'r'}
+    id = ['run:' host{1}];
+    [response, raw] = nirs4all.nativeWorkspace('moved', 'query', struct('run_id', id), 'readOnly', true);
+    assert(strcmp(response.workspace_id, view.workspace_id));
+    assert(strcmp(response.result.targets(1).target_name, 'protein'));
+    assert(strcmp(response.result.targets(2).target_name, 'moisture'));
+    file = fopen([host{1} '-query.json'], 'w'); fprintf(file, '%s', raw); fclose(file);
+end
+try
+    fields = struct('artifact_id','custom','prediction_id','cold','dataset',struct());
+    nirs4all.nativeWorkspace('moved', 'predict', fields);
+    error('Unexpected controller admission');
+catch failure
+    assert(~isempty(strfind(failure.message, 'unavailable_controller')));
+end
+disp('Octave read both runs and refused the unavailable controller');

@@ -1,0 +1,447 @@
+//! Append-only local project history. The catalog contains references, never
+//! executable paths. Only an explicit native prediction may load Methods.
+use crate::multimodal_workflow::{predict_multimodal, validate_multimodal, SourcePolicy};
+use crate::native_pipeline_contract::NativePipelineRecipe;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const SCHEMA: &str = "nirs4all.native-workspace.v1";
+const CATALOG: &str = "catalog.sqlite";
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    schema: String,
+    #[serde(default)]
+    read_only: bool,
+    operation: Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Create {
+        project_id: String,
+    },
+    SaveRecipe {
+        recipe_id: String,
+        pipeline: NativePipelineRecipe,
+        source_policies: Vec<SourcePolicy>,
+    },
+    Register {
+        artifact_id: String,
+        controller: String,
+        requirements: Vec<Requirement>,
+    },
+    Append {
+        run_id: String,
+        recipe_id: String,
+        artifact: PathBuf,
+    },
+    List {},
+    Query {
+        run_id: String,
+    },
+    Predict {
+        artifact_id: String,
+        dataset: Value,
+        prediction_id: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Requirement {
+    node: String,
+    runtime: String,
+    lock_sha256: String,
+}
+
+fn identifier(id: &str) -> Result<()> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    {
+        return Err("invalid_identifier".into());
+    }
+    Ok(())
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn create(root: &Path, project: &str) -> Result<()> {
+    identifier(project)?;
+    let parent = root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stage = tempfile::tempdir_in(parent)?;
+    fs::create_dir(stage.path().join("objects"))?;
+    let db = Connection::open(stage.path().join(CATALOG))?;
+    db.execute_batch(
+        "BEGIN;
+         PRAGMA user_version=1;
+         CREATE TABLE workspace(id TEXT PRIMARY KEY, project TEXT NOT NULL);
+         CREATE TABLE entries(
+            revision INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
+            metadata TEXT NOT NULL
+         );",
+    )?;
+    db.execute(
+        "INSERT INTO workspace VALUES(lower(hex(randomblob(16))), ?1)",
+        [project],
+    )?;
+    db.execute_batch("COMMIT")?;
+    drop(db);
+    crate::durability::sync_directory(stage.path())?;
+    crate::publication::publish_directory_noreplace(stage.path(), root)?;
+    crate::durability::sync_directory(parent)?;
+    Ok(())
+}
+
+fn lookup(db: &Connection, id: &str, kind: &str) -> Result<Value> {
+    let text: String = db
+        .query_row(
+            "SELECT metadata FROM entries WHERE id=?1 AND kind=?2",
+            [id, kind],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or("unknown_entry")?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+// Expensive validation and staging happen before acquiring a writer lock.
+// An interrupted append may leave an unreachable object, never a partial row.
+fn publish(root: &Path, bytes: &[u8], hash: &str) -> Result<()> {
+    let objects = root.join("objects");
+    let path = objects.join(hash);
+    let mut stage = tempfile::NamedTempFile::new_in(&objects)?;
+    stage.write_all(bytes)?;
+    stage.as_file().sync_all()?;
+    if let Err(error) = stage.persist_noclobber(&path) {
+        if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(error.into());
+        }
+        if digest(&fs::read(path)?) != hash {
+            return Err("object_integrity".into());
+        }
+    }
+    crate::durability::sync_directory(&objects)?;
+    Ok(())
+}
+
+fn insert(db: &mut Connection, id: &str, kind: &str, metadata: Value) -> Result<i64> {
+    identifier(id)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = tx
+        .query_row(
+            "SELECT revision, kind, metadata FROM entries WHERE id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((revision, stored_kind, text)) = existing {
+        if stored_kind != kind || serde_json::from_str::<Value>(&text)? != metadata {
+            return Err("identity_conflict".into());
+        }
+        return Ok(revision);
+    }
+    tx.execute(
+        "INSERT INTO entries(id,kind,metadata) VALUES(?1,?2,?3)",
+        params![id, kind, metadata.to_string()],
+    )?;
+    let revision = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(revision)
+}
+
+fn append(
+    db: &mut Connection,
+    root: &Path,
+    run_id: &str,
+    recipe_id: &str,
+    path: &Path,
+) -> Result<i64> {
+    identifier(run_id)?;
+    let recipe = lookup(db, recipe_id, "recipe")?;
+    let bytes = fs::read(path)?;
+    let model: Value = serde_json::from_slice(&bytes)?;
+    validate_multimodal(&model).map_err(|error| format!("invalid_artifact: {error}"))?;
+    let config = &model["config"];
+    if config["pipeline"] != recipe["pipeline"]
+        || config["source_policies"] != recipe["source_policies"]
+    {
+        return Err("recipe_mismatch".into());
+    }
+    let mut native_ids = Vec::new();
+    for (index, target) in model["target_models"]
+        .as_array()
+        .ok_or("missing_targets")?
+        .iter()
+        .enumerate()
+    {
+        let outcome = &target["model"]["training_outcome"];
+        if outcome["run_id"] != format!("{run_id}:target:{index}") {
+            return Err("run_identity_mismatch".into());
+        }
+        native_ids.push(&outcome["run_id"]);
+    }
+    let hash = digest(&bytes);
+    publish(root, &bytes, &hash)?;
+    insert(
+        db,
+        run_id,
+        "run",
+        json!({
+            "run_id":run_id, "recipe_id":recipe_id, "sha256":hash, "native_run_ids":native_ids,
+            "profile":model["schema"], "target_names":config["target_names"],
+            "input_content_fingerprint":model["training_projection_provenance"]["input_content_fingerprint"]
+        }),
+    )
+}
+
+fn read_model(root: &Path, entry: &Value) -> Result<Value> {
+    let hash = entry["sha256"]
+        .as_str()
+        .filter(|h| is_digest(h))
+        .ok_or("invalid_reference")?;
+    let bytes = fs::read(root.join("objects").join(hash))?;
+    if digest(&bytes) != hash {
+        return Err("object_integrity".into());
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+// Preserve the signed DAG observations verbatim. Dense NativePredictionRow
+// cannot represent per-target y_true.validity_masks on this profile.
+fn history(model: &Value) -> Result<Value> {
+    let targets = model["target_models"]
+        .as_array()
+        .ok_or("missing_targets")?
+        .iter()
+        .map(|target| {
+            let o = &target["model"]["training_outcome"];
+            json!({
+                "target_name":target["target_name"], "run_id":o["run_id"],
+                "outcome_fingerprint":o["outcome_fingerprint"],
+                "selected_variant_id":o["selected_variant_id"],
+                "data_identities":o["data_identities"], "fold_set":o["effective_plan"]["fold_set"],
+                "training_influence":o["training_influence"],
+                "score_set":o["score_set"], "oof_averages":o["oof_averages"]
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"projection":model["training_projection_provenance"], "targets":targets}))
+}
+
+fn list(db: &Connection) -> Result<Value> {
+    let mut entries = db.prepare("SELECT kind,metadata FROM entries ORDER BY revision")?;
+    let mut rows = entries.query([])?;
+    let mut recipes = Vec::new();
+    let mut runs = Vec::new();
+    let mut unavailable = Vec::new();
+    while let Some(row) = rows.next()? {
+        let value = serde_json::from_str::<Value>(&row.get::<_, String>(1)?)?;
+        match row.get::<_, String>(0)?.as_str() {
+            "recipe" => recipes.push(value),
+            "run" => runs.push(value),
+            "external" => unavailable.push(value),
+            _ => return Err("unsupported_entry".into()),
+        }
+    }
+    Ok(json!({"recipes":recipes,"runs":runs,"unavailable":unavailable}))
+}
+
+/// Execute one versioned request. The caller supplies local paths separately.
+/// Each call closes its catalog connection before returning.
+pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Value> {
+    let request: Request = serde_json::from_str(request)?;
+    if request.schema != SCHEMA {
+        return Err("unsupported_workspace_protocol".into());
+    }
+    use Operation::*;
+    let write = !matches!(request.operation, List {} | Query { .. } | Predict { .. });
+    if write && request.read_only {
+        return Err("read_only".into());
+    }
+    if let Create { project_id } = &request.operation {
+        create(root, project_id)?;
+    }
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let mut db = Connection::open_with_flags(root.join(CATALOG), flags)?;
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 1 {
+        return Err("unsupported_workspace_version".into());
+    }
+    if !write {
+        db.execute_batch("BEGIN")?;
+    }
+    let (id, project): (String, String) =
+        db.query_row("SELECT id,project FROM workspace", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    // Reads pin one revision. Immutable object reads and inference need no SQL lock.
+    let mut revision = if write {
+        0
+    } else {
+        db.query_row("SELECT coalesce(max(revision),0) FROM entries", [], |row| {
+            row.get::<_, i64>(0)
+        })?
+    };
+    let result = match request.operation {
+        Create { .. } => Value::Null,
+        SaveRecipe {
+            recipe_id,
+            pipeline,
+            source_policies,
+        } => {
+            revision = insert(
+                &mut db,
+                &recipe_id,
+                "recipe",
+                json!({"recipe_id":recipe_id,"pipeline":pipeline,"source_policies":source_policies}),
+            )?;
+            Value::Null
+        }
+        Register {
+            artifact_id,
+            controller,
+            requirements,
+        } => {
+            identifier(&controller)?;
+            let mut nodes = std::collections::BTreeSet::new();
+            if requirements.is_empty() {
+                return Err("missing_requirements".into());
+            }
+            for requirement in &requirements {
+                identifier(&requirement.node)?;
+                identifier(&requirement.runtime)?;
+                if !is_digest(&requirement.lock_sha256) || !nodes.insert(&requirement.node) {
+                    return Err("invalid_requirement".into());
+                }
+            }
+            revision = insert(
+                &mut db,
+                &artifact_id,
+                "external",
+                json!({"artifact_id":artifact_id,"controller":controller,"operation":"predict","missing":requirements}),
+            )?;
+            Value::Null
+        }
+        Append {
+            run_id,
+            recipe_id,
+            artifact,
+        } => {
+            revision = append(&mut db, root, &run_id, &recipe_id, &artifact)?;
+            Value::Null
+        }
+        List {} => list(&db)?,
+        Query { run_id } => {
+            let entry = lookup(&db, &run_id, "run")?;
+            drop(db);
+            history(&read_model(root, &entry)?)?
+        }
+        Predict {
+            artifact_id,
+            dataset,
+            prediction_id,
+        } => {
+            if db
+                .prepare("SELECT 1 FROM entries WHERE id=?1 AND kind='external'")?
+                .exists([&artifact_id])?
+            {
+                return Err("unavailable_controller".into());
+            }
+            let entry = lookup(&db, &artifact_id, "run")?;
+            drop(db);
+            let model = read_model(root, &entry)?;
+            predict_multimodal(
+                &json!({"model":model,"dataset":dataset}),
+                library.ok_or("methods_library_required")?,
+                &prediction_id,
+            )?
+        }
+    };
+    Ok(
+        json!({"schema":SCHEMA,"workspace_id":id,"project_id":project,"revision":revision,"result":result}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inert_catalog_refuses_unknown_versions_local_fields_and_mutations() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let call = |op: Value, read_only: bool| {
+            execute(
+                &root,
+                &json!({"schema":SCHEMA,"operation":op,"read_only":read_only}).to_string(),
+                None,
+            )
+        };
+        let create = json!({"name":"create","project_id":"test"});
+        assert!(call(create.clone(), true).is_err());
+        assert!(!root.exists());
+        let created = call(create.clone(), false).unwrap();
+        assert!(call(create, false).is_err());
+        let mut op = json!({"name":"register","artifact_id":"model","controller":"lab.example",
+            "requirements":[{"runtime":"r","node":"fit","lock_sha256":"a".repeat(64)}]});
+        assert_eq!(call(op.clone(), false).unwrap()["revision"], 1);
+        op["controller"] = json!("other");
+        assert_eq!(
+            call(op.clone(), false).unwrap_err().to_string(),
+            "identity_conflict"
+        );
+        op["artifact_id"] = json!("new");
+        op["requirements"][0]["path"] = json!("/local/worker");
+        assert!(call(op, false).is_err());
+        let list = json!({"name":"list"});
+        let view = call(list.clone(), true).unwrap();
+        assert_eq!(view["workspace_id"], created["workspace_id"]);
+        assert_eq!(view["revision"], 1);
+        assert!(execute(
+            &root,
+            &json!({"schema":"future","operation":list}).to_string(),
+            None
+        )
+        .is_err());
+        Connection::open(root.join(CATALOG))
+            .unwrap()
+            .execute_batch("PRAGMA user_version=9")
+            .unwrap();
+        assert_eq!(
+            call(list, true).unwrap_err().to_string(),
+            "unsupported_workspace_version"
+        );
+    }
+}

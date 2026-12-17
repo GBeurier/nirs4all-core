@@ -82,6 +82,7 @@ fn options(
             | "role-apply"
             | "methods-manifest"
             | "stack-export-affine"
+            | "workspace"
             | "experiment-open"
             | "experiment-save"
             | "publish-directory"
@@ -108,6 +109,7 @@ fn options(
         | "dataset-content"
         | "dataset-compatible-schemas" => &["input", "output"],
         "multimodal-replay-inputs" => &["archive", "input", "output", "workdir"],
+        "workspace" => &["workspace", "input", "output", "methods-library"],
         "experiment-open" => &["input", "output"],
         "experiment-save" => &["input", "destination", "archive", "output"],
         "publish-directory" => &["input", "destination", "output"],
@@ -626,6 +628,16 @@ fn replay_methods(
 }
 
 fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if command == "workspace" {
+        let request = read_json_transport(Path::new(required(values, "input")?))?;
+        let response = crate::native_workspace::execute(
+            Path::new(required(values, "workspace")?),
+            &request,
+            values.get("methods-library").map(Path::new),
+        )?;
+        return emit_json(values, &response);
+    }
     if matches!(
         command,
         "portable-pipeline-expand" | "portable-pipeline-plan" | "portable-pipeline-run"

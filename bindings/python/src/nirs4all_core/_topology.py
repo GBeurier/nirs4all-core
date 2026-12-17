@@ -12,6 +12,7 @@ CORE_FACADE_EXPORTS: tuple[str, ...] = (
     "save_workspace",
     "open_workspace",
     "import_workspace",
+    "native_workspace",
     "NativePipeline",
     "NativeMultimodal",
     "run_multimodal",

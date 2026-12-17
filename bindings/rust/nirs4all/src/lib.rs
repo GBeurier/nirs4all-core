@@ -46,6 +46,8 @@ mod n4m_roles;
 pub(crate) mod native_action_test_data;
 mod native_methods_replay;
 pub mod native_pipeline_contract;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_workspace;
 pub mod pipeline_workflow;
 pub mod portable_execution;
 pub mod procedure_charts;

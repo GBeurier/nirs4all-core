@@ -35,6 +35,7 @@ class FacadeImportSurfaceTests(unittest.TestCase):
             "Workspace",
             "import_workspace",
             "load_browser_tuning",
+            "native_workspace",
             "open_workspace",
             "save_workspace",
             "TuningResult",

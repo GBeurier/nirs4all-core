@@ -90,6 +90,9 @@ capability as unavailable instead of shipping a fake local implementation. See
 
 ## Native pipelines and workspace guides
 
+See [native project history](docs/native_workspace.md) for the append-only CPU
+workspace, the shared client test and its compatibility limits.
+
 Core 0.4.4 adds separately qualified [native CPU pipelines](docs/native_pipeline_contract.md),
 [native multimodal workflows](docs/native_multimodal_contract.md) and
 [browser pipelines](docs/browser-native-pipeline.md). See the

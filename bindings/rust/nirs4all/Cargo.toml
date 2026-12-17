@@ -102,3 +102,7 @@ serde_yaml = { package = "yaml_serde", version = "0.10.7" }
 sha2 = "0.10"
 tempfile = "3"
 unicode-normalization = "0.1"
+
+# Local project history. The browser binding has its own snapshot transport.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }

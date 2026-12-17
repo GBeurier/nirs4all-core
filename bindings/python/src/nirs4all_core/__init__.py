@@ -38,6 +38,7 @@ from ._execution import PortableDataset, parse_execution_plan, run_portable_pipe
 from . import methods
 from ._native_pipeline import NativePipeline, run_pipeline
 from ._native_multimodal import NativeMultimodal, run_multimodal
+from ._native_workspace import native_workspace
 from ._multimodal import MultimodalPredictor
 from ._multimodal_archive import predict_multimodal_archive
 from ._n4a import (
@@ -153,6 +154,7 @@ __all__ = [
     "local_implementation_registry",
     "methods",
     "n4m_role_capabilities",
+    "native_workspace",
     "open_experiment",
     "open_n4a_container",
     "open_n4a_file",
