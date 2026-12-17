@@ -240,6 +240,14 @@ def consumers(root):
         verify_reader(root, reader, isolated)
     if len(readers) == 2:
         print("Go read both runs and rejected an unknown ID")
+    subprocess.run(
+        [node, HERE / "replay.mjs"],
+        cwd=root,
+        check=True,
+        env=dict(
+            isolated, N4M_LIBRARY_PATH=lib, NIRS4ALL_IO_JS=os.environ["NIRS4ALL_IO_JS"]
+        ),
+    )
 
 
 def verify_reader(root, reader, isolated):
@@ -313,6 +321,12 @@ def verify(root):
         dataset=json.loads((root / "predict.json").read_text()),
         methods_library_path=os.environ["N4M_LIBRARY_PATH"],
     )["result"]
+    check_replay(prediction)
+    check_replay(json.loads((root / "node-predictions.json").read_text()))
+    print("workspace-reopen passed for Python, R, Octave and Node")
+
+
+def check_replay(prediction):
     x, y, mask = features()
     z = StandardScaler().fit_transform(x)
     assert len(prediction["target_results"]) == 2
@@ -320,12 +334,12 @@ def verify(root):
         assert {r["phase"] for r in entry["replay"]["lineage"]} == {"PREDICT"}
         block = entry["replay"]["outputs"][0]["predictions"][0]
         assert block["sample_ids"] == [f"s{i}" for i in range(12)]
+        assert block["target_names"] == [["protein"], ["moisture"]][t]
         fit = mask[:, t]
         oracle = Ridge(1.0).fit(z[fit], y[fit, t]).predict(z)
         np.testing.assert_allclose(
             block["values"], oracle[:, None], rtol=2e-8, atol=2e-8
         )
-    print("workspace-reopen passed for Python, R, Octave and Node")
 
 
 if __name__ == "__main__":

@@ -43,6 +43,10 @@ enum Operation {
     Backup {
         destination: PathBuf,
     },
+    ExportRun {
+        run_id: String,
+        destination: PathBuf,
+    },
     ExportState {
         artifact_id: String,
         destination: PathBuf,
@@ -214,6 +218,12 @@ fn reference(entry: &Value) -> Result<&str> {
         .as_str()
         .filter(|h| is_digest(h))
         .ok_or_else(|| "invalid_reference".into())
+}
+
+fn export_object(root: &Path, entry: &Value, destination: &Path) -> Result<()> {
+    outside_workspace(root, destination)?;
+    let hash = reference(entry)?;
+    copy_verified(&root.join("objects").join(hash), destination, hash, false)
 }
 
 fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
@@ -401,7 +411,12 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
     use Operation::*;
     let write = !matches!(
         request.operation,
-        List {} | Query { .. } | Predict { .. } | Backup { .. } | ExportState { .. }
+        List {}
+            | Query { .. }
+            | Predict { .. }
+            | Backup { .. }
+            | ExportRun { .. }
+            | ExportState { .. }
     );
     if write && request.read_only {
         return Err("read_only".into());
@@ -484,16 +499,23 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             backup(root, db, &destination)?;
             Value::Null
         }
+        ExportRun {
+            run_id,
+            destination,
+        } => {
+            let entry = lookup(&db, &run_id, "run")?;
+            drop(db);
+            export_object(root, &entry, &destination)?;
+            entry
+        }
         ExportState {
             artifact_id,
             destination,
         } => {
-            outside_workspace(root, &destination)?;
             let entry = lookup(&db, &artifact_id, "external")?;
             drop(db);
             let state = entry.get("state").ok_or("missing_state")?;
-            let hash = reference(state)?;
-            copy_verified(&root.join("objects").join(hash), &destination, hash, false)?;
+            export_object(root, state, &destination)?;
             state.clone()
         }
         Append {

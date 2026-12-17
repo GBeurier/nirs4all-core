@@ -74,6 +74,7 @@ does not establish rollback. Retry the identical append or list the catalog.
 | query | `run_id`. Verify the stored digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
+| export_run | `run_id`, `destination`. Extract the unchanged validated native multimodal JSON to a new file. Returns the run reference. |
 | export_state | `artifact_id`, `destination`. Extract verified opaque bytes into a new file outside the project. |
 | predict | `artifact_id` (the native run ID or external identifier), `prediction_id`, target-free `dataset`. External dependencies refuse with `unavailable_controller` before dispatch. Native replay requires explicit local `--methods-library` and passes through the usual native validator. |
 
@@ -96,6 +97,28 @@ envelope. No SQL score table or reconstructed metric is involved.
 This is a local pilot. It does not import untrusted catalogs, run external
 controllers, recover missing dependencies, support concurrent network
 storage, or provide general cross-run ranking, migration or incremental backups.
+
+## Transfer a native run
+
+A single run can move to a different project by its existing owner
+profile. The exported JSON includes training evidence and fitted state.
+Keep it private. The recipient supplies the matching typed recipe and
+uses `append` for full validation. A second identical append is idempotent.
+This example continues from the first run above.
+
+```python
+entry = native_workspace("fruit", "export_run", run_id="batch.1",
+                         destination="selected.json", read_only=True)["result"]
+recipes = native_workspace("fruit", "list", read_only=True)["result"]["recipes"]
+recipe = next(item for item in recipes if item["recipe_id"] == entry["recipe_id"])
+native_workspace("second", "create", project_id="second")
+native_workspace("second", "save_recipe", **recipe)
+native_workspace("second", "append", recipe_id=entry["recipe_id"],
+                 run_id=entry["run_id"], artifact="selected.json")
+```
+
+This preserves the original run ID and bytes. It does not merge projects,
+copy unrelated requirements or convert the export into an `.n4a` archive.
 
 ## Private backup and opaque state
 
@@ -131,7 +154,7 @@ native_workspace("fruit", "export_state", artifact_id="custom",
 The catalog carries just the codec identifier and digest for the state.
 Core never decodes these bytes, even if a matching runtime is installed.
 Only the originating host can decide whether to trust and load them.
-The two copy operations permit a read-only source and refuse existing
+The copy operations permit a read-only source and refuse existing
 destinations. An external reference without retained state returns
 `missing_state` on extraction.
 

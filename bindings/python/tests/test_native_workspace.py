@@ -50,7 +50,31 @@ def test_native_workspace_history(tmp_path):
     view = native_workspace(root, "list")
     assert view["revision"] == 3 and len(view["result"]["runs"]) == 1
     entry = view["result"]["runs"][0]
+    selected = tmp_path / "selected.json"
+    receipt = native_workspace(
+        root, "export_run", run_id=run_id, destination=str(selected), read_only=True
+    )
+    assert receipt["result"] == entry
+    assert selected.read_bytes() == path.read_bytes()
+    with pytest.raises(RuntimeError):
+        native_workspace(root, "export_run", run_id=run_id, destination=str(selected))
+    other = tmp_path / "second"
+    created = native_workspace(other, "create", project_id="second")
+    assert created["workspace_id"] != view["workspace_id"]
+    native_workspace(other, "save_recipe", **view["result"]["recipes"][0])
+    for _ in range(2):
+        appended = native_workspace(
+            other, "append", run_id=run_id, recipe_id="one", artifact=str(selected)
+        )
+        assert appended["revision"] == 2
+    assert native_workspace(other, "list")["result"]["runs"] == [entry]
+    assert native_workspace(other, "query", run_id=run_id)["result"] == original
     (root / "objects" / entry["sha256"]).write_bytes(b"damaged")
+    with pytest.raises(RuntimeError, match="object_integrity"):
+        native_workspace(
+            root, "export_run", run_id=run_id, destination=str(tmp_path / "bad-export")
+        )
+    assert not (tmp_path / "bad-export").exists()
     with pytest.raises(RuntimeError, match="object_integrity"):
         native_workspace(root, "query", run_id=run_id)
 
@@ -149,8 +173,17 @@ def test_opaque_state_backup(tmp_path):
     source.write_bytes(payload)
     assert native_workspace(root, "register", **request)["revision"] == 1
     source.unlink()
+    native_workspace(
+        root, "register", **{**request, "artifact_id": "unavailable", "state": None}
+    )
+    with pytest.raises(RuntimeError, match="missing_state"):
+        native_workspace(
+            root, "export_state", artifact_id="unavailable", destination=str(source)
+        )
+    assert not source.exists()
     view = native_workspace(root, "list")
-    [external] = view["result"]["unavailable"]
+    external, missing = view["result"]["unavailable"]
+    assert "state" not in missing
     assert external["state"] == {"codec": "future.v3", "sha256": digest}
     assert str(tmp_path) not in json.dumps(view)
     backup = tmp_path / "saved"

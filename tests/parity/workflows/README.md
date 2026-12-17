@@ -4,6 +4,7 @@ Run from the Core checkout on Linux with the candidate Core wheel, IO,
 Methods, NumPy, sklearn, pytest, Node 22 and R package installed. Unpack the Core
 Octave ZIP. Set `NIRS4ALL_CORE_CLI` and `N4M_LIBRARY_PATH` to absolute files
 and `N4M_EXPECTED_LIBRARY_SHA256` to the verified Methods digest.
+Set `NIRS4ALL_IO_JS` to the absolute path of the IO public-dataset module.
 Set `NIRS4ALL_MATLAB` to the unpacked directory containing `+nirs4all`.
 Use `R_LIBS_USER`, `RSCRIPT`, `OCTAVE` and `OCTAVE_HOME` as needed.
 
@@ -15,7 +16,8 @@ python -m pytest -q -rs bindings/python/tests/test_native_workspace.py
 The runner uses the existing synthetic two-target ragged fixture with distinct
 origin IDs. Python creates the project and registers opaque bytes. R appends and backs
 up the project. Octave reads the relocated backup and extracts the inert
-state without the original exports. The Node example and the optional Go reader
+state without the original exports. Octave also exports the R run for cold
+replay through Node and the installed CPU executable. The Node example and the optional Go reader
 (`workspace.py --go`, tested with Go 1.22) read the same responses using
 only Core CLI and reject an unknown run. R and Octave run with an allowlist of
 shell utilities and check that Python is absent from PATH. The Python harness

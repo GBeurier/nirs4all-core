@@ -7,6 +7,9 @@ assert(numel(view.result.unavailable.missing) == 2);
 state = nirs4all.nativeWorkspace('moved', 'export_state', ...
     struct('artifact_id','custom','destination','extracted.bin'), 'readOnly', true);
 assert(strcmp(state.result.codec, 'future.v3'));
+selected = nirs4all.nativeWorkspace('moved', 'export_run', ...
+    struct('run_id','run:r','destination','selected.json'), 'readOnly', true);
+assert(strcmp(selected.result.sha256, view.result.runs(2).sha256));
 file = fopen('list.json', 'w'); fprintf(file, '%s', raw); fclose(file);
 for host = {'python', 'r'}
     id = ['run:' host{1}];
