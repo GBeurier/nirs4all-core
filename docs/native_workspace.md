@@ -38,13 +38,15 @@ list. In Octave, use the installed ZIP and CLI.
 disp(view.result.targets(1).score_set)
 ```
 
-A [standalone Node reader](../examples/adapters/read-workspace.mjs) uses
-only the CLI and Node built-ins. Set `NIRS4ALL_CORE_CLI` to the executable
+The [Node reader](../examples/adapters/read-workspace.mjs) and
+[Go reader](../examples/adapters/read-workspace.go) use only the CLI
+and their standard libraries. Set `NIRS4ALL_CORE_CLI` to the executable
 or put it on PATH. The optional second argument selects one run.
 
 ```sh
 node examples/adapters/read-workspace.mjs fruit
 node examples/adapters/read-workspace.mjs fruit batch.1
+go run examples/adapters/read-workspace.go fruit batch.1
 ```
 
 Keep the original JSON for lossless exchange. R exposes it as

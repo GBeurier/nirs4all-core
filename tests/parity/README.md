@@ -26,6 +26,10 @@ native/R cases in `fixtures/native_x_augmentation_cases.json`, their input/seed,
 provenance and `1e-10 * max(1, abs(expected))` tolerance. These primitive checks
 do not establish DAG workflow parity.
 
+The [installed workflow tests](workflows/README.md) exercise native project
+history, ragged data with two targets, and U07 predictor interchange. Run
+`make test-workflow-parity` with the documented clients and fixture.
+
 Historical generation command (provenance only; do not regenerate for retirement):
 
 ```bash

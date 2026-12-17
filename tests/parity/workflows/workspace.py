@@ -1,6 +1,7 @@
 """workspace-reopen: exercise installed clients on one shared ragged case."""
 
 import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -17,7 +18,6 @@ from sklearn.preprocessing import StandardScaler
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "bindings/python/tests"))
-import itertools
 
 from test_native_multimodal import predict_record, ragged_fixture
 
@@ -222,19 +222,34 @@ def consumers(root):
 
     # A new language needs only the public command and contract. The reader
     # receives no SDK paths, interpreter selection or Methods library.
-    reader = HERE.parents[2] / "examples/adapters/read-workspace.mjs"
+    examples = HERE.parents[2] / "examples/adapters"
+    readers = [[node, examples / "read-workspace.mjs"]]
+    if sys.argv[1:] == ["--go"]:
+        binary = root / "read-workspace"
+        subprocess.run(
+            ["go", "build", "-trimpath", "-o", binary, examples / "read-workspace.go"],
+            check=True,
+        )
+        readers.append([binary])
     isolated = {
         "PATH": str(tools),
         "HOME": str(root),
         "NIRS4ALL_CORE_CLI": env["NIRS4ALL_CORE_CLI"],
     }
+    for reader in readers:
+        verify_reader(root, reader, isolated)
+    if len(readers) == 2:
+        print("Go read both runs and rejected an unknown ID")
+
+
+def verify_reader(root, reader, isolated):
     for filename, args in [
         ("list", []),
         ("python-query", ["run:python"]),
         ("r-query", ["run:r"]),
     ]:
         result = subprocess.run(
-            [node, reader, "moved", *args],
+            [*reader, "moved", *args],
             cwd=root,
             check=True,
             env=isolated,
@@ -244,7 +259,7 @@ def consumers(root):
             (root / f"{filename}.json").read_bytes()
         )
     refused = subprocess.run(
-        [node, reader, "moved", "unknown"],
+        [*reader, "moved", "unknown"],
         cwd=root,
         env=isolated,
         check=False,
@@ -316,6 +331,8 @@ def verify(root):
 if __name__ == "__main__":
     if sys.argv[1:] == ["create"]:
         create(Path.cwd())
+    elif sys.argv[1:] not in ([], ["--go"]):
+        raise SystemExit("usage: workspace.py [--go]")
     else:
         with tempfile.TemporaryDirectory(prefix="workspace é ") as folder:
             root = Path(folder)

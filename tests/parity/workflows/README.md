@@ -15,8 +15,9 @@ python -m pytest -q -rs bindings/python/tests/test_native_workspace.py
 The runner uses the existing synthetic two-target ragged fixture with distinct
 origin IDs. Python creates the project and registers opaque bytes. R appends and backs
 up the project. Octave reads the relocated backup and extracts the inert
-state without the original exports. The Node example reads the same
-responses using only Core CLI and rejects an unknown run. R and Octave run with an allowlist of
+state without the original exports. The Node example and the optional Go reader
+(`workspace.py --go`, tested with Go 1.22) read the same responses using
+only Core CLI and reject an unknown run. R and Octave run with an allowlist of
 shell utilities and check that Python is absent from PATH. The Python harness
 verifies the raw responses, including fold membership, score populations,
 masks and sample order. The independent StandardScaler and Ridge reference
@@ -48,3 +49,12 @@ output (absolute tolerance 1e-8) and the independent sklearn computation
 order. Labels include a UTF-8 singleton. Missing and deliberately shifted
 predictions exercise the comparator. Keep the existing fit, cold replay,
 grid selection, archive and schema checks in the individual hosts.
+
+
+## Combined check
+
+With the U07 fixture and environment above, run
+`make test-workflow-parity PYTHON=/path/to/installed/python`. This target
+requires both readers, compiles the Go example in the disposable test
+directory and fails on a missing adapter. The Go executable receives
+no SDK path, compiler path or Methods library at runtime.
