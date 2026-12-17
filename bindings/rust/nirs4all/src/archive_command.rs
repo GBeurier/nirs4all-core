@@ -57,6 +57,7 @@ fn options(
             | "dataset-compatible-schemas"
             | "dataset-u07-sources"
             | "multimodal-replay-inputs"
+            | "multimodal-predictor-check"
             | "native-multimodal-run"
             | "native-multimodal-load"
             | "native-multimodal-predict"
@@ -107,6 +108,7 @@ fn options(
         "dataset-normalize"
         | "dataset-u07-sources"
         | "dataset-content"
+        | "multimodal-predictor-check"
         | "dataset-compatible-schemas" => &["input", "output"],
         "multimodal-replay-inputs" => &["archive", "input", "output", "workdir"],
         "workspace" => &["workspace", "input", "output", "methods-library"],
@@ -627,7 +629,39 @@ fn replay_methods(
     write_new(Path::new(required(values, "output")?), outcome.as_bytes())
 }
 
+// Host decoders can collapse singleton dimensions. Validate the original
+// N4MF wire shape before decoding in the host or invoking a state codec.
+fn check_multimodal_predictor(input: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope {
+        schema: String,
+        schema_version: u32,
+        #[serde(rename = "recipe")]
+        _recipe: serde::de::IgnoredAny,
+        #[serde(rename = "source_schemas")]
+        _source_schemas: serde::de::IgnoredAny,
+        target_names: [String; 1],
+        state: Vec<u8>,
+    }
+    let record: Envelope = serde_json::from_str(input)
+        .map_err(|error| format!("Invalid multimodal predictor envelope: {error}"))?;
+    if record.schema != "nirs4all.multimodal-predictor.v1"
+        || record.schema_version != 1
+        || record.target_names[0].trim().is_empty()
+        || record.state.is_empty()
+        || record.state.len() > 67_108_864
+    {
+        return Err("Invalid multimodal predictor envelope".into());
+    }
+    Ok(())
+}
+
 fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
+    if command == "multimodal-predictor-check" {
+        check_multimodal_predictor(&read_json_transport(Path::new(required(values, "input")?))?)?;
+        return emit_json(values, &json!({"valid":true}));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if command == "workspace" {
         let request = read_json_transport(Path::new(required(values, "input")?))?;
@@ -2141,6 +2175,29 @@ pub fn execute_archive_command(args: impl IntoIterator<Item = OsString>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predictor_wire_requires_one_name_and_flat_bytes_before_hydration() {
+        let envelope = json!({
+            "schema": "nirs4all.multimodal-predictor.v1", "schema_version": 1,
+            "recipe": {}, "source_schemas": {}, "target_names": ["protéine"], "state": [0, 255]
+        });
+        check_multimodal_predictor(&envelope.to_string()).unwrap();
+        for (field, invalid) in [
+            ("target_names", json!("y")),
+            ("target_names", json!([["y"]])),
+            ("target_names", json!(["  "])),
+            ("target_names", json!([null])),
+            ("state", json!([])),
+            ("state", json!([[0, 255]])),
+            ("state", json!([256])),
+            ("state", json!([1.5])),
+        ] {
+            let mut value = envelope.clone();
+            value[field] = invalid;
+            assert!(check_multimodal_predictor(&value.to_string()).is_err());
+        }
+    }
 
     #[test]
     fn portable_expand_command_is_pure_strict_and_preserves_core_json_key_order() {

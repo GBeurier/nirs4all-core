@@ -21,3 +21,28 @@ masks and sample order. The independent StandardScaler and Ridge reference
 uses full precision and the original mixed tolerance of 2e-8. A separate
 assertion retains the rounded feature witness. This tests a local process
 boundary and CPU replay, without claiming isolation from the host filesystem.
+
+## U07 four-source predictor
+
+Use the same installed clients, Node 22, and the Methods Octave package with
+its MEX built. Set `NIRS4ALL_METHODS_MATLAB` to that package directory.
+`NIRS4ALL_IO_JS` and `NIRS4ALL_METHODS_JS` are absolute module paths for
+IO public-dataset and Methods with its WASM assets. Use a new fixture
+directory and a matching full Python SDK installation and checkout.
+
+```sh
+export NIRS4ALL_MULTIMODAL_FIXTURE="$(mktemp -d)/u07"
+python bindings/python/tests/qualification/make_multimodal_fixture.py \
+    --sdk-source ../nirs4all --output "$NIRS4ALL_MULTIMODAL_FIXTURE"
+python bindings/python/tests/qualification/check_multimodal_oracle.py \
+    --sdk-source ../nirs4all --directory "$NIRS4ALL_MULTIMODAL_FIXTURE"
+python tests/parity/workflows/raw_u07.py
+```
+
+All four consumers read the same JSON files. The test checks nine malformed
+envelopes and compares the two valid predictions against both the original
+output (absolute tolerance 1e-8) and the independent sklearn computation
+(relative and absolute tolerance 2e-7). Sample IDs must match the input in
+order. Labels include a UTF-8 singleton. Missing and deliberately shifted
+predictions exercise the comparator. Keep the existing fit, cold replay,
+grid selection, archive and schema checks in the individual hosts.

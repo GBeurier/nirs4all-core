@@ -75,10 +75,16 @@ classdef MultimodalPredictor < handle
         function obj = load(value, coreCli)
             if nargin < 2, coreCli = ''; end
             coreCli = nirs4all.nativeCli(coreCli);
-            if ischar(value) && exist(value, 'file') == 2, record = jsondecode(fileread(value)); elseif ischar(value), record = jsondecode(value); else, record = value; end
+            if ischar(value)
+                if exist(value, 'file') == 2, value = fileread(value); end
+                nirs4all.workflowCli(coreCli, 'multimodal-predictor-check', value, struct());
+                record = jsondecode(value);
+            else
+                record = value;
+            end
             fields = {'schema'; 'schema_version'; 'recipe'; 'source_schemas'; 'state'; 'target_names'};
-            if ~isstruct(record) || ~isequal(sort(fieldnames(record)), sort(fields)) || ~strcmp(record.schema, 'nirs4all.multimodal-predictor.v1') || ...
-                record.schema_version ~= 1 || ~isnumeric(record.state) || isempty(record.state) || numel(record.state) > 67108864 || ...
+            if ~isstruct(record) || ~isscalar(record) || ~isequal(sort(fieldnames(record)), sort(fields)) || ~strcmp(record.schema, 'nirs4all.multimodal-predictor.v1') || ...
+                record.schema_version ~= 1 || ~isnumeric(record.state) || ~isvector(record.state) || isempty(record.state) || numel(record.state) > 67108864 || ...
                 any(~isfinite(record.state(:)) | record.state(:) < 0 | record.state(:) > 255 | record.state(:) ~= fix(record.state(:))) || ...
                 ~iscell(record.target_names) || numel(record.target_names) ~= 1 || ~ischar(record.target_names{1}) || isempty(strtrim(record.target_names{1}))
                 error('nirs4all:multimodal', 'Invalid multimodal predictor envelope');
