@@ -175,3 +175,47 @@ def test_workspace_rejects_orphan_chain_after_rehash(tmp_path):
     (root / "workspace.json").write_text(json.dumps(index))
     with pytest.raises(ValueError, match="Invalid SDK SQLite"):
         open_workspace(root)
+
+
+@pytest.mark.skipif(not FIXTURE, reason="native model experiment qualification fixture required")
+def test_snapshot_run_origins_survive_backup_and_new_sdk_ids(tmp_path):
+    import hashlib
+
+    from nirs4all_core import native_workspace
+
+    project = tmp_path / "project"
+    native_workspace(project, "create", project_id="lab")
+    origins = []
+    for name in ("first", "clone"):
+        source = tmp_path / name
+        with save_workspace([FIXTURE], source) as snapshot:
+            [run] = snapshot.runs()
+            run_id = run["native_run_id"]
+            expected = snapshot.experiment(run_id).view
+            index = source / "workspace.json"
+            origin = {
+                "snapshot_sha256": hashlib.sha256(index.read_bytes()).hexdigest(),
+                "sdk_run_id": run["sdk_run_id"],
+                "run_id": run_id,
+                "experiment_sha256": hashlib.sha256((Path(FIXTURE) / "experiment.json").read_bytes()).hexdigest(),
+            }
+            origins.append(origin)
+            receipt = snapshot.copy_run_to_native(run_id, project)
+            assert receipt["result"] == origin
+            assert snapshot.copy_run_to_native(run_id, project) == receipt
+            assert snapshot.query_predictions(run_id)
+            assert hashlib.sha256(index.read_bytes()).hexdigest() == origin["snapshot_sha256"]
+        with pytest.raises(RuntimeError, match="closed"):
+            snapshot.copy_run_to_native(run_id, project)
+
+    assert origins[0]["sdk_run_id"] != origins[1]["sdk_run_id"]
+    backup = tmp_path / "backup"
+    native_workspace(project, "backup", destination=str(backup))
+    catalog = native_workspace(backup, "list", read_only=True)["result"]
+    assert catalog["snapshot_origins"] == origins
+    assert [entry["run_id"] for entry in catalog["runs"]] == [run_id]
+    assert native_workspace(backup, "query", run_id=run_id)["result"] == expected
+    with pytest.raises(RuntimeError, match="snapshot_origin_mismatch"):
+        native_workspace(backup, "import_experiment", artifact=FIXTURE,
+                         snapshot_origin={**origin, "experiment_sha256": "0" * 64})
+    assert native_workspace(backup, "list")["result"] == catalog

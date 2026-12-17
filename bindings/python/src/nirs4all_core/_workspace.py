@@ -91,6 +91,26 @@ class Workspace:
         self._open()
         return self._experiments[run_id]
 
+    def copy_run_to_native(self, run_id: str, destination: str | Path, *, cli: str | Path | None = None) -> dict[str, Any]:
+        """Copy one validated experiment and its SDK origin to an existing native project.
+
+        The source remains a closed snapshot. Other SDK tables and sidecars
+        stay in that snapshot. The receipt identifies the source index and run.
+        """
+        from ._native_workspace import native_workspace
+
+        self._open()
+        record = self._index["runs"][run_id]
+        folder = record["path"]
+        origin = {
+            "snapshot_sha256": self._index_digest,
+            "sdk_run_id": record["sdk_run_id"],
+            "run_id": run_id,
+            "experiment_sha256": self._index["files"][f"{folder}/experiment.json"],
+        }
+        return native_workspace(destination, "import_experiment", cli=cli,
+                                artifact=str(self._snapshot / folder), snapshot_origin=origin)
+
     def query_predictions(self, run_id: str) -> list[dict[str, Any]]:
         """Query the actual SDK relational store and load its Parquet sidecars."""
         self._open()

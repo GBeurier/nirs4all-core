@@ -47,6 +47,7 @@ enum Operation {
     },
     ImportExperiment {
         artifact: PathBuf,
+        snapshot_origin: Option<experiment::SnapshotOrigin>,
     },
     ExportRun {
         run_id: String,
@@ -290,6 +291,17 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
 fn insert(db: &mut Connection, id: &str, kind: &str, metadata: Value) -> Result<i64> {
     identifier(id)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let revision = insert_entry(&tx, id, kind, metadata)?;
+    tx.commit()?;
+    Ok(revision)
+}
+
+fn insert_entry(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    kind: &str,
+    metadata: Value,
+) -> Result<i64> {
     let existing = tx
         .query_row(
             "SELECT revision, kind, metadata FROM entries WHERE id=?1",
@@ -313,9 +325,7 @@ fn insert(db: &mut Connection, id: &str, kind: &str, metadata: Value) -> Result<
         "INSERT INTO entries(id,kind,metadata) VALUES(?1,?2,?3)",
         params![id, kind, metadata.to_string()],
     )?;
-    let revision = tx.last_insert_rowid();
-    tx.commit()?;
-    Ok(revision)
+    Ok(tx.last_insert_rowid())
 }
 
 fn append(
@@ -399,6 +409,8 @@ struct Catalog {
     recipes: Vec<Value>,
     runs: Vec<Value>,
     unavailable: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    snapshot_origins: Vec<Value>,
 }
 
 fn list(db: &Connection) -> Result<Catalog> {
@@ -407,12 +419,14 @@ fn list(db: &Connection) -> Result<Catalog> {
     let mut recipes = Vec::new();
     let mut runs = Vec::new();
     let mut unavailable = Vec::new();
+    let mut snapshot_origins = Vec::new();
     while let Some(row) = rows.next()? {
         let value = serde_json::from_str::<Value>(&row.get::<_, String>(1)?)?;
         match row.get::<_, String>(0)?.as_str() {
             "recipe" => recipes.push(value),
             "run" => runs.push(value),
             "external" => unavailable.push(value),
+            "snapshot_origin" => snapshot_origins.push(value),
             _ => return Err("unsupported_entry".into()),
         }
     }
@@ -420,6 +434,7 @@ fn list(db: &Connection) -> Result<Catalog> {
         recipes,
         runs,
         unavailable,
+        snapshot_origins,
     })
 }
 
@@ -521,9 +536,14 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             backup(root, db, &destination)?;
             Value::Null
         }
-        ImportExperiment { artifact } => {
-            revision = experiment::import(&mut db, root, &artifact)?;
-            Value::Null
+        ImportExperiment {
+            artifact,
+            snapshot_origin,
+        } => {
+            let (committed, receipt) =
+                experiment::import(&mut db, root, &artifact, snapshot_origin)?;
+            revision = committed;
+            receipt
         }
         ExportRun {
             run_id,

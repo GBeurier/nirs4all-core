@@ -70,7 +70,7 @@ does not establish rollback. Retry the identical append or list the catalog.
 | create | `project_id`. Requires an absent directory under an existing parent. Starts at revision zero. |
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
-| import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. |
+| import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Return the checked experiment view or verify the stored multimodal digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
@@ -144,9 +144,35 @@ projection alone, including the native manifest, score set and prediction
 rows. Dataset and task display labels remain unattested. A missing model
 is valid history. Workspace prediction returns `model_not_retained` or
 `export_experiment_for_replay`. Open a restored experiment with the
-existing host reader for supported archive actions. No SQLite v5 UUIDs,
-project memberships or other SDK sidecars are imported by this operation.
+existing host reader for supported archive actions. The directory alone
+contains no source SDK run UUID, project memberships or SDK sidecars.
 A changed set of members at an existing ID is a conflict.
+
+### Preserve the source SDK run ID
+
+With the Python SDK installed, use the existing snapshot reader to validate
+the SQLite and Parquet projection. Select one run from a closed
+`nirs4all.workspace.v1` snapshot and an existing native destination.
+
+```python
+from nirs4all_core import open_workspace
+
+with open_workspace("source-snapshot") as source:
+    run_id = source.runs()[0]["native_run_id"]
+    receipt = source.copy_run_to_native(run_id, "fruit")
+origins = native_workspace("fruit", "list", read_only=True)["result"]["snapshot_origins"]
+assert receipt["result"] in origins
+```
+
+The reader supplies the SHA-256 of `workspace.json` as `snapshot_sha256`,
+the original `sdk_run_id`, native `run_id` and SHA-256 of `experiment.json`
+as `experiment_sha256`. Core verifies the native ID and experiment digest.
+The source index and SDK ID are host assertions. A direct CLI declaration
+does not attest the SDK projection. The run and mapping commit together.
+Two snapshots with different SDK IDs can refer to the same experiment.
+Reusing a source digest and SDK ID for a different run fails. A backup
+retains the mappings. Exporting one experiment omits them. Keep the
+original snapshot for all other SDK records.
 
 ## Private backup and opaque state
 

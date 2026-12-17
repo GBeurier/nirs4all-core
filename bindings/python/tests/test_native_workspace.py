@@ -297,3 +297,45 @@ def test_unknown_run_profile_never_exports_an_incomplete_backup(tmp_path):
     with pytest.raises(RuntimeError, match="unsupported_run_profile"):
         native_workspace(root, "backup", destination=str(tmp_path / "saved"))
     assert not (tmp_path / "saved").exists()
+
+
+def test_snapshot_identity_conflict_rolls_back_new_run(tmp_path):
+    from nirs4all_core._results import save_experiment
+    from nirs4all_core._workflow import run
+    from test_workflow_native import fixture
+
+    root = tmp_path / "workspace"
+    native_workspace(root, "create", project_id="lab")
+    source = {"snapshot_sha256": "a" * 64, "sdk_run_id": "sdk.1"}
+    for index in (1, 2):
+        run_id = f"run:copy:{index}"
+        triple = tmp_path / f"triple{index}"
+        run(
+            fixture(),
+            archive=tmp_path / f"model{index}.n4a",
+            results_directory=triple,
+            run_id=run_id,
+        )
+        manifest = json.loads((triple / "manifest.json").read_bytes())
+        artifact = tmp_path / f"experiment{index}"
+        save_experiment(
+            triple,
+            artifact,
+            run_id=run_id,
+            winner_variant_id=manifest["selected_variant_id"],
+        )
+        origin = {
+            **source,
+            "run_id": run_id,
+            "experiment_sha256": hashlib.sha256(
+                (artifact / "experiment.json").read_bytes()
+            ).hexdigest(),
+        }
+        request = {"artifact": str(artifact), "snapshot_origin": origin}
+        if index == 1:
+            native_workspace(root, "import_experiment", **request)
+            before = native_workspace(root, "list")
+        else:
+            with pytest.raises(RuntimeError, match="identity_conflict"):
+                native_workspace(root, "import_experiment", **request)
+            assert native_workspace(root, "list") == before

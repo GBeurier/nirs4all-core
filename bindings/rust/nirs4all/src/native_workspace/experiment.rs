@@ -1,11 +1,12 @@
 //! Keep the owner's closed experiment as a set of immutable members.
 //! Only the original checked result view is needed for routine queries.
 use super::{
-    digest, identifier, insert, outside_workspace, parent_directory, publish_file, reference,
-    Result,
+    digest, identifier, insert_entry, is_digest, outside_workspace, parent_directory, publish_file,
+    reference, Result,
 };
 use crate::results::{open_experiment_results, regular_file, RESULT_FILES};
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -23,7 +24,23 @@ fn members(with_model: bool) -> impl Iterator<Item = String> {
         .chain(RESULT_FILES.map(|name| format!("results/{name}")))
 }
 
-pub(super) fn import(db: &mut Connection, root: &Path, source: &Path) -> Result<i64> {
+/// The snapshot reader attests the source mapping. Core verifies the selected
+/// native run and index independently before storing the association.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SnapshotOrigin {
+    snapshot_sha256: String,
+    sdk_run_id: String,
+    run_id: String,
+    experiment_sha256: String,
+}
+
+pub(super) fn import(
+    db: &mut Connection,
+    root: &Path,
+    source: &Path,
+    origin: Option<SnapshotOrigin>,
+) -> Result<(i64, Value)> {
     regular_file(&source.join(INDEX))?;
     let index = fs::read(source.join(INDEX))?;
     let declared: Value = serde_json::from_slice(&index)?;
@@ -49,6 +66,15 @@ pub(super) fn import(db: &mut Connection, root: &Path, source: &Path) -> Result<
     let verified = open_experiment_results(stage.path())?;
     identifier(&verified.run_id)?;
     let index_hash = digest(&index);
+    if let Some(origin) = &origin {
+        identifier(&origin.sdk_run_id)?;
+        if !is_digest(&origin.snapshot_sha256)
+            || origin.run_id != verified.run_id
+            || origin.experiment_sha256 != index_hash
+        {
+            return Err("snapshot_origin_mismatch".into());
+        }
+    }
     let mut inventory = json!({});
     for (name, file) in files {
         let hash = match name.as_str() {
@@ -64,8 +90,9 @@ pub(super) fn import(db: &mut Connection, root: &Path, source: &Path) -> Result<
         publish_file(file, &objects.join(hash), hash, true)?;
         inventory[name] = json!({"sha256":hash});
     }
-    insert(
-        db,
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut revision = insert_entry(
+        &tx,
         &verified.run_id,
         "run",
         json!({
@@ -77,7 +104,17 @@ pub(super) fn import(db: &mut Connection, root: &Path, source: &Path) -> Result<
             } else { "native_results" },
             "unattested_display_fields": ["dataset", "task_type"]
         }),
-    )
+    )?;
+    let mut receipt = Value::Null;
+    if let Some(origin) = origin {
+        // Slashes are excluded from user IDs. One source key always resolves
+        // to the same run, even if a later copy receives a fresh SDK UUID.
+        let key = format!("snapshot/{}/{}", origin.snapshot_sha256, origin.sdk_run_id);
+        receipt = serde_json::to_value(origin)?;
+        revision = insert_entry(&tx, &key, "snapshot_origin", receipt.clone())?;
+    }
+    tx.commit()?;
+    Ok((revision, receipt))
 }
 
 pub(super) fn query(root: &Path, entry: &Value) -> Result<Value> {
