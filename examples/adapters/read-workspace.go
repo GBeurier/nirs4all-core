@@ -12,6 +12,7 @@ import (
 
 var usage = errors.New(`Usage: read-workspace PROJECT [RUN_ID [--plan]]
        read-workspace --portable RECIPE DATA
+       read-workspace --portable-yaml RECIPE DATA
        read-workspace --fit RUN_ID TRAIN PIPELINE POLICIES DESTINATION
        read-workspace --load MODEL
        read-workspace --predict RUN_ID MODEL DATA
@@ -66,7 +67,7 @@ func inspect(args []string) (json.RawMessage, error) {
 	return data, nil
 }
 
-func execute(command, runID string, files map[string]string) (json.RawMessage, error) {
+func execute(command, runID string, files map[string]string, options ...string) (json.RawMessage, error) {
 	library := os.Getenv("N4M_LIBRARY_PATH")
 	if library == "" {
 		return nil, errors.New("set N4M_LIBRARY_PATH for native execution")
@@ -86,7 +87,7 @@ func execute(command, runID string, files map[string]string) (json.RawMessage, e
 	} else {
 		args = append(args, "--run-id", runID)
 	}
-	return invoke(request, args...)
+	return invoke(request, append(args, options...)...)
 }
 
 func save(command, runID, destination string, files map[string]string) (json.RawMessage, error) {
@@ -102,6 +103,8 @@ func run(args []string) (json.RawMessage, error) {
 	switch {
 	case len(args) == 3 && args[0] == "--portable":
 		return execute("portable-pipeline-run", "", map[string]string{"definition": args[1], "dataset": args[2]})
+	case len(args) == 3 && args[0] == "--portable-yaml":
+		return execute("portable-pipeline-run", "", map[string]string{"dataset": args[2]}, "--definition-yaml", args[1])
 	case len(args) == 6 && args[0] == "--fit":
 		return save("native-multimodal-run", args[1], args[5], map[string]string{
 			"dataset": args[2], "pipeline": args[3], "source_policies": args[4],

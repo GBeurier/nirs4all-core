@@ -194,8 +194,10 @@ fn options(
         | "native-multimodal-load"
         | "native-multimodal-predict"
         | "native-multimodal-retrain" => &["input", "output", "methods-library", "run-id"],
-        "portable-pipeline-expand" | "portable-pipeline-plan" => &["input", "output"],
-        "portable-pipeline-run" => &["input", "output", "methods-library"],
+        "portable-pipeline-expand" | "portable-pipeline-plan" => {
+            &["input", "output", "definition-yaml"]
+        }
+        "portable-pipeline-run" => &["input", "output", "methods-library", "definition-yaml"],
         "pipeline-run" | "pipeline-load" | "pipeline-predict" | "pipeline-retrain" => {
             &["input", "output", "source-id", "methods-library", "run-id"]
         }
@@ -802,8 +804,26 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
         command,
         "portable-pipeline-expand" | "portable-pipeline-plan" | "portable-pipeline-run"
     ) {
-        let record: Value =
+        let mut record: Value =
             serde_json::from_str(&read_json_transport(Path::new(required(values, "input")?))?)?;
+        if let Some(path) = values.get("definition-yaml") {
+            let request = record
+                .as_object_mut()
+                .ok_or("expected a portable request object")?;
+            if request.contains_key("definition") {
+                return Err("cannot combine definition with --definition-yaml".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let source = std::fs::read_to_string(path)
+                    .map_err(|error| format!("cannot read --definition-yaml as UTF-8: {error}"))?;
+                let definition = crate::portable_execution::decode_definition(&source)
+                    .map_err(|error| format!("invalid --definition-yaml: {error}"))?;
+                request.insert("definition".into(), definition);
+            }
+            #[cfg(target_arch = "wasm32")]
+            return Err(format!("--definition-yaml requires a native host: {path:?}").into());
+        }
         let result = if command == "portable-pipeline-expand" {
             crate::portable_execution::expand(&record)?
         } else if command == "portable-pipeline-plan" {
@@ -2322,6 +2342,68 @@ mod tests {
             let mut value = envelope.clone();
             value[field] = invalid;
             assert!(check_multimodal_predictor(&value.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn portable_yaml_definition_is_explicit_and_exclusive() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("request.yaml");
+        let recipe = directory.path().join("recipe.json");
+        let output = directory.path().join("result");
+        let invoke = |command: &str| {
+            execute_archive_command([
+                command.into(),
+                "--input".into(),
+                input.clone().into_os_string(),
+                "--definition-yaml".into(),
+                recipe.clone().into_os_string(),
+                "--output".into(),
+                output.clone().into_os_string(),
+            ])
+        };
+        let definition = json!({"name":"protéine","pipeline":[{"model":{"class":"n4m.PLS"}}]});
+        let request = json!({"schema_version":1,"definition":definition});
+        std::fs::write(&input, r#"{"schema_version":1}"#).unwrap();
+        std::fs::write(
+            &recipe,
+            "name: protéine\npipeline:\n  - model: {class: n4m.PLS}",
+        )
+        .unwrap();
+        for (command, expected) in [
+            (
+                "portable-pipeline-plan",
+                crate::portable_execution::plan(&request),
+            ),
+            (
+                "portable-pipeline-expand",
+                crate::portable_execution::expand(&request),
+            ),
+        ] {
+            invoke(command).unwrap();
+            let actual: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+            assert_eq!(actual, expected.unwrap());
+            std::fs::remove_file(&output).unwrap();
+        }
+        for value in [Value::Null, definition] {
+            std::fs::write(
+                &input,
+                json!({"schema_version":1,"definition":value}).to_string(),
+            )
+            .unwrap();
+            let error = invoke("portable-pipeline-run").unwrap_err().to_string();
+            assert!(error.contains("cannot combine definition"), "{error}");
+            assert!(!output.exists());
+        }
+        std::fs::write(&input, r#"{"schema_version":1}"#).unwrap();
+        for (bytes, reason) in [
+            (b"pipeline: [".as_slice(), "invalid --definition-yaml"),
+            (&[0xff], "UTF-8"),
+        ] {
+            std::fs::write(&recipe, bytes).unwrap();
+            let error = invoke("portable-pipeline-plan").unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(!output.exists());
         }
     }
 

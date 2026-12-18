@@ -26,6 +26,14 @@ def dense(root, call):
     )
     recipe = PARITY.parents[1] / expected["fixture"]
     result = call("--portable", recipe, "dense.json")
+    assert call("--portable-yaml", recipe.with_suffix(".yaml"), "dense.json") == result
+    (root / "broken.recipe").write_text("pipeline: [")
+    call(
+        "--portable-yaml",
+        "broken.recipe",
+        "dense.json",
+        refuse="invalid --definition-yaml",
+    )
     assert result["split"] == expected["split"]
     assert result["identities"]["sample_ids"] == ids
     assert result["identities"]["metadata"] == metadata
@@ -49,7 +57,7 @@ def dense(root, call):
         )
     assert result["selected"] in result["variants"]
     assert result["selected"]["n_components"] == expected["selected"]["n_components"]
-    print("Go L1 passed for the shared PLS sweep, split identities and winner")
+    print("Go L1 passed for JSON and YAML, split identities, PLS sweep and winner")
 
 
 def ragged(root, call):
