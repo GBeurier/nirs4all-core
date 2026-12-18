@@ -683,6 +683,8 @@ export type { N4aBytes, N4aChunkStream, N4aContainerView, N4aMemberBytes, N4aMem
 export { predictMultimodalArchive } from './multimodal-archive.js';
 
 export { openWorkspace } from './workspace.js';
+export { nativeWorkspace, nativeWorkspaceCapabilities } from './native-workspace.js';
+export type { NativeWorkspaceOptions, NativeWorkspaceResponse, NativeWorkspaceCapabilities } from './native-workspace.js';
 export type { WorkspaceSnapshot } from './workspace.js';
 export {
   openProcedureChartResults, replayProcedureCharts, reproduceProcedureChartResults,

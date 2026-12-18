@@ -69,6 +69,8 @@ test('public V1 WASM surface exports expected names', () => {
       'runMultimodal',
       'runPipeline',
       'openWorkspace',
+      'nativeWorkspace',
+      'nativeWorkspaceCapabilities',
       'openProcedureChartResults',
       'replayProcedureCharts',
       'reproduceProcedureChartResults',

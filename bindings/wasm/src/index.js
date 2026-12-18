@@ -387,6 +387,7 @@ export { inspectN4aContainer, N4aInspectionSession } from './n4a-inspection.js';
 export { predictMultimodalArchive } from './multimodal-archive.js';
 
 export { openWorkspace } from './workspace.js';
+export { nativeWorkspace, nativeWorkspaceCapabilities } from './native-workspace.js';
 export {
   openProcedureChartResults, replayProcedureCharts, reproduceProcedureChartResults,
   runProcedureCharts, sealProcedureChartResults, validateProcedureChartRecord,

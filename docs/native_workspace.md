@@ -54,6 +54,33 @@ Keep the original JSON for lossless exchange. R exposes it as
 `attr(response, "native_json")`. Octave exposes the second output. Re-encoding
 decoded host arrays can change singleton dimensions and integer precision.
 
+### Node and browser access
+
+The npm package exposes the same local CLI in Node. Pass a trusted operation
+object or its exact JSON text. The latter preserves numeric types in recipes
+and large integers in imported owner records. Catalog access defaults to
+read-only. Use `{ readOnly: false }` for a write. Export, restore and predict
+can have effects outside the catalog even during read-only access. Choose
+local paths and actions in the host, never from untrusted input.
+
+```js
+import { nativeWorkspace, nativeWorkspaceCapabilities } from 'nirs4all';
+
+const caps = await nativeWorkspaceCapabilities();
+if (!caps.operations.query?.read_only) throw new Error('Read-only query required');
+const view = await nativeWorkspace('fruit', { name: 'list' });
+const receipt = await nativeWorkspace('fruit', { name: 'query', run_id: 'batch.1' },
+  { expectedRevision: view.revision });
+const exact = receipt.toNativeJSON();
+```
+
+Set `cli` in the options to select a local Core executable. Pass
+`methodsLibrary` explicitly when predicting. A browser can open the members
+of a closed experiment extracted by `export_run` with `openExperiment`,
+or a legacy SDK snapshot with `openWorkspace`. These WASM readers do not
+open a live native catalog. They validate the supplied projection, and
+only an explicit prediction call uses Methods.
+
 ## Discover workspace operations
 
 Run `nirs4all-core-archive workspace-capabilities` without any project,

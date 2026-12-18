@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { openWorkspace } from '../src/workspace.js';
+import { nativeWorkspace } from '../src/native-workspace.js';
+import { openExperiment } from '../src/result-view.js';
 const fixture = process.env.NIRS4ALL_WORKSPACE_FIXTURE;
 
 test('SDK SQLite/Parquet workspace snapshot queries native results and exports fit-free lifecycle', { skip: !fixture }, async () => {
@@ -29,6 +32,11 @@ test('SDK SQLite/Parquet workspace snapshot queries native results and exports f
         cols: data.x[0].length, sampleIds: data.sample_ids }, { methods });
       assert.deepEqual(result.sampleIds, data.sample_ids);
       assert.equal(result.rows, data.x.length);
+      if (process.env.NIRS4ALL_WORKSPACE_PREDICT_ORACLE) {
+        const expected = JSON.parse(fs.readFileSync(process.env.NIRS4ALL_WORKSPACE_PREDICT_ORACLE)).y_pred.flat();
+        assert.equal(result.data.length, expected.length);
+        result.data.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) <= 1e-8));
+      }
     } finally { module.ccall = original; }
   }
   const snapshot = workspace.export();
@@ -42,6 +50,37 @@ test('SDK SQLite/Parquet workspace snapshot queries native results and exports f
   assert.throws(() => workspace.export(), /closed/);
   const bad = JSON.parse(indexBytes); bad.files['../escape'] = bad.files['store.sqlite'];
   await assert.rejects(openWorkspace(new TextEncoder().encode(JSON.stringify(bad)), snapshot.members), /member path/);
+});
+
+test('a relocated native project exports the same closed experiment for WASM', {
+  skip: !fixture || !process.env.NIRS4ALL_CORE_CLI,
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'experiment-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, 'project'), backup = path.join(dir, 'backup'), output = path.join(dir, 'export');
+  const index = JSON.parse(fs.readFileSync(path.join(fixture, 'workspace.json')));
+  const [run] = Object.keys(index.runs);
+  const prefix = index.runs[run].path + '/';
+  const artifact = path.join(fixture, prefix);
+  const created = await nativeWorkspace(source, { name: 'create', project_id: 'orchard' }, { readOnly: false });
+  await nativeWorkspace(source, { name: 'import_experiment', artifact }, { readOnly: false, expectedRevision: created.revision });
+  const catalog = await nativeWorkspace(source, { name: 'list' });
+  const pinned = { expectedRevision: catalog.revision };
+  await nativeWorkspace(source, { name: 'backup', destination: backup }, pinned);
+  fs.rmSync(source, { recursive: true });
+  const query = await nativeWorkspace(backup, { name: 'query', run_id: run }, pinned);
+  assert.equal(query.workspace_id, created.workspace_id);
+  await nativeWorkspace(backup, { name: 'export_run', run_id: run, destination: output }, pinned);
+  const members = {};
+  for (const name of Object.keys(index.files).filter(key => key.startsWith(prefix))) {
+    const file = name.slice(prefix.length);
+    members[file] = fs.readFileSync(path.join(output, file));
+    assert.deepEqual(members[file], fs.readFileSync(path.join(fixture, name)));
+  }
+  const opened = await openExperiment(members['experiment.json'], members);
+  assert.equal(opened.runId, run);
+  assert.deepEqual(opened.predictions(), query.result.predictions);
+  assert.deepEqual(opened.compare().map(({ isWinner, ...row }) => row), query.result.score_set.reports);
 });
 
 test('workspace retains __proto__ member bytes and rejects unlisted journals', { skip: !fixture }, async () => {
