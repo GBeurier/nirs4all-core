@@ -696,12 +696,11 @@ fn project_native_archive(
         || output.output_order != OutputOrder::TargetOrder
         || output.target_space != "raw"
         || output.target_names.is_empty()
-        || output.target_names.len() > 256
         || unique_target_names.len() != output.target_names.len()
         || output
             .target_names
             .iter()
-            .any(|name| name.is_empty() || name.len() > 128 || name.chars().any(char::is_control))
+            .any(|name| name.is_empty() || name.chars().any(char::is_control))
     {
         return refuse("output binding is outside multi-target regression replay");
     }

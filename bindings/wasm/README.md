@@ -304,7 +304,23 @@ code. The old physical payload writer is removed; existing Package2/3 semantic
 reader/replay names remain. Core retains RAW Methods state bytes, signed package
 bindings and explicit runtime controller trust; it does not reinterpret one
 state family as another. `replayMethodsArchiveV2` remains the separate closed
-N4MM execution surface.
+N4MM execution surface. It preserves the exact ordered target labels from
+the validated output binding, including names longer than 128 bytes.
+Labels must be nonempty, distinct and free of control characters.
+
+To exercise ZIP64 streaming with the exact bytes verified by Rust and
+Python, run these commands from the Core checkout after building the WASM
+bridge. The Rust test creates a new file with 65,536 tiny payloads.
+
+```sh
+scratch=$(mktemp -d)
+NIRS4ALL_N4A_ZIP64_OUTPUT="$scratch/many.n4a" cargo test --locked -p nirs4all \
+  --test n4a_unbounded sixty_five_thousand_tiny_members_use_a_real_zip64_directory
+NIRS4ALL_N4A_ZIP64_FIXTURE="$scratch/many.n4a" NIRS4ALL_REQUIRE_CORE_N4A=1 \
+  node --test --test-name-pattern 'shared ZIP64 fixture' bindings/wasm/tests/n4a-storage.test.js
+rm "$scratch/many.n4a"
+rmdir "$scratch"
+```
 
 This transport supports a complete captured ensemble, including its learned
 meta-model. It does not claim the canonical U07 N-D encoders or the same-DAG

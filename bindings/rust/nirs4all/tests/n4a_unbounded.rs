@@ -126,6 +126,15 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+
+    // Optionally share these exact independently verified bytes with the
+    // positional WASM reader, without checking a binary fixture into Git.
+    if let Some(output) = std::env::var_os("NIRS4ALL_N4A_ZIP64_OUTPUT") {
+        std::fs::File::create_new(output)
+            .unwrap()
+            .write_all(&bytes)
+            .unwrap();
+    }
 }
 
 /// Deterministic bytes that never exist in memory as a whole.
