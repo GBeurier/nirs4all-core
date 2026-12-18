@@ -186,7 +186,7 @@ paths. Every `n4a-*` command accepts `--memory-budget-bytes <decimal u64>`.
 - The JS portable runner, its coefficient DTOs and execution exports are retired.
   Original source/tests remain non-executable historical references under
   `tests/parity/reference/core-js-runner/`; no compatibility replay is provided.
-- [`runBrowserPortablePipeline`](../bindings/wasm/README.md#evaluate-a-portable-regression-recipe)
+- [`runBrowserPortablePipeline`](https://github.com/GBeurier/nirs4all-core/blob/main/bindings/wasm/README.md#evaluate-a-portable-regression-recipe)
   evaluates the dense Core regression profile over IO, DAG-ML and Methods WASM.
   The result contains per-candidate evidence and the selection decision.
   Use the native workflow entrypoints for persistence and replay.

@@ -60,6 +60,8 @@ retain their actual commands, exits, dependency identities and limits. Native
 Windows coverage must use actual Windows artifacts; a WSL ELF process is Linux
 evidence. Current hosted workflows build Windows wheels and run their package
 smokes. A Windows package smoke does not establish full scientific parity.
+Use the [cross-language results](PARITY.md#cross-language-results-for-core-09)
+to identify the directed workflows to repeat on the assembled cohort.
 
 Since Core 0.5.0, the historical machine-specific local receipt is no longer a
 publication prerequisite. `qualification/policy.json`,

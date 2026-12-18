@@ -102,6 +102,7 @@ README
 
 ARCHITECTURE
 BINDINGS
+METHODS_RUNTIME
 CAPABILITIES
 EXECUTION_PROFILES
 CLASSIC_ML_JS
@@ -118,8 +119,24 @@ N4A_COMPATIBILITY
 native_pipeline_contract
 native_multimodal_contract
 browser-native-pipeline
+native_workspace
+python_provider
+r_provider
+n4a_native_actions
 WORKSPACE_BROWSER_TRANSPORT
 workspace-session-bridge
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Archive contracts
+
+contracts/n4a-container-v1/README
+contracts/archive-v1/README
+contracts/archive-v1/THREAT_MODEL
+contracts/archive-v2/README
+contracts/archive-v2/THREAT_MODEL
+contracts/archive-v3/README
 ```
 
 ```{toctree}

@@ -90,8 +90,10 @@ capability as unavailable instead of shipping a fake local implementation. See
 
 ## Native pipelines and workspace guides
 
-See [native project history](docs/native_workspace.md) for the append-only CPU
+See [native project history](docs/native_workspace.md) for the native CPU
 workspace, the shared client test and its compatibility limits.
+The [cross-language results](docs/PARITY.md#cross-language-results-for-core-09)
+list the tested producers, readers and operations for each artifact.
 
 Core 0.4.4 adds separately qualified [native CPU pipelines](docs/native_pipeline_contract.md),
 [native multimodal workflows](docs/native_multimodal_contract.md) and

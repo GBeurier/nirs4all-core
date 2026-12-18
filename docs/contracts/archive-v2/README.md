@@ -89,7 +89,7 @@ owner `dag-ml`, format 1, and semantic profile
 wrapper contains one bounded native N4MF state and the selected recipe/raw source
 schemas. The nonempty union now spans N4MM, RolePipeline and complete multimodal
 families; IDs/paths remain globally unique. Pure composite archives require no
-N4MM placeholder. See [the complete contract](../../MULTIMODAL_METHODS_CONTRACT.md)
+N4MM placeholder. See [the original DAG-ML predictor contract](https://github.com/GBeurier/dag-ml/blob/efc6d07389c161321d07d378f54f2c05a8003cf3/docs/MULTIMODAL_METHODS_CONTRACT.md)
 for source identity, replay trust and actual-host qualification.
 
 `payloads.methods.role_pipelines` is optional and absent on N4MM-only exports.

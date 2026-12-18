@@ -75,4 +75,4 @@ Use the paired Core CLI with R and Octave. Their JSON loaders call
 `multimodal-predictor-check --input predictor.json` before host decoding.
 This command checks the wire envelope only. Methods handles fitted state and
 IO handles input compatibility. An already decoded host value cannot recover
-lost wire dimensions. See the [shared U07 checks](../tests/parity/workflows/README.md).
+lost wire dimensions. See the [shared U07 checks](https://github.com/GBeurier/nirs4all-core/blob/main/tests/parity/workflows/README.md).

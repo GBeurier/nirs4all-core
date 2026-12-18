@@ -3,9 +3,52 @@
 `nirs4all-core` needs parity gates because it is intended to become the portable
 core behind multiple host-language APIs.
 
+## Cross-language results for Core 0.9
+
+These results cover installed Linux x86-64 candidates on WSL2. The cohort
+includes the Python SDK 1.8, R product 0.10, DAG-ML 0.11, IO 0.6.1 and Methods
+1.10. The clients used a native CPU runtime except where WASM is specified.
+Run the [installed workflow tests](https://github.com/GBeurier/nirs4all-core/blob/main/tests/parity/workflows/README.md)
+to check an installation. The workflow report includes the fixture hashes
+and every required combination of host, operation, case and outcome.
+
+| What the producer saves | Who can read it in this test | What the test checks |
+|---|---|---|
+| Four-source U07 predictor JSON from Core Python | Core Python, R, Octave and Node with Methods WASM | Each reader predicts from two valid artifacts and rejects nine malformed artifacts. The oracle checks 12 independent rows after training on 36. |
+| U07 search results from the Python SDK and Core Python | Core replays both predictors | Each producer evaluates eight candidates over three grouped folds. The oracle checks out-of-fold RMSE, the selected candidate, one final refit and held-out predictions. |
+| Native multimodal regression JSON from each of Core Python, R, Octave and Node | Each of the four clients, including the producer | Standardization and Ridge with two masked targets. The reference checks identities, folds, masks, scores and predictions against an independent fit. |
+| Native multimodal classification JSON from the same four clients | Each of the four clients, including the producer | One-component PLS-LDA with a binary and a three-class target. The oracle checks votes, balanced-accuracy selection and scores on observed labels. |
+
+Both multimodal profiles combine spectra, irregular kinetics and explicit
+absence indicators. For **each** profile the four fits yield 16 producer
+and reader pairs. Each pair predicts on the original and an unseen cohort
+and explicitly retrains. Six queries and two additional predictions from
+the R workspace record bring the total to 60 observations per profile.
+Together with U07 this gives **166 observations**, including 36 expected
+refusals. The Python SDK re-exports Core's `run_multimodal`. Its generic
+`MultimodalClassifier` has separate admission rules.
+
+### Other tested operations
+
+| Artifact or interface | Tested direction and boundary |
+|---|---|
+| [Native workspace](native_workspace.md) | Python creates the project, R appends and backs it up, Octave restores it. Octave, Node and Go query both runs. |
+| SDK Store v5 | R copies a closed store. Octave refuses native prediction on the opaque copy and restores matching SQL rows and sidecars from backup. |
+| Dense JSON and YAML | R, Octave, Node and Chromium consume four paired definitions. Python, R, Node and Octave refuse duplicate split keys. |
+| [Native .n4a actions](n4a_native_actions.md) | Native Rust exchanges a standardized two-target Ridge model with WASM in Node and separately in Chromium 160. Both directions cover fresh prediction and explicit retraining. A separate Chromium probe observed zero estimator fits across four cold prediction sessions. |
+| PLS | Python replays a DAG-ML 0.3.23 package preserved inside a current V1 container. Calibration uses a separate fresh model. R replays N4ME and role PLS Package V2/V3 with Python absent from PATH. |
+| Go 1.22 | A CLI client runs a JSON and YAML PLS sweep, fits ragged regression, moves the export and predicts twice in new processes before explicit retraining. |
+| Python SDK mixed processes | Trusted Python and R workers train a nested regression ensemble using out-of-fold features. The SDK backs it up and predicts in new processes. A separate graph uses Python 3.11 and 3.12 with R 4.3.3. Replay requires the approved environments and host state. |
+
+Use the [capability matrix](CAPABILITIES.md) for supported operations and
+the [release checks](RELEASE.md) for distribution requirements. These
+results are specific to the listed directions. They do not establish native
+Windows, macOS or licensed MATLAB parity, browser access to the native
+project database, or transfer of arbitrary host estimators to WASM.
+
 ## Tiers
 
-The [catalog runner](../tests/parity/catalog/README.md) compares public
+The [catalog runner](https://github.com/GBeurier/nirs4all-core/blob/main/tests/parity/catalog/README.md) compares public
 workflows with same-host bindings in Rust, Python, R, Octave and Chromium.
 Core 0.8 lowers manifest roles and gathers named operands on each effective
 training population. DAG-ML owns the split, OOF joins and refit. Two AOM
