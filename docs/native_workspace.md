@@ -255,6 +255,41 @@ DAG derives the score facet again from the pair. The exported score file
 is available for independent inspection. No local installation is required
 for either operation.
 
+### Bind installations before training
+
+Use the original signed DAG request file. Supply a separate, trusted
+`nirs4all.runtime-bind-training.v1` document containing `requirements`
+(one node, runtime and independently approved inventory digest per node)
+and `installations` (one private candidate per distinct runtime and digest).
+DAG validates the request and projects all training nodes. Core checks
+coverage, rejects conflicting assignments within a controller and measures
+the local files without launching workers. Training may require more
+nodes than the exported predictor.
+
+```python
+from nirs4all_core import bind_training_runtimes
+
+binding = bind_training_runtimes("training.json", {
+    "schema": "nirs4all.runtime-bind-training.v1",
+    "requirements": approved_requirements,
+    "installations": candidates,
+})
+assert binding["training_request_fingerprint"] == approved_request_fingerprint
+for node, index in binding["installation_indices"].items():
+    print(node, binding["controllers"][node]["controller_id"], index)
+```
+
+The same operation is available as `runtime-bind-training --training-request
+training.json --input local.json`, `nirs4all_bind_training_runtimes` in R and
+`nirs4all.bindTrainingRuntimes` in Octave. The response schema is
+`nirs4all.training-bindings.v1`. Its indices are zero-based in every host.
+Use them only with the same candidate array and immutable installations.
+The receipt carries no executable paths. The host still approves launchers
+and must check controller versions, capabilities and codecs before use.
+For `import_training`, retain the requirements and inventories of the
+predictor nodes. Use `verify_installations` against that retained record
+for subsequent replay.
+
 ### Inspect and restore a managed run
 
 Call `plan_installations` with `read_only=True` and the run ID. It groups

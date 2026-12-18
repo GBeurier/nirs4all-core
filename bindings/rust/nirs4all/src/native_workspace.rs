@@ -2,6 +2,7 @@
 //! executable paths. Only an explicit native prediction may load Methods.
 mod experiment;
 mod installation;
+pub(crate) use installation::bind_training;
 mod predictions;
 pub(crate) mod resolution;
 mod sdk_v5;

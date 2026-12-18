@@ -85,6 +85,7 @@ fn options(
             | "stack-export-affine"
             | "workspace"
             | "workspace-capabilities"
+            | "runtime-bind-training"
             | "runtime-inventory"
             | "runtime-restore"
             | "runtime-resolve-python"
@@ -135,6 +136,7 @@ fn options(
             "wheelhouse",
             "restore-inventory-sha256",
         ],
+        "runtime-bind-training" => &["input", "output", "training-request"],
         "runtime-inventory" => &["input", "output"],
         "workspace" => &["workspace", "input", "output", "methods-library"],
         "experiment-open" => &["input", "output"],
@@ -761,6 +763,15 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
                 )?,
             );
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if command == "runtime-bind-training" {
+        let input = read_json_transport(Path::new(required(values, "input")?))?;
+        let request = read_json_transport(Path::new(required(values, "training-request")?))?;
+        return emit_json(
+            values,
+            &crate::native_workspace::bind_training(&request, &input)?,
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     if command == "runtime-inventory" {

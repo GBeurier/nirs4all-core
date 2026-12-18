@@ -175,20 +175,27 @@ fn groups(entry: &Value) -> Result<Groups> {
         return Err("unsupported_runtime_profile".into());
     }
     let requirements: Vec<Requirement> = serde_json::from_value(entry["requirements"].clone())?;
+    group_requirements(&requirements, &entry["controllers"])
+}
+
+fn group_requirements(requirements: &[Requirement], controllers: &Value) -> Result<Groups> {
     let mut wanted = BTreeMap::<_, Vec<_>>::new();
     let mut bindings = BTreeMap::new();
     for requirement in requirements {
-        let controller = entry["controllers"][&requirement.node]["controller_id"]
+        let controller = controllers[&requirement.node]["controller_id"]
             .as_str()
             .ok_or("missing_controller_binding")?;
-        let key = (requirement.runtime, requirement.lock_sha256);
+        let key = (requirement.runtime.clone(), requirement.lock_sha256.clone());
         if bindings
             .insert(controller, key.clone())
             .is_some_and(|prior| prior != key)
         {
             return Err("conflicting_controller_installations".into());
         }
-        wanted.entry(key).or_default().push(requirement.node);
+        wanted
+            .entry(key)
+            .or_default()
+            .push(requirement.node.clone());
     }
     if wanted.is_empty() {
         return Err("runtime_installation_coverage".into());
@@ -242,8 +249,7 @@ pub(super) fn plan(entry: &Value) -> Result<Value> {
     )
 }
 
-pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<Value> {
-    let mut wanted = groups(entry)?;
+fn assign(mut wanted: Groups, installations: Vec<Installation>) -> Result<BTreeMap<String, usize>> {
     if installations.len() != wanted.len() {
         return Err("runtime_installation_coverage".into());
     }
@@ -258,11 +264,55 @@ pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<
             installation_indices.insert(node, index);
         }
     }
+    Ok(installation_indices)
+}
+
+pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<Value> {
+    let installation_indices = assign(groups(entry)?, installations)?;
     Ok(
         json!({"run_id":entry["run_id"], "package_sha256":entry["sha256"],
               "requirements":entry["requirements"], "controllers":entry["controllers"],
               "installation_indices":installation_indices}),
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainingBindings {
+    schema: String,
+    requirements: Vec<Requirement>,
+    installations: Vec<Installation>,
+}
+
+/// Bind every training node, including nodes absent from the fitted predictor.
+/// The caller supplies both the path-free requirements and the trusted local
+/// candidates. Only DAG may interpret and validate the original request bytes.
+pub(crate) fn bind_training(request: &str, input: &str) -> Result<Value> {
+    let mut bindings: TrainingBindings = serde_json::from_str(input)?;
+    if bindings.schema != "nirs4all.runtime-bind-training.v1" {
+        return Err("unsupported_training_bindings".into());
+    }
+    let projection = dag_ml_core::TrainingRequest::from_json(request)?.project()?;
+    bindings.requirements.sort_by(|a, b| a.node.cmp(&b.node));
+    let nodes = super::requirement_nodes(&bindings.requirements)?;
+    let planned = &projection.plan.node_plans;
+    if !nodes
+        .iter()
+        .copied()
+        .eq(planned.keys().map(|id| id.as_str()))
+    {
+        return Err("training_requirements_mismatch".into());
+    }
+    let controllers = super::training::controllers(&projection.plan, planned.keys());
+    let groups = group_requirements(&bindings.requirements, &controllers)?;
+    let installation_indices = assign(groups, bindings.installations)?;
+    Ok(json!({
+        "schema":"nirs4all.training-bindings.v1",
+        "training_request_fingerprint":projection.request_fingerprint,
+        "controllers":controllers, "requirements":bindings.requirements,
+        "predictor_node_ids":projection.predictor_node_ids,
+        "installation_indices":installation_indices,
+    }))
 }
 
 #[cfg(test)]

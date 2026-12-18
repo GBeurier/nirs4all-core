@@ -91,3 +91,8 @@ Python uses the embedded library. R and Octave use the CLI. All three
 prepare both runtimes in new caches and refuse a different restore digest.
 The runner compares exact path-free locks and resolution hashes across
 hosts. Allow space for three copies of each installation.
+
+The same run restores both managed installations and compares binding
+receipts across all three clients. It uses an independent signed DAG
+training request with a transform and a model to check admission before
+dispatch. The mock controllers in this request are never executed.

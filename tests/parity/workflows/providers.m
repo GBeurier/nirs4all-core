@@ -34,3 +34,7 @@ assert(numel(restored.prepared) == 2);
 file = fopen('restored-octave.json', 'w');
 fprintf(file, '%s', raw);
 fclose(file);
+[~, raw] = nirs4all.bindTrainingRuntimes('training.json', fileread('binding.json'));
+file = fopen('bound-octave.json', 'w');
+fprintf(file, '%s', raw);
+fclose(file);

@@ -105,3 +105,21 @@ def restore_runtimes(
     return _invoke(
         cli, "runtime-restore", request, workspace=workspace, destination=destination
     )
+
+
+def bind_training_runtimes(
+    training_request: str | Path,
+    request: dict[str, Any],
+    *,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Match all nodes of an original DAG training request to local installations.
+
+    Pass the path to the signed request and a trusted
+    ``nirs4all.runtime-bind-training.v1`` record with requirements and candidates.
+    Returns zero-based indices into the supplied installation list. Core
+    measures the selected files without loading models or starting workers.
+    """
+    return _invoke(
+        cli, "runtime-bind-training", request, training_request=training_request
+    )

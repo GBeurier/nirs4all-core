@@ -157,6 +157,25 @@ def python_client():
         "model:second": 0,
         "transform:snv": 1,
     }
+    # Use a distinct inert request with preprocessing and one model. It
+    # exercises training admission independently of the retained predictor.
+    training = (
+        pair.parents[1] / "examples/fixtures/training/training_request_refit.v1.json"
+    )
+    Path("training.json").write_bytes(training.read_bytes())
+    binding = {
+        "schema": "nirs4all.runtime-bind-training.v1",
+        "requirements": [
+            r
+            for r in published["result"]["requirements"]
+            if r["node"] != "model:second"
+        ],
+        "installations": [p["installation"] for p in prepared[::-1]],
+    }
+    Path("binding.json").write_text(json.dumps(binding))
+    bound = core.bind_training_runtimes("training.json", binding)
+    assert bound["installation_indices"] == {"model:base": 1, "transform:snv": 0}
+    Path("bound.json").write_text(json.dumps(bound))
     Path("verified.json").write_text(
         json.dumps({**restored, "prepared": [{**p, "reused": True} for p in prepared]})
     )
@@ -164,7 +183,9 @@ def python_client():
 
 def check(root):
     verified = json.loads((root / "verified.json").read_bytes())
+    bound = json.loads((root / "bound.json").read_bytes())
     for name in ("r", "octave"):
+        assert json.loads((root / f"bound-{name}.json").read_bytes()) == bound
         assert json.loads((root / f"restored-{name}.json").read_bytes()) == verified
     for name in ("python", "r"):
         first, second, third = (

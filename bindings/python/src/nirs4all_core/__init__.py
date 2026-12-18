@@ -40,6 +40,7 @@ from ._native_pipeline import NativePipeline, run_pipeline
 from ._native_multimodal import NativeMultimodal, run_multimodal
 from ._native_workspace import native_workspace, native_workspace_capabilities
 from ._runtime_provider import (
+    bind_training_runtimes,
     prepare_python_runtime,
     prepare_r_runtime,
     resolve_python_runtime,
@@ -130,6 +131,7 @@ __all__ = [
     "Workflow",
     "Workspace",
     "available_upstreams",
+    "bind_training_runtimes",
     "calibrate",
     "capability_manifest",
     "conformal_metrics",

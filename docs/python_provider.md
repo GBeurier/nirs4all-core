@@ -87,15 +87,19 @@ Only use trusted code. Imported modules can access host files and networks.
 
 The resolver produces `nirs4all.python-wheels.v2`. Core asks uv to omit
 installer metadata with `UV_NO_INSTALLER_METADATA=1`. With uv 0.10.4 this
-prevents the source wheel's modification time from entering
+prevents the source wheel's filesystem timestamp from entering
 `uv_cache.json` and its hash in `RECORD`. Keep the same approved uv binary.
 A host using a different build must qualify relocation independently.
 The inventory still measures every file in the installed site.
 
 The original `nirs4all.python-wheels.v1` profile retains uv's installer
-metadata. For those projects preserve the original wheel modification
-times as well as file contents. Changing profiles requires a new
-resolution and inventory. Core never silently changes an existing lock.
+metadata. Preserve the original wheel files in place. On Linux, uv 0.10.4
+recorded the inode change time even after a hard link was created with
+unchanged file contents and modification time. Copying, linking or
+changing permissions can therefore prevent an exact v1 restore. Keep
+the verified installation until a new resolution and inventory have
+been explicitly qualified. Core refuses drift and never silently changes
+an existing lock.
 
 ## Verify and restore
 

@@ -11,6 +11,22 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 
+pub(super) fn controllers<'a>(
+    execution: &dag_ml_core::ExecutionPlan,
+    nodes: impl IntoIterator<Item = &'a dag_ml_core::NodeId>,
+) -> Value {
+    // Keep host claims separate from DAG's controller identities. No path
+    // or launch authority is derived from these immutable declarations.
+    let mut controllers = json!({});
+    for node in nodes {
+        let plan = &execution.node_plans[node];
+        controllers[node.as_str()] = json!({
+            "controller_id":plan.controller_id, "controller_version":plan.controller_version,
+        });
+    }
+    controllers
+}
+
 pub(super) fn import(
     db: &mut Connection,
     root: &Path,
@@ -55,15 +71,7 @@ pub(super) fn import(
         return Err("predictor_requirements_mismatch".into());
     }
 
-    // Keep host claims separate from DAG's controller identities. No path
-    // or launch authority is derived from these immutable declarations.
-    let mut controllers = json!({});
-    for node in &package.predictor_node_ids {
-        let plan = &package.effective_plan.node_plans[node];
-        controllers[node.as_str()] = json!({
-            "controller_id":plan.controller_id, "controller_version":plan.controller_version,
-        });
-    }
+    let controllers = controllers(&package.effective_plan, &package.predictor_node_ids);
     let mut members = json!({});
     for (name, proof) in [
         ("outcome", result),
