@@ -1,0 +1,82 @@
+# Prepare a private Python installation from offline wheels
+
+Use the native Core CLI on a trusted local POSIX host. This command runs
+code. Approve the base interpreter, uv binary, wheels and import probes
+before invoking it. Use a private, existing cache directory for one trust
+domain and keep the approved inputs stable. Opening or inspecting a
+[workspace](native_workspace.md) never invokes the provider.
+
+## Supply an exact resolution
+
+Choose one target interpreter and platform. Collect all required binary
+wheels, including transitive dependencies, in a local directory. From
+your reviewed build records create a JSON file like this one. Replace
+the placeholder hashes with lowercase SHA-256 digests of the original
+files. The package here is a stand-alone example.
+
+```json
+{
+  "schema": "nirs4all.python-wheels.v1",
+  "python_sha256": "<base interpreter digest>",
+  "uv_sha256": "<uv executable digest>",
+  "packages": {
+    "local-probe": {
+      "version": "1.0.0",
+      "sha256": "<wheel digest>"
+    }
+  },
+  "imports": ["local_probe"]
+}
+```
+
+Use normalized distribution names, literal versions and one approved
+wheel per package. Include at least one import from the private site.
+Use modules that have a file inside that site. The provider does not
+resolve ranges, contact an index, download Python or build from source.
+
+```sh
+nirs4all-core-archive runtime-prepare-python \
+  --input resolution.json --destination "$CACHE" \
+  --wheelhouse "$WHEELS" --python "$PYTHON" --uv "$UV" \
+  --output prepared.json
+```
+
+Core verifies the two tools, creates the virtual environment directly at
+its final unique path and verifies the resulting interpreter. It asks uv
+to install the pinned wheels offline with hashes and check dependencies.
+An isolated Python process imports the approved probes with startup hooks
+and bytecode writes disabled. The provider clears inherited environment
+variables, sets a private working directory and disables CUDA visibility.
+Only use trusted code. Imported modules can access host files and networks.
+
+## Verify and restore
+
+The response returns four values.
+
+- `resolution_sha256` hashes the compact JSON input with recursively sorted
+  keys. Use it to distinguish exact installation requests.
+- `installation` names the local interpreter and site-packages directory.
+  Keep these absolute paths private.
+- `inventory` contains the path-free measured lock and `lock_sha256`.
+  Use this second digest with the workspace requirement and compare it to
+  your trusted record before dispatch. The measured bytes cover the Python
+  executable and complete site-packages tree. The base standard library,
+  libpython, launchers outside that tree and system dependencies require
+  separate host controls.
+- `reused` is true on a successful cache hit. Core checks both tool files
+  and measures the installation again without importing any packages.
+
+Use Python with bytecode writes disabled and keep the measured tree
+unchanged. Never update an installation in place. If a file changes,
+ordinary reuse fails. To rebuild after drift or restore under a new cache
+root, supply the same approved inputs plus
+`--restore-inventory-sha256 "$EXPECTED_LOCK_SHA256"`. Core compares the
+new inventory with the saved digest before publishing the replacement.
+A missing wheel or different inventory leaves any active generation
+unchanged. Use a fresh output filename on each invocation.
+
+A SQLite writer transaction serializes preparation per resolution.
+Different resolutions can prepare concurrently. A successful switch
+preserves the previous directory for existing users. Interrupted builds
+can leave private unreferenced directories. There is no automatic garbage
+collection. Coordinate cleanup with all consumers of the cache.

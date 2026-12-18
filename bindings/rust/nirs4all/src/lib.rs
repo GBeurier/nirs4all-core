@@ -51,6 +51,8 @@ pub mod native_workspace;
 pub mod pipeline_workflow;
 pub mod portable_execution;
 pub mod procedure_charts;
+#[cfg(unix)]
+mod python_provider;
 pub use procedure_charts::{
     open_procedure_chart_results, replay_procedure_charts, reproduce_procedure_chart_results,
     run_procedure_charts, seal_procedure_chart_results, validate_procedure_chart_record,

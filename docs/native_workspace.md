@@ -184,8 +184,9 @@ DAG validates both roots and their linkage. Core requires one declaration
 per `predictor_node_ids` entry, including any predictor transforms. Missing
 or extra nodes fail with `predictor_requirements_mismatch`. The usual
 identifier and lowercase digest rules apply. Declaration order is immaterial.
-Runtime names and lock digests are host assertions. Core neither installs
-nor authenticates those environments.
+Runtime names and lock digests are host assertions. Import never installs
+or authenticates those environments. On a trusted POSIX host you can
+[prepare an offline Python installation](python_provider.md) separately.
 
 `list` exposes the receipt in `runs` under `dagml.portable_predictor_package`.
 It includes the original run ID, selection scope, fingerprints, requirements
@@ -256,7 +257,7 @@ Use stable local trees. For Python select the package directories directly,
 avoid virtual environment links and keep bytecode caches elsewhere.
 Any extra file changes the digest. The host chooses the coverage, including
 the interpreter, libraries, dependencies and extensions that matter for its
-profile. Core does not discover imports, authenticate the publisher, install
+profile. Inventory measurement does not discover imports, authenticate the publisher, install
 packages, isolate mutable paths or grant execution permission. Measure at
 preparation or explicit admission, outside fold and prediction loops.
 

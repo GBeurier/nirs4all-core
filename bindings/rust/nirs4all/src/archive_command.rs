@@ -85,6 +85,7 @@ fn options(
             | "stack-export-affine"
             | "workspace"
             | "runtime-inventory"
+            | "runtime-prepare-python"
             | "experiment-open"
             | "experiment-save"
             | "publish-directory"
@@ -112,6 +113,15 @@ fn options(
         | "multimodal-predictor-check"
         | "dataset-compatible-schemas" => &["input", "output"],
         "multimodal-replay-inputs" => &["archive", "input", "output", "workdir"],
+        "runtime-prepare-python" => &[
+            "input",
+            "output",
+            "destination",
+            "python",
+            "uv",
+            "wheelhouse",
+            "restore-inventory-sha256",
+        ],
         "runtime-inventory" => &["input", "output"],
         "workspace" => &["workspace", "input", "output", "methods-library"],
         "experiment-open" => &["input", "output"],
@@ -663,6 +673,28 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
     if command == "multimodal-predictor-check" {
         check_multimodal_predictor(&read_json_transport(Path::new(required(values, "input")?))?)?;
         return emit_json(values, &json!({"valid":true}));
+    }
+    if command == "runtime-prepare-python" {
+        #[cfg(not(unix))]
+        return Err("unsupported_runtime_provider".into());
+        #[cfg(unix)]
+        {
+            let input = read_json_transport(Path::new(required(values, "input")?))?;
+            return emit_json(
+                values,
+                &crate::python_provider::prepare(
+                    &input,
+                    Path::new(required(values, "destination")?),
+                    Path::new(required(values, "python")?),
+                    Path::new(required(values, "uv")?),
+                    Path::new(required(values, "wheelhouse")?),
+                    values
+                        .get("restore-inventory-sha256")
+                        .map(|v| v.to_str().ok_or("invalid_restore_digest"))
+                        .transpose()?,
+                )?,
+            );
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     if command == "runtime-inventory" {
