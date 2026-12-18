@@ -7,6 +7,36 @@ and `N4M_EXPECTED_LIBRARY_SHA256` to the verified Methods digest.
 Set `NIRS4ALL_IO_JS` to the absolute path of the IO public-dataset module.
 Set `NIRS4ALL_MATLAB` to the unpacked directory containing `+nirs4all`.
 Use `R_LIBS_USER`, `RSCRIPT`, `OCTAVE` and `OCTAVE_HOME` as needed.
+The installed R client must export both `nirs4all_native_workspace` and
+`nirs4all_native_workspace_capabilities`. Check the exports on the selected
+installation because candidate and release builds can have the same version.
+
+```sh
+"${RSCRIPT:-Rscript}" --vanilla -e '
+  required <- c("nirs4all_native_workspace", "nirs4all_native_workspace_capabilities")
+  stopifnot(all(required %in% getNamespaceExports("nirs4all")))'
+```
+
+### Installed Node client
+
+Set `NIRS4ALL_CORE_TARBALL` to the absolute path of the verified Core npm
+candidate. Install it in a fresh client directory and keep the exported
+entry point for all commands below.
+
+```sh
+client=$(mktemp -d)
+npm install --prefix "$client" --ignore-scripts --no-audit --no-fund "${NIRS4ALL_CORE_TARBALL:?}"
+export NIRS4ALL_RAGGED_NODE="$client/node_modules/nirs4all/src/index.js"
+test -f "$NIRS4ALL_RAGGED_NODE"
+```
+
+The ragged regression, masked classification and U07 RAW clients all use
+this entry point. U07 still needs the separate IO and Methods modules.
+A missing installed module fails the run. Unset `NIRS4ALL_RAGGED_NODE` to
+exercise the checkout adapters locally. Record the tarball digest and
+the client's `package-lock.json` before removing the disposable directory.
+
+## Shared workspace
 
 ```sh
 python tests/parity/workflows/workspace.py
@@ -21,10 +51,8 @@ backup after removal of the source files. Each directed fit and retraining
 export must match the registered dataset fingerprint on append. Node and Octave then fit the same
 two-target recipe. All four hosts replay each exported model on both
 cohorts and explicitly retrain every export after prediction.
-Set `NIRS4ALL_RAGGED_NODE` to the installed package's absolute
-`src/index.js` path to exercise the npm installation. If omitted the
-harness exercises the checkout's Node adapter. For Node training, pass
-the recipe's original JSON text to `runMultimodal` so numeric parameter
+For Node training, pass the recipe's original JSON text to
+`runMultimodal` so numeric parameter
 types such as `1.0` survive transport. A JavaScript object can lose this
 distinction. The workspace checks recipe identity on append. The Node example and the optional Go reader
 (`workspace.py --go`, tested with Go 1.22) read the same responses using

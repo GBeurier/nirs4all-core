@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {MultimodalPredictor} from '../../../bindings/wasm/src/multimodal.js';
+import {pathToFileURL} from 'node:url';
 
+const entry = process.env.NIRS4ALL_RAGGED_NODE;
+if (entry !== undefined && !path.isAbsolute(entry)) {
+  throw new Error('NIRS4ALL_RAGGED_NODE must be an absolute module path');
+}
+const {MultimodalPredictor} = await import(
+  entry === undefined ? '../../../bindings/wasm/src/multimodal.js' : pathToFileURL(entry).href
+);
+if (typeof MultimodalPredictor?.load !== 'function') throw new Error('Core module lacks MultimodalPredictor.load');
 const io = await import(process.env.NIRS4ALL_IO_JS);
 const methods = await import(process.env.NIRS4ALL_METHODS_JS);
 await methods.loadModule();
