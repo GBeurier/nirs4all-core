@@ -685,7 +685,7 @@ export { predictMultimodalArchive } from './multimodal-archive.js';
 export { openWorkspace } from './workspace.js';
 export { nativeWorkspace, nativeWorkspaceCapabilities } from './native-workspace.js';
 export type { NativeWorkspaceOptions, NativeWorkspaceResponse, NativeWorkspaceCapabilities } from './native-workspace.js';
-export type { WorkspaceSnapshot } from './workspace.js';
+export type { WorkspaceExperimentEvidence, WorkspaceSnapshot } from './workspace.js';
 export {
   openProcedureChartResults, replayProcedureCharts, reproduceProcedureChartResults,
   runProcedureCharts, sealProcedureChartResults, validateProcedureChartRecord,

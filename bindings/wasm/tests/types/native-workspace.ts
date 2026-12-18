@@ -1,4 +1,12 @@
-import { nativeWorkspace, nativeWorkspaceCapabilities, type NativeWorkspaceResponse } from '../../src/index.js';
+import {
+  nativeWorkspace, nativeWorkspaceCapabilities, type NativeWorkspaceResponse,
+  type WorkspaceExperimentEvidence, type WorkspaceSnapshot,
+} from '../../src/index.js';
+
+function retainedIndex(snapshot: WorkspaceSnapshot, runId: string): Uint8Array {
+  const evidence: WorkspaceExperimentEvidence = snapshot.resolve(runId);
+  return evidence.read('experiment.json');
+}
 
 const capabilities = await nativeWorkspaceCapabilities();
 const identity: NativeWorkspaceResponse = await nativeWorkspace('fruit', { name: 'identity' });

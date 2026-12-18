@@ -1,5 +1,5 @@
 // Exact SDK snapshot transport with native experiment semantic gates.
-import { openExperiment } from './result-view.js';
+import { experimentMemberPaths, openExperiment } from './result-view.js';
 import { loadArchiveV2Native } from './archive-v2.js';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -51,6 +51,12 @@ export async function openWorkspace(indexBytes, members) {
 
   let closed = false;
   function requireOpen() { if (closed) throw new Error('Workspace is closed'); }
+  function lookup(runId) {
+    requireOpen();
+    const view = experiments.get(runId);
+    if (!view) throw new RangeError('Unknown run');
+    return view;
+  }
   return Object.freeze({
     validationLevel: 'hashed_sdk_snapshot_and_native_experiments',
     sdkSchemaVersion: index.sdk_schema_version,
@@ -58,9 +64,27 @@ export async function openWorkspace(indexBytes, members) {
     close() { closed = true; },
     runs() { requireOpen(); return [...experiments].map(([runId, view]) => ({ runId,
       sdkRunId: index.runs[runId].sdk_run_id, winnerVariantId: view.winnerVariantId, variantIds: [...view.variantIds] })); },
-    compare(runId, query) { requireOpen(); const view = experiments.get(runId); if (!view) throw new RangeError('Unknown run'); return view.compare(query); },
-    predictions(runId, query) { requireOpen(); const view = experiments.get(runId); if (!view) throw new RangeError('Unknown run'); return view.predictions(query); },
-    async predictMethods(runId, data, options) { requireOpen(); const view = experiments.get(runId); if (!view) throw new RangeError('Unknown run'); return view.predictMethods(data, options); },
+    compare(runId, query) { return lookup(runId).compare(query); },
+    predictions(runId, query) { return lookup(runId).predictions(query); },
+    async predictMethods(runId, data, options) { return lookup(runId).predictMethods(data, options); },
+    resolve(runId) {
+      const view = lookup(runId);
+      const record = index.runs[runId];
+      const prefix = record.path + '/';
+      const members = Object.freeze(Object.fromEntries(experimentMemberPaths(view).map(name => [
+        name, Object.freeze({ sha256: index.files[prefix + name], byteLength: inventory[prefix + name].byteLength }),
+      ])));
+      return Object.freeze({
+        runId, sdkRunId: record.sdk_run_id, winnerVariantId: view.winnerVariantId,
+        sha256: members['experiment.json'].sha256, modelRetained: view.modelPredictionClosure, members,
+        read(name) {
+          requireOpen();
+          if (name === 'model.n4a' && !view.modelPredictionClosure) throw new RangeError('Model not retained');
+          if (typeof name !== 'string' || !Object.hasOwn(members, name)) throw new RangeError('Unknown experiment member');
+          return new Uint8Array(inventory[prefix + name]);
+        },
+      });
+    },
     export() { requireOpen(); return { indexBytes: new Uint8Array(retainedIndex), members: Object.fromEntries(Object.entries(inventory).map(([path, value]) => [path, new Uint8Array(value)])) }; },
   });
 }

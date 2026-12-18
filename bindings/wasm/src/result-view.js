@@ -3,6 +3,14 @@ import { readPortableArchiveV2, replayMethodsArchiveV2, loadArchiveV2Native } fr
 const FILES = ['manifest.json', 'score_set.json', 'predictions.parquet'];
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
+// Only these members participated in openExperiment's validation. A snapshot
+// may contain other files under the same prefix, including an unclaimed model.
+export function experimentMemberPaths(view) {
+  const paths = ['experiment.json', 'result_view.json', ...FILES.map(name => `results/${name}`)];
+  if (view.modelPredictionClosure) paths.push('model.n4a');
+  return paths;
+}
+
 function bytes(value, label) {
   if (!(value instanceof Uint8Array)) throw new TypeError(`${label} must be Uint8Array bytes`);
   return value;

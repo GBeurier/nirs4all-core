@@ -30,11 +30,33 @@ portable. The gateway's native run IDs are preserved beside the SDK's own UUIDs.
 
 JavaScript `openWorkspace(indexBytes, members)` transports the same inventory
 without decoding SQLite or SDK Parquet in JavaScript. It hash-checks the exact SDK
-snapshot and independently validates each native experiment/model through DAG;
-`runs`, `compare`, `predictions`, `predictMethods`, `export`, and `close` operate on
+snapshot and independently validates each native experiment/model through DAG.
+`runs`, `resolve`, `compare`, `predictions`, `predictMethods`, `export` and `close` operate on
 that immutable native projection. Its validation level explicitly states
 `hashed_sdk_snapshot_and_native_experiments`. SDK relational/Parquet consistency
 is checked by the Python gateway on import and open.
+
+Use `resolve(runId)` to retrieve a single experiment from an open snapshot.
+The host provides the index and member bytes. The browser does not need
+access to a live project directory.
+
+```js
+const snapshot = await openWorkspace(indexBytes, members);
+try {
+  const experiment = snapshot.resolve(runId);
+  const scores = experiment.read('results/score_set.json');
+  console.log(experiment.sha256, experiment.modelRetained, scores.byteLength);
+} finally {
+  snapshot.close();
+}
+```
+
+The digest covers the retained `experiment.json` bytes. Each entry in
+`experiment.members` records the SHA-256 and length of a verified file.
+`read` returns a fresh byte copy and refuses requests after closing the
+snapshot. Database files and unrelated snapshot files are outside this
+inventory. `model.n4a` is available only when the experiment retains it.
+Retrieving bytes does not execute the model.
 
 Browser-produced tuning packages can now be consumed on CPU:
 
