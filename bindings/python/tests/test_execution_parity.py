@@ -4,7 +4,6 @@ from pathlib import Path
 
 import nirs4all_core as n4core
 
-
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_DIR = ROOT / "tests" / "parity" / "fixtures"
 ORACLE_PATH = ROOT / "tests" / "parity" / "expected" / "portable_python_oracle.json"
@@ -56,11 +55,16 @@ class ExecutionParityTests(unittest.TestCase):
         }
         tolerances = oracle["metadata"]["tolerances"]
 
-        self.assertGreaterEqual(len(oracle["cases"]), 4)
+        self.assertGreaterEqual(len({case["name"] for case in oracle["cases"]}), 4)
         for expected in oracle["cases"]:
             with self.subTest(case=expected["name"]):
                 fixture = FIXTURE_DIR / f"{expected['name']}.json"
                 actual = n4core.run_portable_pipeline(fixture, dataset)
+                # Exercise both original files. The full result, including the
+                # owner decision, must agree before the shared oracle checks.
+                yaml_result = n4core.run_portable_pipeline(fixture.with_suffix(".yaml"), dataset)
+                self.assertEqual(yaml_result, actual)
+                self.assertEqual(actual["name"], expected["name"])
                 definition = n4core.load_pipeline_definition(fixture).as_dict()
                 if actual["split"]["kind"] != "all":
                     splitter = definition["pipeline"].pop(0)
@@ -76,7 +80,8 @@ class ExecutionParityTests(unittest.TestCase):
                 self.assertEqual(actual["split"], expected["split"])
                 identities = actual["identities"]
                 self.assertEqual(identities["kind"], "positional")
-                ids = identities["sample_ids"]
+                ids = [f"position_{i}" for i in range(dataset["rows"])]
+                self.assertEqual(identities["sample_ids"], ids)
                 self.assertEqual(identities["training_sample_ids"], [ids[i] for i in actual["split"]["trainIndices"]])
                 self.assertEqual(identities["evaluation_sample_ids"], [ids[i] for i in actual["split"]["testIndices"]])
                 self.assertEqual(actual["profile"], "portable_linear_regression.v1")
@@ -86,7 +91,9 @@ class ExecutionParityTests(unittest.TestCase):
                     actual["owner"]["profile"],
                     "training_bank.v1" if actual["split"]["kind"] == "all" else "single_resampled_holdout_bank.v1",
                 )
-                self.assertTrue(actual["owner"]["decision"])
+                decision = actual["owner"]["decision"]
+                self.assertEqual(decision["selected_candidate_id"], actual["selected"]["ordinal"])
+                self.assertEqual(decision["selected_score"], actual["selected"]["rmse"])
                 self.assertIn(actual["selected"], actual["variants"])
                 self.assertLessEqual(
                     _max_abs_diff(actual["targets"], expected["targets"]),

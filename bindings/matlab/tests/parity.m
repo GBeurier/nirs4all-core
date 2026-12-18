@@ -1,10 +1,22 @@
 function parity()
 scriptDir = fileparts(mfilename('fullpath'));
 root = fileparts(fileparts(fileparts(scriptDir)));
-addpath(fullfile(scriptDir, '..'));
+installed = getenv('NIRS4ALL_MATLAB');
+if isempty(installed)
+    addpath(fullfile(scriptDir, '..'));
+else
+    [ok, folder] = fileattrib(installed);
+    assert(ok && folder.directory, 'NIRS4ALL_MATLAB must name the unpacked Core ZIP directory');
+    addpath(folder.Name);
+    runner = which('nirs4all.runPortablePipeline');
+    assert(strcmp(runner, fullfile(folder.Name, '+nirs4all', 'runPortablePipeline.m')), ...
+        'The loaded runner does not belong to NIRS4ALL_MATLAB');
+    scriptDir = fullfile(folder.Name, 'tests');
+    disp(runner);
+end
 
 methodsPath = getenv('NIRS4ALL_METHODS_MATLAB_PATH');
-if isempty(methodsPath)
+if isempty(methodsPath) && isempty(installed)
     candidate = fullfile(root, '..', 'nirs4all-methods', 'bindings', 'matlab');
     if exist(candidate, 'dir') == 7
         methodsPath = candidate;
@@ -14,7 +26,7 @@ if ~isempty(methodsPath) && exist(methodsPath, 'dir') == 7
     addpath(methodsPath);
 end
 
-strict = strcmp(getenv('NIRS4ALL_CORE_REQUIRE_METHODS_PARITY'), '1');
+strict = ~isempty(installed) || strcmp(getenv('NIRS4ALL_CORE_REQUIRE_METHODS_PARITY'), '1');
 % The migrated native Core facade is required. MEX availability is not a gate.
 probe = ['{"schema_version":1,"definition":{"pipeline":' ...
     '[{"model":{"class":"n4m.PLSRegression","params":{"n_components":1}}}]}}'];
@@ -25,14 +37,14 @@ assert(strcmp(admission.mode, 'training'));
 oraclePath = getenv('NIRS4ALL_CORE_PARITY_ORACLE');
 if isempty(oraclePath)
     oraclePath = fullfile(scriptDir, 'parity', 'expected', 'portable_python_oracle.json');
-    if exist(oraclePath,'file') ~= 2
+    if isempty(installed) && exist(oraclePath,'file') ~= 2
         oraclePath = fullfile(root, 'tests', 'parity', 'expected', 'portable_python_oracle.json');
     end
 end
 fixtureRoot = getenv('NIRS4ALL_CORE_PARITY_FIXTURES');
 if isempty(fixtureRoot)
     fixtureRoot = fullfile(scriptDir, 'parity', 'fixtures');
-    if exist(fixtureRoot,'dir') ~= 7
+    if isempty(installed) && exist(fixtureRoot,'dir') ~= 7
         fixtureRoot = fullfile(root, 'tests', 'parity', 'fixtures');
     end
 end
@@ -53,7 +65,7 @@ dataset = struct( ...
     'cols', oracle.dataset.cols);
 cases = asCell(oracle.cases);
 tolerances = oracle.metadata.tolerances;
-assert(numel(cases) >= 4);
+assert(numel(unique(cellfun(@(item) item.name, cases, 'UniformOutput', false))) >= 4);
 
 modeFixture = struct();
 modeFixture.name = 'savgol_mode_contract';
@@ -76,6 +88,12 @@ for idx = 1:numel(cases)
     fixture = fullfile(fixtureRoot, [expected.name '.json']);
     assert(exist(fixture, 'file') == 2);
     actual = nirs4all.runPortablePipeline(fixture, dataset);
+    % Check the full result for both original documents before applying
+    % the same independent oracle to their common predictions and winner.
+    yamlFixture = fullfile(fixtureRoot, [expected.name '.yaml']);
+    yamlResult = nirs4all.runPortablePipeline(yamlFixture, dataset);
+    assert(isequal(yamlResult, actual), expected.name);
+    assert(strcmp(actual.name, expected.name));
     if ~strcmp(actual.split.kind, 'all')
         alternate = nirs4all.loadPipelineDefinition(fixture);
         alternate = alternate.original_root;
@@ -99,10 +117,13 @@ for idx = 1:numel(cases)
     assert(isequal(double(actual.split.testIndices(:)), double(expected.split.testIndices(:))));
     assert(strcmp(actual.profile, 'portable_linear_regression.v1'));
     assert(strcmp(actual.owner_profile, 'pipeline_steps.v1'));
-    ids = actual.identities.sample_ids;
+    assert(strcmp(actual.identities.kind, 'positional'));
+    ids = arrayfun(@(i) sprintf('position_%d', i), (0:dataset.rows-1)', 'UniformOutput', false);
+    assert(isequal(actual.identities.sample_ids(:), ids));
     assert(isequal(actual.identities.training_sample_ids(:), ids(double(actual.split.trainIndices(:)) + 1)));
     assert(isequal(actual.identities.evaluation_sample_ids(:), ids(double(actual.split.testIndices(:)) + 1)));
-    assert(~isempty(fieldnames(actual.owner.decision)));
+    assert(strcmp(actual.owner.decision.selected_candidate_id, actual.selected.ordinal));
+    assert(actual.owner.decision.selected_score == actual.selected.rmse);
     assert(maxAbsDiff(actual.targets, expected.targets) <= tolerances.targets_abs);
 
     expectedVariants = asCell(expected.variants);
@@ -115,6 +136,7 @@ for idx = 1:numel(cases)
         assert(maxAbsDiff(actualVariant.predictions, expectedVariant.predictions) <= tolerances.predictions_abs);
     end
     assert(double(actual.selected.n_components) == double(expected.selected.n_components));
+    assert(any(cellfun(@(variant) isequal(variant, actual.selected), actual.variants)));
 end
 
 % Frozen B02 case inputs, with new assertions against the native owner route.
