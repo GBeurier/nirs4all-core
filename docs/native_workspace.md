@@ -75,6 +75,8 @@ does not establish rollback. Retry the identical append or list the catalog.
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
 | import_training | `outcome`, `package` and `requirements`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
+| runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
+| verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Return the checked experiment view, the score set for an imported training pair, or the verified multimodal projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
@@ -166,6 +168,60 @@ availability of either root. `export_run` checks
 the package digest and writes the package alone. It can contain private
 fitted state. Workspace `predict` refuses with `unavailable_controller`,
 and `query_predictions` requires a closed experiment.
+
+### Measure and match local installations
+
+Before training, select the exact executable and immutable files or trees
+that the host will use. For example, given the absolute paths to Python
+and a private package directory, measure one installation as follows.
+
+```python
+python_spec = dict(runtime="python", executable=python_path,
+                   components=[dict(id="package", path=package_path)])
+inventory = native_workspace("fruit", "runtime_inventory", read_only=True,
+                             installation=python_spec)["result"]
+python_lock_sha256 = inventory["lock_sha256"]
+```
+
+Measure the R installation separately and supply the two digests to
+`import_training` above. A host without an existing project can run
+`nirs4all-core-archive runtime-inventory --input spec.json` with the
+installation object alone. Keep the returned inventory with local
+provisioning records. The workspace stores the digest and runtime name.
+
+```python
+checked = native_workspace("fruit", "verify_installations", read_only=True,
+                           run_id=entry["run_id"],
+                           installations=[r_spec, python_spec])["result"]
+assert checked["installation_indices"] == {"model:compat.0": 1, "model:r": 0}
+```
+
+Supply one installation per distinct runtime and lock pair. Multiple
+installations can share a runtime name. The response maps predictor node
+IDs to **zero-based** indices in the supplied array, with the controller
+identities and original package digest. Missing coverage, changed content,
+duplicates and conflicting locks for one controller ID fail. Keep the raw
+JSON when a host rewrites map keys. Verification only reads the catalog
+and supplied paths. Use `export_run` to check the package bytes separately.
+
+The path-free `nirs4all.local-inventory.v1` lock includes the Core build's
+OS and architecture, runtime name, executable fingerprint and component
+fingerprints by unique ID. Hash the compact UTF-8 JSON of the lock with
+keys sorted recursively and no whitespace using SHA-256. Files hash
+`file` followed by a zero byte and the contents. Directories hash
+`directory` followed by a zero byte and the entries in UTF-8 name order.
+Each entry contributes its name length in bytes (unsigned 64-bit big
+endian), name and raw 32-byte child digest. Absolute component roots may
+resolve through links. Nested links, special files and non-UTF-8 names
+are refused. Permissions and timestamps are outside this inventory.
+
+Use stable local trees. For Python select the package directories directly,
+avoid virtual environment links and keep bytecode caches elsewhere.
+Any extra file changes the digest. The host chooses the coverage, including
+the interpreter, libraries, dependencies and extensions that matter for its
+profile. Core does not discover imports, authenticate the publisher, install
+packages, isolate mutable paths or grant execution permission. Measure at
+preparation or explicit admission, outside fold and prediction loops.
 
 ## Import a closed experiment
 

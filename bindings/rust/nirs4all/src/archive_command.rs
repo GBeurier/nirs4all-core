@@ -84,6 +84,7 @@ fn options(
             | "methods-manifest"
             | "stack-export-affine"
             | "workspace"
+            | "runtime-inventory"
             | "experiment-open"
             | "experiment-save"
             | "publish-directory"
@@ -111,6 +112,7 @@ fn options(
         | "multimodal-predictor-check"
         | "dataset-compatible-schemas" => &["input", "output"],
         "multimodal-replay-inputs" => &["archive", "input", "output", "workdir"],
+        "runtime-inventory" => &["input", "output"],
         "workspace" => &["workspace", "input", "output", "methods-library"],
         "experiment-open" => &["input", "output"],
         "experiment-save" => &["input", "destination", "archive", "output"],
@@ -661,6 +663,11 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
     if command == "multimodal-predictor-check" {
         check_multimodal_predictor(&read_json_transport(Path::new(required(values, "input")?))?)?;
         return emit_json(values, &json!({"valid":true}));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if command == "runtime-inventory" {
+        let input = read_json_transport(Path::new(required(values, "input")?))?;
+        return emit_json(values, &crate::native_workspace::runtime_inventory(&input)?);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if command == "workspace" {

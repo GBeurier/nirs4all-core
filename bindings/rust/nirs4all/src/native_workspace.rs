@@ -1,6 +1,7 @@
 //! Append-only local project history. The catalog contains references, never
 //! executable paths. Only an explicit native prediction may load Methods.
 mod experiment;
+mod installation;
 mod predictions;
 mod sdk_v5;
 mod training;
@@ -64,6 +65,13 @@ enum Operation {
         package: PathBuf,
         requirements: Vec<Requirement>,
     },
+    RuntimeInventory {
+        installation: installation::Installation,
+    },
+    VerifyInstallations {
+        run_id: String,
+        installations: Vec<installation::Installation>,
+    },
     ExportRun {
         run_id: String,
         destination: PathBuf,
@@ -119,6 +127,10 @@ fn requirement_nodes(requirements: &[Requirement]) -> Result<std::collections::B
         }
     }
     Ok(nodes)
+}
+
+pub(crate) fn runtime_inventory(input: &str) -> Result<Value> {
+    serde_json::from_str::<installation::Installation>(input)?.inventory()
 }
 
 fn identifier(id: &str) -> Result<()> {
@@ -515,6 +527,8 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         List {}
             | Query { .. }
             | QueryPredictions(_)
+            | RuntimeInventory { .. }
+            | VerifyInstallations { .. }
             | Predict { .. }
             | Backup { .. }
             | RestoreSdkV5 { .. }
@@ -655,6 +669,18 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             Value::Null
         }
         List {} => serde_json::to_value(list(&db)?)?,
+        RuntimeInventory { installation } => {
+            drop(db);
+            installation.inventory()?
+        }
+        VerifyInstallations {
+            run_id,
+            installations,
+        } => {
+            let entry = lookup(&db, &run_id, "run")?;
+            drop(db);
+            installation::verify(&entry, installations)?
+        }
         QueryPredictions(query) => query.page(db, root, &id, revision)?,
         Query { run_id } => {
             let entry = lookup(&db, &run_id, "run")?;
