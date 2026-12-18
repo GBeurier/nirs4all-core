@@ -35,6 +35,11 @@ test-workflow-parity:
 	$(PYTHON) tests/parity/workflows/raw_u07.py
 	$(PYTHON) -m pytest -q -rs -p no:cacheprovider bindings/python/tests/test_native_workspace.py
 
+.PHONY: test-sdk-store-parity
+test-sdk-store-parity:
+	$(PYTHON) tests/parity/workflows/sdk_store.py
+	$(PYTHON) -m pytest -q -rs -p no:cacheprovider bindings/python/tests/test_sdk_store_copy.py
+
 test-rust:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings

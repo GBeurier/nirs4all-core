@@ -1,6 +1,7 @@
 //! Append-only local project history. The catalog contains references, never
 //! executable paths. Only an explicit native prediction may load Methods.
 mod experiment;
+mod sdk_v5;
 
 use crate::multimodal_workflow::{predict_multimodal, validate_multimodal, SourcePolicy};
 use crate::native_pipeline_contract::NativePipelineRecipe;
@@ -30,6 +31,13 @@ struct Request {
 enum Operation {
     Create {
         project_id: String,
+    },
+    CopySdkV5 {
+        project_id: String,
+        source: PathBuf,
+    },
+    RestoreSdkV5 {
+        destination: PathBuf,
     },
     SaveRecipe {
         recipe_id: String,
@@ -118,12 +126,12 @@ fn parent_directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn create(root: &Path, project: &str) -> Result<()> {
+fn create(root: &Path, project: &str, sdk: Option<&Path>) -> Result<i64> {
     identifier(project)?;
     let parent = parent_directory(root);
     let stage = tempfile::tempdir_in(parent)?;
     fs::create_dir(stage.path().join("objects"))?;
-    let db = Connection::open(stage.path().join(CATALOG))?;
+    let mut db = Connection::open(stage.path().join(CATALOG))?;
     db.execute_batch(
         "BEGIN;
          PRAGMA user_version=1;
@@ -138,11 +146,15 @@ fn create(root: &Path, project: &str) -> Result<()> {
         [project],
     )?;
     db.execute_batch("COMMIT")?;
+    let revision = match sdk {
+        Some(source) => sdk_v5::capture(&mut db, stage.path(), source)?,
+        None => 0,
+    };
     drop(db);
     crate::durability::sync_directory(stage.path())?;
     crate::publication::publish_directory_noreplace(stage.path(), root)?;
     crate::durability::sync_directory(parent)?;
-    Ok(())
+    Ok(revision)
 }
 
 fn lookup(db: &Connection, id: &str, kind: &str) -> Result<Value> {
@@ -172,8 +184,7 @@ fn publish(root: &Path, bytes: &[u8], hash: &str) -> Result<()> {
 
 // Copy inert bytes with bounded working memory. Check the bytes actually
 // written, even when the caller supplied a path to a mutable source.
-fn copy_verified(source: &Path, target: &Path, expected: &str, deduplicate: bool) -> Result<()> {
-    let parent = parent_directory(target);
+fn stage_file(source: &Path, parent: &Path) -> Result<(tempfile::NamedTempFile, String)> {
     let mut stage = tempfile::NamedTempFile::new_in(parent)?;
     let mut input = fs::File::open(source)?;
     let mut buffer = [0; 65536];
@@ -186,7 +197,12 @@ fn copy_verified(source: &Path, target: &Path, expected: &str, deduplicate: bool
         hash.update(&buffer[..n]);
         stage.write_all(&buffer[..n])?;
     }
-    if format!("{:x}", hash.finalize()) != expected {
+    Ok((stage, format!("{:x}", hash.finalize())))
+}
+
+fn copy_verified(source: &Path, target: &Path, expected: &str, deduplicate: bool) -> Result<()> {
+    let (stage, actual) = stage_file(source, parent_directory(target))?;
+    if actual != expected {
         return Err("object_integrity".into());
     }
     publish_file(stage, target, expected, deduplicate)
@@ -261,6 +277,12 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     let objects = stage.path().join("objects");
     fs::create_dir(&objects)?;
     let mut hashes = std::collections::BTreeSet::new();
+    let files;
+    if let Some(store) = &view.sdk_store {
+        hashes.insert(reference(store)?);
+        files = sdk_v5::inventory(root, store)?;
+        hashes.extend(files.values().map(String::as_str));
+    }
     for run in view.runs.iter().chain(&view.experiment_variants) {
         hashes.insert(reference(run)?);
         if is_experiment(run)? {
@@ -410,6 +432,10 @@ fn history(model: &Value) -> Result<Value> {
 
 #[derive(Serialize)]
 struct Catalog {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sdk_store: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sdk_attempts: Vec<Value>,
     recipes: Vec<Value>,
     runs: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -427,6 +453,8 @@ fn list(db: &Connection) -> Result<Catalog> {
     let mut experiment_variants = Vec::new();
     let mut unavailable = Vec::new();
     let mut snapshot_origins = Vec::new();
+    let mut sdk_store = None;
+    let mut sdk_attempts = Vec::new();
     while let Some(row) = rows.next()? {
         let value = serde_json::from_str::<Value>(&row.get::<_, String>(1)?)?;
         match row.get::<_, String>(0)?.as_str() {
@@ -435,10 +463,14 @@ fn list(db: &Connection) -> Result<Catalog> {
             "experiment_variant" => experiment_variants.push(value),
             "external" => unavailable.push(value),
             "snapshot_origin" => snapshot_origins.push(value),
+            "sdk_store" => sdk_store = Some(value),
+            "sdk_attempt" => sdk_attempts.push(value),
             _ => return Err("unsupported_entry".into()),
         }
     }
     Ok(Catalog {
+        sdk_store,
+        sdk_attempts,
         recipes,
         runs,
         experiment_variants,
@@ -461,15 +493,21 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             | Query { .. }
             | Predict { .. }
             | Backup { .. }
+            | RestoreSdkV5 { .. }
             | ExportRun { .. }
             | ExportState { .. }
     );
     if write && request.read_only {
         return Err("read_only".into());
     }
-    if let Create { project_id } = &request.operation {
-        create(root, project_id)?;
-    }
+    let created_revision = match &request.operation {
+        Create { project_id } => create(root, project_id, None)?,
+        CopySdkV5 { project_id, source } => {
+            outside_workspace(source, root)?;
+            create(root, project_id, Some(source))?
+        }
+        _ => 0,
+    };
     let flags = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
@@ -488,14 +526,20 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         })?;
     // Reads pin one revision. Immutable object reads and inference need no SQL lock.
     let mut revision = if write {
-        0
+        created_revision
     } else {
         db.query_row("SELECT coalesce(max(revision),0) FROM entries", [], |row| {
             row.get::<_, i64>(0)
         })?
     };
     let result = match request.operation {
-        Create { .. } => Value::Null,
+        Create { .. } | CopySdkV5 { .. } => Value::Null,
+        RestoreSdkV5 { destination } => {
+            let entry = lookup(&db, "sdk/store", "sdk_store")?;
+            drop(db);
+            sdk_v5::restore(root, &entry, &destination)?;
+            entry
+        }
         SaveRecipe {
             recipe_id,
             pipeline,

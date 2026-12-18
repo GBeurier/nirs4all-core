@@ -68,6 +68,8 @@ does not establish rollback. Retry the identical append or list the catalog.
 | Operation | Fields and semantics |
 | --- | --- |
 | create | `project_id`. Requires an absent directory under an existing parent. Starts at revision zero. |
+| copy_sdk_v5 | `project_id`, `source`. Create a new project from a private, offline SDK Store v5 directory. |
+| restore_sdk_v5 | `destination`. Extract the original SDK store snapshot to a new directory. |
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
@@ -192,6 +194,48 @@ Two snapshots with different SDK IDs can refer to the same experiment.
 Reusing a source digest and SDK ID for a different run fails. A backup
 retains the mappings. Exporting one experiment omits them. Keep the
 original snapshot for all other SDK records.
+
+## Make a private comparison copy of SDK Store v5
+
+Stop writers first, including processes that update the external arrays.
+Use a trusted local store containing `store.sqlite` and only the optional
+`arrays/`, `artifacts/` and `native_results/` trees alongside SQLite's
+WAL and shared-memory files. The operation retains every regular file
+in those trees, including any private content. Other top-level entries,
+symlinks and other schema versions are refused. Keep both copies private.
+The original database can contain local paths, configuration and logs.
+
+```python
+from nirs4all_core import native_workspace
+
+native_workspace("comparison", "copy_sdk_v5", project_id="pilot", source="sdk-store")
+view = native_workspace("comparison", "list", read_only=True)["result"]
+for attempt in view.get("sdk_attempts", []):
+    print(attempt["sdk_run_id"], attempt["sdk_project_id"], attempt["status"])
+native_workspace("comparison", "backup", destination="saved-copy", read_only=True)
+native_workspace("saved-copy", "restore_sdk_v5", destination="restored-sdk", read_only=True)
+```
+
+Core opens SQLite only on a temporary copy. It includes committed WAL
+pages, checks SQLite integrity and foreign keys, and hashes sidecars as
+it copies them. The restored database can differ in physical layout.
+The SDK retains responsibility for array alignment, scores and any host
+replay. A v5 copy checks for an absent array tree when predictions exist.
+Individual Parquet rows, native results and arbitrary host metadata remain
+opaque. Compare them with the SDK before considering a cutover.
+
+`sdk_attempts` reports source statuses, project memberships and chain IDs
+separately from validated native `runs`. A reported `running` status does
+not start or resume work. Score-only chains have no predictor. For a
+recognized full-training refit, Core checks the chain and recorded
+artifact digests against the actual bytes. The SDK artifact ID addresses
+the inert state in `unavailable`. Its Python lock digest is unknown
+(`null`). Core refuses prediction without decoding joblib. Only use
+the SDK to replay states from a trusted producer.
+
+Restore reconstructs the SDK store at copy time. It omits subsequent
+native writes. Existing destinations are refused. This pilot does not
+reconcile divergent histories or move the active SDK writer.
 
 ## Private backup and opaque state
 

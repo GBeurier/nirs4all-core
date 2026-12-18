@@ -160,7 +160,7 @@ def compare(result, run_id):
         )
 
 
-def consumers(root):
+def client_environment(root):
     # POSIX test harness. Expose only shell utilities needed by R and Octave.
     tools = root / "bin"
     tools.mkdir()
@@ -199,6 +199,11 @@ def consumers(root):
         if k in os.environ
     }
     env.update(HOME=str(root), PATH=str(tools), WORKSPACE_TEST_PATH=str(tools))
+    return env
+
+
+def consumers(root):
+    env = client_environment(root)
     rscript = shutil.which(os.environ.get("RSCRIPT", "Rscript"))
     octave = shutil.which(os.environ.get("OCTAVE", "octave-cli"))
     node = shutil.which("node")
@@ -232,7 +237,7 @@ def consumers(root):
         )
         readers.append([binary])
     isolated = {
-        "PATH": str(tools),
+        "PATH": env["PATH"],
         "HOME": str(root),
         "NIRS4ALL_CORE_CLI": env["NIRS4ALL_CORE_CLI"],
     }

@@ -60,3 +60,14 @@ With the U07 fixture and environment above, run
 requires both readers, compiles the Go example in the disposable test
 directory and fails on a missing adapter. The Go executable receives
 no SDK path, compiler path or Methods library at runtime.
+
+## Offline SDK Store v5
+
+Install the matching full Python SDK with its sklearn and storage dependencies.
+Run `make test-sdk-store-parity PYTHON=/path/to/installed/python` with the
+same Core, R and Octave setup. Python creates a synthetic Ridge refit and
+a failed run. R makes a private native project and backup. Octave opens
+the relocated copy, refuses prediction and restores the original store.
+The harness compares all SQL records and file digests. Separate tests
+exercise the committed WAL, no-write source access, corrupt state,
+missing arrays and independent cold predictions on the restored SDK store.
