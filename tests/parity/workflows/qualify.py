@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import TestCase
 
 import raw_u07
+import u07_selection
 import workspace
 
 
@@ -29,6 +30,8 @@ def required_cells():
             "nested_state",
         ):
             yield "u07", host, "load", case, "invalid_predictor"
+    for host in ("sdk", "core"):
+        yield "u07", host, "select", "grid", "passed"
     for producer in ("python", "r"):
         yield "ragged", producer, "fit", producer, "passed"
         for host in ("octave", "node", "go"):
@@ -64,12 +67,17 @@ def main():
     files = {
         name: root / name
         for name in (
+            "train.json",
+            "recipe.json",
             "predictor.json",
             "predict.json",
             "expected.json",
             "oracle-evidence.json",
         )
     }
+    files["u07_example"] = (
+        Path(os.environ["NIRS4ALL_SDK_SOURCE"]) / u07_selection.EXAMPLE
+    )
     files.update(
         {
             key: Path(os.environ[key])
@@ -81,6 +89,7 @@ def main():
         for key, path in files.items()
     }
     observations = {"ragged": workspace.run(include_go=True), "u07": raw_u07.main()}
+    observations["u07"].extend(u07_selection.run(root, files["u07_example"]))
     require_complete(observations)
     # A missing consumer result must fail even if another replaces it and
     # the number of observations is unchanged.

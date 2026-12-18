@@ -36,11 +36,12 @@ IO public-dataset and Methods with its WASM assets. Use a new fixture
 directory and a matching full Python SDK installation and checkout.
 
 ```sh
+export NIRS4ALL_SDK_SOURCE="$(cd ../nirs4all && pwd)"
 export NIRS4ALL_MULTIMODAL_FIXTURE="$(mktemp -d)/u07"
 python bindings/python/tests/qualification/make_multimodal_fixture.py \
-    --sdk-source ../nirs4all --output "$NIRS4ALL_MULTIMODAL_FIXTURE"
+    --sdk-source "$NIRS4ALL_SDK_SOURCE" --output "$NIRS4ALL_MULTIMODAL_FIXTURE"
 python bindings/python/tests/qualification/check_multimodal_oracle.py \
-    --sdk-source ../nirs4all --directory "$NIRS4ALL_MULTIMODAL_FIXTURE"
+    --sdk-source "$NIRS4ALL_SDK_SOURCE" --directory "$NIRS4ALL_MULTIMODAL_FIXTURE"
 python tests/parity/workflows/raw_u07.py
 ```
 
@@ -52,6 +53,26 @@ order. Labels include a UTF-8 singleton. Missing and deliberately shifted
 predictions exercise the comparator. Keep the existing fit, cold replay,
 grid selection, archive and schema checks in the individual hosts.
 
+## U07 grouped selection
+
+Run `python tests/parity/workflows/u07_selection.py` with the same environment,
+including the installed SDK, DAG-ML and a trusted SDK source directory.
+The test loads the example from that directory and trains the public SDK
+grid. A fresh Core Python controller executes the same signed campaign in
+DAG-ML. Both paths use Methods for numerics and DAG-ML for scheduling and
+selection. They share the request and grouped folds.
+
+The test compares both exported training outcomes, including all 47 score
+reports, the eight candidates, their OOF predictions and the selected recipe.
+It verifies the fit populations for every candidate, the repeated winner CV
+and the single full refit against the 36 training samples. The 12 held-out
+samples belong to separate groups. Independent sklearn fits check per-fold
+and pooled validation RMSE, the winner and held-out RMSE. The two test
+ensembles average the winner's three fold predictions with equal weights
+or inverse validation RMSE. Both predictions and scores use the original
+absolute and relative tolerances of 2e-7. Core replays both
+archives on the 12 target-free rows against the same RAW references and
+tolerances above. The other RAW clients do not run this grid.
 
 ## Combined check
 
@@ -64,12 +85,13 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only these synthetic cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-56 observations, including the expected refusals. It checks that a missing
+58 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
 | --- | --- | --- |
 | U07 | Two target labels for prediction and nine malformed envelopes refused on load by Python, R, Octave and JS | 44 |
+| U07 | Grouped grid selection via the installed Python SDK and direct Core Python controller | 2 |
 | Ragged | Python and R fit. Octave, Node and Go query each result | 8 |
 | Ragged | Python and Node replay the original rows and four unseen samples with irregular timing and an absent signal | 4 |
 
