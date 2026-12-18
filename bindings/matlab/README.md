@@ -40,7 +40,7 @@ MATLAB/Octave execution support.
 - `nirs4all.calibrate()`, `predictCalibrated()`, `conformalMetrics()` and
   `robustness()` expose held-out calibration and frozen native audits.
 
-These native workflows target `nirs4all-core-archive` 0.8.0 and a Methods
+These native workflows target `nirs4all-core-archive` 0.9.0 and a Methods
 ABI 2.31 or compatible later 2.x library. The retained Core 0.4.7 qualification
 used Methods 1.3.13 (ABI 2.20) and does not qualify this new cohort. Current
 release evidence records the checks actually executed and their limits. Supply the
@@ -57,7 +57,15 @@ Octave; it does not establish a licensed MATLAB runtime qualification.
 flat. JSON-decoded numeric matrices and nested numeric cells are accepted so the
 same oracle fixtures work in MATLAB and Octave.
 
-The portable MATLAB/Octave Kennard-Stone path is fraction-only and refuses nonempty `n_train`; missing fields, null-empty values and empty characters remain unset, while native owner count support is unchanged.
+For portable Kennard-Stone splits use `test_size`. Core rejects an explicit
+`n_train` in JSON or YAML, including an empty array. Pass the original text
+or file to preserve its meaning. Execution uses the native Core decoder.
+The local display returned by `loadPipelineDefinition` covers a YAML subset.
+
+A struct supplied directly, including one created by `jsondecode`, is a
+local input. In its Kennard-Stone parameters an empty numeric array or an
+empty character vector means the optional count was omitted. Zero and
+false remain explicit values and are refused.
 
 Savitzky-Golay defaults to `mode = 'interp'` for full nirs4all parity and
 preserves explicit methods-backed modes (`mirror`, `constant`, `nearest`,

@@ -992,10 +992,24 @@ fn legacy_preprocessing_params(value: &Value) -> Vec<f64> {
     }
 }
 
+// A Value alone cannot distinguish competing split parameters or dataset
+// fields. Check the original JSON once at the native transport boundary.
+pub(crate) fn check_json_keys(input: &str) -> Result<(), String> {
+    crate::archive_codec::scan_json_structure_charged(input.as_bytes(), usize::MAX, &mut |_| true)
+        .map_err(|error| {
+            error
+                .to_string()
+                .replacen("manifest", "portable document", 1)
+        })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn decode_definition(input: &str) -> Result<Value, String> {
     match serde_json::from_str(input) {
-        Ok(value) => Ok(value),
+        Ok(value) => {
+            check_json_keys(input)?;
+            Ok(value)
+        }
         Err(_) => serde_yaml::from_str::<serde_yaml::Value>(input)
             .map_err(|e| e.to_string())
             .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),

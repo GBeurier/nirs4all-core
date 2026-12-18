@@ -39,17 +39,50 @@ for idx = 1:numel(unsetCounts)
     assert(stoppedWithoutFit, 'Omission control must stop at missing Methods or the empty dataset.');
 end
 
-% The local omission convention must not rewrite JSON or other operators.
+% Preserve explicit wire values through the owner decoder.
 wire = jsonencode(struct('pipeline', {{struct('class', 'n4m.KennardStone', ...
     'params', struct('n_train', [])), model}}));
-for source = {wire, struct('steps', {{struct('class', 'n4m.SNV', ...
-        'params', struct('n_train', [])), model}})}
+yaml = ['pipeline:' newline '  - class: n4m.KennardStone' newline ...
+    '    params:' newline '      n_train: []' newline ...
+    '  - model:' newline '      class: n4m.PLSRegression' newline];
+flow = '{pipeline: [{class: n4m.KennardStone, params: {n_train: []}}, {model: {class: n4m.PLSRegression}}]}';
+for source = {wire, yaml, flow, nirs4all.loadPipelineDefinition(yaml)}
     try
         nirs4all.runPortablePipeline(source{1}, struct());
         error('nirs4all:testFailed', 'Unexpected acceptance of an undeclared count.');
     catch err
         assert(strcmp(err.identifier, 'nirs4all:UnsupportedOperator'), err.message);
+        assert(strcmp(err.message, expectedMessage), err.message);
     end
+end
+
+% A repeated key must not hide an invalid split from the owner.
+duplicateYaml = strrep(yaml, 'n_train: []', ['test_size: 0' newline '      test_size: 0.25']);
+duplicateJson = strrep(wire, '"n_train":[]', '"test_size":0,"test_size":0.25');
+for source = {duplicateYaml, duplicateJson}
+    try
+        nirs4all.runPortablePipeline(source{1}, struct());
+        error('nirs4all:testFailed', 'Duplicate split parameter was lost.');
+    catch err
+        assert(strcmp(err.identifier, 'nirs4all:InvalidPipeline'), err.message);
+        assert(~isempty(strfind(err.message, 'duplicate')), err.message);
+    end
+end
+try
+    nirs4all.runPortablePipeline('{"pipeline":[', struct());
+    error('nirs4all:testFailed', 'Invalid JSON accepted.');
+catch err
+    assert(strcmp(err.identifier, 'nirs4all:InvalidPipeline'), err.message);
+end
+
+snv.params = struct('n_train', []);
+try
+    nirs4all.runPortablePipeline(struct('steps', {{snv, model}}), struct());
+    error('nirs4all:testFailed', 'Unexpected acceptance of an SNV count.');
+catch err
+    assert(strcmp(err.identifier, 'nirs4all:UnsupportedOperator'), err.message);
+    assert(~isempty(strfind(err.message, '.params.n_train')), err.message);
+    assert(isempty(strfind(err.message, 'KennardStone')), err.message);
 end
 
 fprintf('portable_count_refusal: supplied counts refused and omissions accepted through parsing; no fits.\n');

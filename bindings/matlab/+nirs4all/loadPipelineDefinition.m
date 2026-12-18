@@ -1,7 +1,12 @@
 function definition = loadPipelineDefinition(source)
 %LOADPIPELINEDEFINITION Load a nirs4all JSON/YAML pipeline definition.
 
-[data, originalSource] = parsePipelineSource(source);
+[originalSource, extension] = nirs4all.pipelineSource(source);
+if ischar(originalSource)
+    data = parsePipelineText(originalSource, extension);
+else
+    data = originalSource;
+end
 original = data;
 data = normalizePipelineRoot(data);
 
@@ -34,43 +39,6 @@ if isstruct(value)
 end
 error('nirs4all:InvalidPipeline', ...
     'Pipeline definition key ''pipeline'' or ''steps'' must contain a list of steps.');
-end
-
-function [data, originalSource] = parsePipelineSource(source)
-originalSource = source;
-if ischar(source)
-    path = pathLikeSource(source);
-    if ~isempty(path)
-        if exist(path, 'file') ~= 2
-            error('nirs4all:MissingPipelineFile', 'Configuration file does not exist: %s', path);
-        end
-        text = fileread(path);
-        originalSource = text;
-        [~, ~, extension] = fileparts(path);
-        data = parsePipelineText(text, lower(extension));
-        return
-    end
-    data = parsePipelineText(source, '');
-    return
-end
-
-if isstring(source)
-    [data, originalSource] = parsePipelineSource(char(source));
-    return
-end
-
-data = source;
-end
-
-function path = pathLikeSource(source)
-path = '';
-if ~isempty(regexp(source, '[\r\n]', 'once'))
-    return
-end
-[~, ~, extension] = fileparts(source);
-if any(strcmpi(extension, {'.json', '.yaml', '.yml'})) || exist(source, 'file') == 2
-    path = source;
-end
 end
 
 function data = parsePipelineText(text, extension)

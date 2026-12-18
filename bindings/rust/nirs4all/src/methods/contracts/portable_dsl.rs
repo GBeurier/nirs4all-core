@@ -492,15 +492,15 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
         };
         params.remove("_comment");
         params.remove("comment");
-        if matches!(
-            class,
-            "n4m.KennardStone"
-                | "splitters.kennard_stone"
-                | "nirs4all.operators.splitters.KennardStoneSplitter"
-                | "nirs4all.operators.splitters.splitters.KennardStoneSplitter"
-        ) {
+        if portable_ks(class) {
             if terminal || splitter.is_some() {
                 return Err(refuse(&path, "one optional splitter required"));
+            }
+            if params.contains_key("n_train") {
+                return Err(refuse(
+                    &format!("{path}.params.n_train"),
+                    "unsupported portable KennardStone count, use test_size",
+                ));
             }
             keys(&params, &["test_size"], &format!("{path}.params"))?;
             let size = number(
@@ -988,6 +988,18 @@ mod portable_tests {
             json!({"pipeline":[{"model":{"class":"n4m.PLS"},"params":{"scale":false}}]}),
         ] {
             assert!(admit_portable_linear(&v).is_err());
+        }
+    }
+    #[test]
+    fn count_refusal_identifies_only_the_splitter() {
+        for class in ["n4m.KennardStone", "n4m.SNV"] {
+            let value = json!({"pipeline":[{"class":class,"params":{"n_train":[]}},{"model":{"class":"n4m.PLS"}}]});
+            let message = admit_portable_linear(&value).unwrap_err().to_string();
+            assert!(message.contains("$.pipeline[0].params.n_train: unsupported"));
+            assert_eq!(
+                message.contains("KennardStone"),
+                class == "n4m.KennardStone"
+            );
         }
     }
     #[test]

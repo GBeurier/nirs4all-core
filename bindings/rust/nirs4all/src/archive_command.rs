@@ -804,8 +804,11 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
         command,
         "portable-pipeline-expand" | "portable-pipeline-plan" | "portable-pipeline-run"
     ) {
-        let mut record: Value =
-            serde_json::from_str(&read_json_transport(Path::new(required(values, "input")?))?)?;
+        let mut record: Value = {
+            let input = read_json_transport(Path::new(required(values, "input")?))?;
+            crate::portable_execution::check_json_keys(&input)?;
+            serde_json::from_str(&input)?
+        };
         if let Some(path) = values.get("definition-yaml") {
             let request = record
                 .as_object_mut()
@@ -2343,6 +2346,32 @@ mod tests {
             value[field] = invalid;
             assert!(check_multimodal_predictor(&value.to_string()).is_err());
         }
+    }
+
+    #[test]
+    fn portable_split_cannot_be_overwritten_by_a_duplicate_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("request.json");
+        let output = dir.path().join("plan.json");
+        let recipe = r#"{"pipeline":[{"class":"n4m.KennardStone","params":{"test_size":0,"test_\u0073ize":0.25}},{"model":{"class":"n4m.PLS"}}]}"#;
+        std::fs::write(
+            &input,
+            format!(r#"{{"schema_version":1,"definition":{recipe}}}"#),
+        )
+        .unwrap();
+        let error = execute_archive_command([
+            "portable-pipeline-plan".into(),
+            "--input".into(),
+            input.into_os_string(),
+            "--output".into(),
+            output.clone().into_os_string(),
+        ])
+        .unwrap_err();
+        assert!(error.to_string().contains("duplicate object key"));
+        assert!(!output.exists());
+        assert!(crate::portable_execution::decode_definition(recipe)
+            .unwrap_err()
+            .contains("duplicate object key"));
     }
 
     #[test]

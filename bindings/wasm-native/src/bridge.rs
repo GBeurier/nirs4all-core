@@ -141,6 +141,7 @@ fn execute(op: &str, request: &str, source: &str, run: &str) -> Transport<String
     let runtime = Path::new("wasm");
     let result = match op {
         "portable" => {
+            portable_execution::check_json_keys(request)?;
             // Validate the full catalog once before step lookups use the host index.
             methods::N4mManifest::from_json(&roles::manifest_json()?)
                 .map_err(|error| error.to_string())?;
