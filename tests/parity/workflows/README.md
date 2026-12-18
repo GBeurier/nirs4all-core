@@ -1,5 +1,33 @@
 # Shared CPU workflow tests
 
+## Installed Linux release check
+
+After publication, run [Installed Linux workflow parity](../../../.github/workflows/installed-parity.yml)
+from the Core revision that contains the tests to qualify. Supply the five
+exact release versions without tag prefixes. For example, the first planned
+cohort uses Core `0.9.0`, SDK `1.8.0`, R `0.10.0`, DAG-ML `0.11.0` and IO
+`0.6.1`. The workflow also selects Methods 1.10.0, DAG-ML Data 0.3.1 and
+Formats 0.5.0. It has read-only repository access and never publishes.
+
+The runner installs released Python wheels, npm clients and the Core CLI
+from the published crate with its packaged lock. DAG-ML and IO must match
+that lock. The SDK tag supplies the U07 example. The R product is installed
+from its `vX.Y.Z` tag. The Methods R source archive supplies the matching
+headers for both the R binding and the single multimodal Octave MEX.
+Both link to the Python wheel's libn4m. The two MATLAB/Octave ZIPs come
+from their owners' GitHub releases.
+
+The [installed runner](installed.sh) checks that an absent Node client fails
+at import, generates U07 and its independent reference, then runs the two
+Make targets below. It rejects skipped pytest cases. The
+`installed-workflow-evidence` artifact includes the 166 observations,
+client paths and hashes, package reports and locks, phase timings and JUnit
+reports. A failed run can leave partial diagnostics. Only a successful job
+qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
+qualify Chromium, licensed MATLAB or mixed-runtime workers.
+
+## Local prerequisites
+
 Run from the Core checkout on Linux with the candidate Core wheel, IO,
 Methods, NumPy, sklearn, pytest, Node 22 and R package installed. Unpack the Core
 Octave ZIP. Set `NIRS4ALL_CORE_CLI` and `N4M_LIBRARY_PATH` to absolute files
