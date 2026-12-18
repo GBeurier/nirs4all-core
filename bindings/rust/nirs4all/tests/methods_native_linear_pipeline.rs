@@ -681,6 +681,10 @@ fn target_selection_classification_and_reserved_parameters_keep_reference_policy
         "class_label"
     );
     assert_eq!(
+        json!(request)["options"]["selection"]["id"],
+        "selection:balanced_accuracy"
+    );
+    assert_eq!(
         json!(request)["options"]["selection"]["metric"],
         json!({"name":"balanced_accuracy","objective":"maximize"})
     );

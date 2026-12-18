@@ -48,6 +48,20 @@ def verify_target(outcome, name, ids, x, y, observed):
     folds = outcome["effective_plan"]["fold_set"]
     assert folds["sample_ids"] == sorted(ids) and len(folds["folds"]) == 2
     assert outcome["score_set"]["selection_metric"] == "balanced_accuracy"
+    policy_id = "selection:balanced_accuracy"
+    selections = outcome["execution_bundle"]["selections"]
+    assert list(selections) == [policy_id]
+    selection = selections[policy_id]
+    assert selection["policy_id"] == policy_id
+    assert selection["metric_name"] == "balanced_accuracy"
+    assert selection["objective"] == "maximize"
+    assert selection["evaluation_scope"] == "oof"
+    assert selection["selected_candidate_id"] == outcome["selected_variant_id"]
+    assert [
+        e["scope_id"]
+        for e in outcome["training_influence"]["entries"]
+        if e["kind"] == "hpo_selection"
+    ] == [f"select:{policy_id}"]
     assert outcome["refit"]["status"] == "completed"
     expected = {}
     oof = np.empty_like(y)
@@ -55,6 +69,7 @@ def verify_target(outcome, name, ids, x, y, observed):
     scopes = {None: sorted(ids)}
     for i, fold in enumerate(folds["folds"]):
         key = fold["fold_id"]
+        assert key == f"core.fold.{i}"
         valid, train = rows[i::2], rows[1 - i :: 2]
         assert fold["validation_sample_ids"] == sorted(ids[i::2])
         assert fold["train_sample_ids"] == sorted(ids[1 - i :: 2])
@@ -68,6 +83,12 @@ def verify_target(outcome, name, ids, x, y, observed):
         expected["train", key] = labels, train
         expected["train_pool", key] = labels, rows
 
+    np.testing.assert_allclose(
+        selection["selected_score"],
+        balanced_accuracy_score(y[observed], oof[observed]),
+        atol=1e-14,
+        rtol=0,
+    )
     for key, training in scopes.items():
         scope = "refit:full" if key is None else f"fit_cv:{key}"
         fits = [

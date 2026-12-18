@@ -456,6 +456,13 @@ def verify_fit(root, observation, dataset, classifier, x):
         broken["targets"][0]["oof_averages"][0]["predictions"]["values"][0][0] += 1
         with TestCase().assertRaises(AssertionError):
             check(broken)
+        if classifier:
+            # A matching projection and export could both carry a wrong label.
+            altered = deepcopy(model)
+            outcome = altered["target_models"][0]["model"]["training_outcome"]
+            outcome["oof_averages"] = broken["targets"][0]["oof_averages"]
+            with TestCase().assertRaises(AssertionError):
+                classification.verify_model(altered, broken, dataset, x)
         missing = deepcopy(evidence)
         missing["targets"].pop()
         with TestCase().assertRaises(AssertionError):

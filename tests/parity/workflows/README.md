@@ -46,7 +46,12 @@ It checks exact votes, identities, target masks and refit predictions.
 The two validation folds have different balanced accuracies on the
 three-class target. The equal and weighted train votes differ. The oracle
 checks accuracy, balanced accuracy and weighted F1 on each report against
-sklearn with absolute tolerance 1e-14. This profile covers Core's native
+sklearn with absolute tolerance 1e-14. Each report counts the full population
+in `row_count`. Only rows with observed labels contribute to its metrics.
+The selection policy maximizes balanced accuracy on the pooled, observed
+OOF labels. The test checks its ID, selection influence and selected score.
+It also changes one OOF label in both the export and the query to check
+that the independent reference detects the error. This profile covers Core's native
 multimodal operations. The Python SDK's generic estimator has its own
 target policy.
 

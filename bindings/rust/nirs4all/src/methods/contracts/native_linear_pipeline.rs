@@ -400,6 +400,7 @@ pub(crate) fn lower_native_pipeline(
             return Err("native classification requires exactly one target".into());
         }
         request["options"]["outputs"][0]["prediction_kind"] = json!("class_label");
+        request["options"]["selection"]["id"] = json!("selection:balanced_accuracy");
         request["options"]["selection"]["metric"] =
             json!({"name":"balanced_accuracy","objective":"maximize"});
     }
