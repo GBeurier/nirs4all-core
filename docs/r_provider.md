@@ -103,7 +103,10 @@ The [Python provider](python_provider.md) describes the common response,
 revision retention and restore flag. For R the inventory digest is also a
 mandatory part of the resolution. Pass it as `--restore-inventory-sha256`
 to rebuild a damaged installation. A matching installation is reused.
-No old generation is automatically deleted.
+A later build for the same resolution reclaims marked incomplete copies
+after interruption. Previously published generations remain available to
+existing consumers. The [shared cache rules](python_provider.md#verify-and-restore)
+also apply to R.
 
 Launch a trusted consumer with a private working directory, HOME and
 TMPDIR, a controlled PATH and no inherited startup or library overrides.

@@ -130,9 +130,14 @@ the previous generation unchanged. Use a fresh output filename on each invocatio
 
 A SQLite writer transaction serializes preparation per resolution.
 Different resolutions can prepare concurrently. A successful switch
-preserves the previous directory for existing users. Interrupted builds
-can leave private unreferenced directories. There is no automatic garbage
-collection. Coordinate cleanup with all consumers of the cache.
+preserves the previous directory for existing users. A writer marks its
+private staging directory until publication. After a process interruption,
+the next build for that resolution reclaims incomplete directories with
+the matching marker while holding the writer transaction. A cache hit
+does no cleanup. Unmarked directories, including stages left by older
+providers or interrupted after marker removal, require manual review.
+Coordinate removal of published generations with all consumers. Never
+edit provider markers or share this private cache across trust domains.
 
 ## Keep the resolution with a training run
 

@@ -30,6 +30,29 @@ pub(crate) fn run(cmd: &mut Command, phase: &str) -> Result<()> {
     Ok(())
 }
 
+const INCOMPLETE: &str = ".nirs4all-incomplete";
+
+/// Only a writer for this resolution may reclaim interrupted installations.
+/// A published directory may still have readers long after it stops being active.
+fn reclaim_interrupted(cache: &Path, key: &str, active: Option<&str>) -> Result<()> {
+    for entry in fs::read_dir(cache)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if Some(name) == active || !name.starts_with("generation-") || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        let marker = entry.path().join(INCOMPLETE);
+        if let Ok(metadata) = marker.symlink_metadata() {
+            if metadata.is_file() && fs::read(&marker)? == key.as_bytes() {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A separate local database per resolution serializes concurrent preparations.
 /// Only a committed generation is discoverable. Worker environments stay at
 /// their original absolute path and are never updated in place.
@@ -80,7 +103,7 @@ pub(crate) fn prepare(
     let expected = pinned.or(restore);
     // Previous generations stay available. Measure an existing generation
     // without holding the writer slot, even during concurrent restarts.
-    let tx = loop {
+    let (tx, previous) = loop {
         let snapshot = current(&db)?;
         if let Some((name, saved)) = &snapshot {
             if expected.is_some_and(|digest| digest != saved) {
@@ -93,13 +116,20 @@ pub(crate) fn prepare(
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if current(&tx)? == snapshot {
-            break tx;
+            break (tx, snapshot);
         }
         // A concurrent install or repair won. Check its actual bytes.
     };
+    reclaim_interrupted(
+        &cache,
+        &key,
+        previous.as_ref().map(|(name, _)| name.as_str()),
+    )?;
     let stage = tempfile::Builder::new()
         .prefix("generation-")
         .tempdir_in(&cache)?;
+    let marker = stage.path().join(INCOMPLETE);
+    fs::write(&marker, &key)?;
     install(stage.path())?;
     let reply = inspect(stage.path(), expected, false)?;
     let name = stage
@@ -111,7 +141,53 @@ pub(crate) fn prepare(
         "INSERT OR REPLACE INTO active VALUES(1,?1,?2)",
         params![name, reply["inventory"]["lock_sha256"].as_str()],
     )?;
+    // A crash between unlink and commit may leave unmarked files. Preserve
+    // them rather than risking removal of a generation returned to a caller.
+    fs::remove_file(marker)?;
     tx.commit()?;
     let _ = stage.keep();
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reclaim_only_marked_private_stages_of_the_same_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = "a".repeat(64);
+        for name in [
+            "generation-active",
+            "generation-previous",
+            "generation-abandoned",
+            "generation-foreign",
+            "unrelated",
+        ] {
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("payload"), "data").unwrap();
+            if name != "generation-previous" {
+                let digest = if name == "generation-foreign" {
+                    "foreign"
+                } else {
+                    &key
+                };
+                fs::write(path.join(INCOMPLETE), digest).unwrap();
+            }
+        }
+        std::os::unix::fs::symlink(root.join("unrelated"), root.join("generation-link")).unwrap();
+        reclaim_interrupted(root, &key, Some("generation-active")).unwrap();
+        assert!(!root.join("generation-abandoned").exists());
+        for name in [
+            "generation-active",
+            "generation-previous",
+            "generation-foreign",
+            "generation-link",
+            "unrelated",
+        ] {
+            assert!(root.join(name).join("payload").is_file());
+        }
+    }
 }
