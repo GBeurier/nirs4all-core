@@ -1,10 +1,12 @@
-"""Opt-in Dag-ML 0.3.23 multi-target Archive V2 replay witness.
+"""Opt-in native Package V2 replay in current Core V1 containers.
 
-Set ``NIRS4ALL_CORE_LIVE_ARCHIVE_V2`` to a valid two-feature, multi-target
-Methods Archive V2 produced by Dag-ML 0.3.23 and
-``NIRS4ALL_CORE_LIVE_METHODS_LIBRARY`` to a compatible ``libn4m``. The test is
-intentionally fixture-free: archives and native binaries remain release
-artifacts rather than committed test data.
+``NIRS4ALL_CORE_LIVE_ARCHIVE_V2`` holds the historical DAG-ML 0.3.23
+two-target PLS witness from python-legacy023-replay-real-fixture-linux.
+Re-export its exact outcome and package with write_native_predictor_package.
+``NIRS4ALL_CORE_LIVE_CONFORMAL_ARCHIVE_V2`` holds a separate calibrated
+two-feature, single-target PLS model. Both require the installed Core
+dag-ml extra, packaging for the test and a compatible libn4m at
+``NIRS4ALL_CORE_LIVE_METHODS_LIBRARY``.
 """
 
 from __future__ import annotations
@@ -20,10 +22,12 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from importlib.metadata import requires, version
 from pathlib import Path
 from typing import Any
 
 from nirs4all_core import (
+    read_archive_v2_payloads,
     read_portable_predictor_package_v2,
     replay_methods_archive_v2,
     replay_methods_archive_v2_conformal_presentation_v1,
@@ -34,6 +38,9 @@ _CONFORMAL_ARCHIVE_ENV = "NIRS4ALL_CORE_LIVE_CONFORMAL_ARCHIVE_V2"
 _LIBRARY_ENV = "NIRS4ALL_CORE_LIVE_METHODS_LIBRARY"
 _TMPDIR_ENV = "NIRS4ALL_CORE_LIVE_TMPDIR"
 _FINGERPRINT_PREFIX = b"n4a-matrix-f64-le.v1\0"
+_HISTORICAL_PACKAGE_SHA256 = (
+    "453948e9ba42c54ac17f72380248b2a7da684b22395d0bf553e3dcc2525793de"
+)
 
 
 def _canonical_json(value: Any) -> str:
@@ -51,8 +58,24 @@ def _feature_fingerprint(matrix: list[list[float]]) -> str:
     return hasher.hexdigest()
 
 
-def _contracts(package: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def _contracts(
+    package: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Sign a fresh target-free replay using the installed Core's DAG-ML extra."""
+    from packaging.requirements import Requirement
+
     dag_ml: Any = importlib.import_module("dag_ml")
+    [requirement] = [
+        req
+        for req in map(Requirement, requires("nirs4all-core") or [])
+        if req.name == "dag-ml"
+        and (req.marker is None or req.marker.evaluate({"extra": "dag-ml"}))
+    ]
+    installed = version("dag-ml")
+    if dag_ml.__version__ != installed or installed not in requirement.specifier:
+        raise AssertionError(
+            f"DAG-ML {dag_ml.__version__} must match installed {installed} and {requirement}"
+        )
 
     matrix = [[1.5, 0.5], [3.5, 1.5]]
     sample_ids = ["predict.0", "predict.1"]
@@ -96,7 +119,9 @@ def _contracts(package: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any],
         {
             "schema_version": 1,
             "request_id": "replay:nirs4all.core_live_witness",
-            "source_outcome_fingerprint": package["training_outcome"]["outcome_fingerprint"],
+            "source_outcome_fingerprint": package["training_outcome"][
+                "outcome_fingerprint"
+            ],
             "phase": "PREDICT",
             "data_envelope_keys": sorted(envelopes),
             "output_binding_ids": [package["output_bindings"][0]["binding_id"]],
@@ -108,16 +133,27 @@ def _contracts(package: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any],
     return request, envelopes, inputs
 
 
-def _tamper_n4mm(source: Path, destination: Path) -> None:
-    with zipfile.ZipFile(source) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
-        member_path = manifest["payloads"]["methods"]["n4mm"][0]["member_path"]
-        with zipfile.ZipFile(destination, "x") as altered:
-            for info in archive.infolist():
-                payload = archive.read(info.filename)
-                if info.filename == member_path:
-                    payload = payload[:-1] + bytes([payload[-1] ^ 1])
-                altered.writestr(info, payload)
+def _tamper_n4mm(source: Path, destination: Path) -> str:
+    """Corrupt only the selected final refit's state and preserve the original manifest."""
+    inventory = read_archive_v2_payloads(source)
+    [refit] = json.loads(inventory["package"])["execution_bundle"]["refit_artifacts"]
+    digest = refit["artifact"]["content_fingerprint"]
+    members: dict[str, bytes] = inventory["members"]
+    [member_path] = [
+        path
+        for path, data in members.items()
+        if data.startswith(b"N4MM") and hashlib.sha256(data).hexdigest() == digest
+    ]
+    with (
+        zipfile.ZipFile(source) as archive,
+        zipfile.ZipFile(destination, "x") as altered,
+    ):
+        for info in archive.infolist():
+            payload = archive.read(info.filename)
+            if info.filename == member_path:
+                payload = payload[:-1] + bytes([payload[-1] ^ 1])
+            altered.writestr(info, payload)
+    return member_path
 
 
 @unittest.skipUnless(
@@ -128,12 +164,11 @@ class LiveArchiveV2ReplayTests(unittest.TestCase):
     def setUp(self) -> None:
         self.archive = Path(os.environ[_ARCHIVE_ENV])
         self.library = Path(os.environ[_LIBRARY_ENV])
-        package = json.loads(read_portable_predictor_package_v2(self.archive))
-        dag_ml: Any = importlib.import_module("dag_ml")
-        self.assertEqual(dag_ml.__version__, "0.3.23")
-        self.target_names = package["output_bindings"][0]["target_names"]
-        self.assertGreaterEqual(len(self.target_names), 2)
-        self.request, self.envelopes, self.inputs = _contracts(package)
+        package = read_portable_predictor_package_v2(self.archive)
+        self.assertEqual(
+            hashlib.sha256(package).hexdigest(), _HISTORICAL_PACKAGE_SHA256
+        )
+        self.request, self.envelopes, self.inputs = _contracts(json.loads(package))
 
     def test_real_wheel_replays_multi_target_n4mm_with_valid_cross_link(self) -> None:
         outcome = replay_methods_archive_v2(
@@ -154,16 +189,24 @@ class LiveArchiveV2ReplayTests(unittest.TestCase):
         self.assertEqual(outcome["prediction_block_count"], 1)
         block = outcome["outputs"][0]["predictions"][0]
         self.assertEqual(block["sample_ids"], ["predict.0", "predict.1"])
-        self.assertEqual(len(block["values"]), 2)
-        self.assertTrue(all(len(row) == len(self.target_names) for row in block["values"]))
-        self.assertTrue(all(math.isfinite(value) for row in block["values"] for value in row))
+        self.assertEqual(block["target_names"], ["protein", "moisture"])
+        expected = [
+            [1.6363636363636365, 13.272727272727273],
+            [2.4999999999999996, 15.0],
+        ]
+        for row, reference in zip(block["values"], expected, strict=True):
+            for value, target in zip(row, reference, strict=True):
+                self.assertTrue(
+                    math.isclose(value, target, rel_tol=1e-12, abs_tol=1e-12),
+                    (value, target),
+                )
 
     def test_tampered_n4mm_is_refused_before_replay(self) -> None:
         temporary_root = os.environ.get(_TMPDIR_ENV, "/dev/shm")
         with tempfile.TemporaryDirectory(dir=temporary_root) as directory:
             altered = Path(directory) / "tampered.n4a"
-            _tamper_n4mm(self.archive, altered)
-            with self.assertRaisesRegex(ValueError, "refused|mismatch|integrity"):
+            member_path = _tamper_n4mm(self.archive, altered)
+            with self.assertRaisesRegex(ValueError, "mismatch|integrity") as captured:
                 replay_methods_archive_v2(
                     altered,
                     self.request,
@@ -173,6 +216,7 @@ class LiveArchiveV2ReplayTests(unittest.TestCase):
                     outcome_id="outcome:core.live_witness.tampered",
                     run_id="run:core.live_witness.tampered",
                 )
+            self.assertIn(member_path, str(captured.exception))
 
 
 @unittest.skipUnless(
@@ -264,7 +308,7 @@ class LiveArchiveV2ConformalReplayTests(unittest.TestCase):
         temporary_root = os.environ.get(_TMPDIR_ENV, "/dev/shm")
         with tempfile.TemporaryDirectory(dir=temporary_root) as directory:
             altered = Path(directory) / "tampered-conformal.n4a"
-            _tamper_n4mm(self.archive, altered)
+            member_path = _tamper_n4mm(self.archive, altered)
             with self.assertRaises(ValueError) as captured:
                 replay_methods_archive_v2_conformal_presentation_v1(
                     altered,
@@ -276,7 +320,8 @@ class LiveArchiveV2ConformalReplayTests(unittest.TestCase):
                     run_id="run:core.conformal.tampered",
                 )
         message = str(captured.exception)
-        self.assertRegex(message, "refused|mismatch|integrity")
+        self.assertRegex(message, "mismatch|integrity")
+        self.assertIn(member_path, message)
         self.assertNotIn("cannot configure the Methods runtime", message)
 
 
