@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
+from yaml.nodes import MappingNode
 
 from ._n4m_roles import n4m_role_method_id, resolves_n4m_role
 
@@ -52,15 +54,15 @@ def load_pipeline_definition(source: str | Path | dict[str, Any] | list[Any]) ->
             source_text = path.read_bytes().decode("utf-8")
             data = _parse_text(source_text, suffix=path.suffix.lower())
         else:
-            source_text = source
-            data = _parse_text(source, suffix="")
+            source_text = str(source)
+            data = _parse_text(source_text, suffix="")
 
     original = deepcopy(data)
     data = _normalize_pipeline_root(data)
 
     pipeline = data["pipeline"]
     if not isinstance(pipeline, list):
-        raise ValueError("Pipeline definition key 'pipeline' or 'steps' must contain a list of steps.")
+        raise ValueError("Pipeline definition key 'pipeline' or 'steps' must contain a list of steps.")  # noqa: TRY004
 
     cleaned_pipeline = _strip_comments(pipeline)
     _require_resolved_role_tokens(cleaned_pipeline)
@@ -96,16 +98,36 @@ def portable_class_names(definition: PipelineDefinition | dict[str, Any] | list[
     return classes
 
 
-def _parse_text(text: str, *, suffix: str) -> Any:
-    if suffix == ".json":
-        return json.loads(text)
-    if suffix in {".yaml", ".yml"}:
-        return yaml.safe_load(text)
+def _unique_mapping(pairs: Iterable[tuple[Any, Any]]) -> dict[Any, Any]:
+    result: dict[Any, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate pipeline key {key!r}")
+        result[key] = value
+    return result
 
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return yaml.safe_load(text)
+
+class _PipelineLoader(yaml.SafeLoader):
+    """Keep PyYAML's safe constructors and reject competing explicit keys."""
+
+    def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[Any, Any]:
+        # Inspect the explicit keys before PyYAML expands inherited defaults.
+        _unique_mapping(
+            (self.construct_object(key, deep=deep), None)
+            for key, _ in node.value
+            if key.tag != "tag:yaml.org,2002:merge"
+        )
+        return super().construct_mapping(node, deep=deep)
+
+
+def _parse_text(text: str, *, suffix: str) -> Any:
+    if suffix not in {".yaml", ".yml"}:
+        try:
+            return json.loads(text, object_pairs_hook=_unique_mapping)
+        except json.JSONDecodeError:
+            if suffix == ".json":
+                raise
+    return yaml.load(text, Loader=_PipelineLoader)
 
 
 def _path_like_source(source: str) -> Path | None:

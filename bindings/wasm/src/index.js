@@ -297,11 +297,8 @@ function importUpstreamCandidate(candidate) {
 }
 
 function parsePipelineText(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return parseYaml(text);
-  }
+  // The YAML 1.2 reader also checks decoded JSON keys before object creation.
+  return parseYaml(text, { uniqueKeys: true });
 }
 
 function clone(value) {

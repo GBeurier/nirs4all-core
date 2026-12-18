@@ -2,11 +2,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { runBrowserPortablePipeline } from '../src/index.js';
+import { loadPipelineDefinition, runBrowserPortablePipeline } from '../src/index.js';
 import { requireMethodsArtifact } from './methods-artifact.js';
 
 const read = path => readFileSync(new URL('../../../tests/parity/' + path, import.meta.url), 'utf8');
 const oracle = JSON.parse(read('expected/portable_python_oracle.json'));
+
+test('duplicate split keys are refused before loading a Methods runtime', async () => {
+  for (const source of [
+    '{"pipeline":[{"class":"n4m.KennardStone","params":{"test_size":0,"test_\\u0073ize":0.25}}]}',
+    'pipeline:\n  - class: n4m.KennardStone\n    params: {test_size: 0, test_size: 0.25}',
+  ]) {
+    assert.throws(() => loadPipelineDefinition(source), /keys must be unique/);
+    await assert.rejects(runBrowserPortablePipeline(source, oracle.dataset), /keys must be unique/);
+  }
+});
 
 function close(actual, expected, tolerance) {
   assert.equal(actual.length, expected.length);
