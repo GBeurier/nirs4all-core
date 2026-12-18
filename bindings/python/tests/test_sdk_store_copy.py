@@ -164,6 +164,72 @@ def test_committed_wal_and_opaque_history(tmp_path):
         db.close()
 
 
+def test_score_only_predictions_need_exact_declarations(tmp_path):
+    pytest.importorskip("nirs4all")
+    from nirs4all.pipeline.storage.workspace_store import WorkspaceStore
+
+    source = tmp_path / "source"
+    with WorkspaceStore(source) as store:
+        run = store.begin_run("summary", {}, [])
+        pipeline = store.begin_pipeline(run, "p", [], [], "cohort", "data")
+        chain = store.save_chain(pipeline, [], -1, "model", "", "score_only", {}, {})
+        ids = [
+            store.save_prediction(
+                pipeline,
+                chain,
+                "cohort",
+                "model",
+                "model",
+                fold,
+                "val",
+                0.1,
+                None,
+                None,
+                "rmse",
+                "regression",
+                3,
+                5,
+                {},
+                {},
+                None,
+                None,
+                0,
+                0.0,
+            )
+            for fold in ("fold_0", "fold_1")
+        ]
+        store.complete_pipeline(pipeline, 0.1, None, "rmse", 2)
+        store.complete_run(run, {})
+    assert not list(source.rglob("*.parquet"))
+    target = tmp_path / "target"
+
+    def capture(declared):
+        workspace(
+            target,
+            "copy_sdk_v5",
+            source=str(source),
+            project_id="pilot",
+            metadata_only_ids=declared,
+        )
+
+    with pytest.raises(RuntimeError, match="missing_sdk_arrays"):
+        capture([ids[0], ids[0]])
+    with pytest.raises(RuntimeError, match="unknown_sdk_prediction"):
+        capture([ids[0], "unknown"])
+    assert not target.exists()
+    capture(ids)
+    backup = tmp_path / "backup"
+    workspace(target, "backup", destination=str(backup))
+    store_metadata = workspace(backup, "list")["result"]["sdk_store"]
+    assert store_metadata["declared_metadata_only_ids"] == sorted(ids)
+    restored = tmp_path / "restore"
+    workspace(backup, "restore_sdk_v5", destination=str(restored))
+    with WorkspaceStore.open_readonly(restored) as store:
+        for key in ids:
+            row = store.get_prediction(key, load_arrays=True)
+            assert row["val_score"] == 0.1 and "y_pred" not in row
+
+
 def test_refuse_unverified_store_without_publication(tmp_path):
     source = tmp_path / "source"
     create_store(source)

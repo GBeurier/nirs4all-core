@@ -4,7 +4,7 @@
 use super::{identifier, insert_entry, Result};
 use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -163,7 +163,12 @@ fn database_files(source: &Path) -> Result<BTreeMap<&'static str, (u64, std::tim
     Ok(files)
 }
 
-pub(super) fn capture(db: &mut Connection, stage: &Path, source: &Path) -> Result<i64> {
+pub(super) fn capture(
+    db: &mut Connection,
+    stage: &Path,
+    source: &Path,
+    declarations: &[String],
+) -> Result<i64> {
     // This is an offline copy. Even a read-only SQLite connection may create
     // WAL and shared-memory files, so only open the private working copy.
     let scratch = tempfile::tempdir_in(stage)?;
@@ -196,14 +201,23 @@ pub(super) fn capture(db: &mut Connection, stage: &Path, source: &Path) -> Resul
     if database_files(source)? != original {
         return Err("sdk_source_changed".into());
     }
+    let declared: BTreeSet<_> = declarations.iter().collect();
+    if !declared.is_empty() {
+        let mut lookup = snapshot.prepare("SELECT 1 FROM predictions WHERE prediction_id=?1")?;
+        for id in &declared {
+            if !lookup.exists([id])? {
+                return Err("unknown_sdk_prediction".into());
+            }
+        }
+    }
     // Detect a missing sidecar tree without duplicating ArrayStore's mapping
     // and tombstone semantics. Only the SDK can validate individual arrays.
     if !files
         .keys()
         .any(|name| name.starts_with("arrays/") && name.ends_with(".parquet"))
-        && snapshot
-            .prepare("SELECT 1 FROM predictions LIMIT 1")?
-            .exists([])?
+        && snapshot.query_row("SELECT count(*) FROM predictions", [], |row| {
+            row.get::<_, usize>(0)
+        })? != declared.len()
     {
         return Err("missing_sdk_arrays".into());
     }
@@ -244,15 +258,14 @@ pub(super) fn capture(db: &mut Connection, stage: &Path, source: &Path) -> Resul
     let bytes = serde_json::to_vec(&files)?;
     let hash = super::digest(&bytes);
     super::publish(stage, &bytes, &hash)?;
-    let revision = insert_entry(
-        &tx,
-        "sdk/store",
-        "sdk_store",
-        json!({
-            "profile":PROFILE, "sha256": hash, "files":files.len(),
-            "validation_level":"sqlite_and_refit_integrity"
-        }),
-    )?;
+    let mut entry = json!({
+        "profile":PROFILE, "sha256":hash, "files":files.len(),
+        "validation_level":"sqlite_and_refit_integrity"
+    });
+    if !declared.is_empty() {
+        entry["declared_metadata_only_ids"] = json!(declared);
+    }
+    let revision = insert_entry(&tx, "sdk/store", "sdk_store", entry)?;
     tx.commit()?;
     Ok(revision)
 }

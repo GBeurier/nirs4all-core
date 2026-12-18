@@ -52,6 +52,8 @@ enum Operation {
     CopySdkV5 {
         project_id: String,
         source: PathBuf,
+        #[serde(default)]
+        metadata_only_ids: Vec<String>,
     },
     RestoreSdkV5 {
         destination: PathBuf,
@@ -176,7 +178,7 @@ fn parent_directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn create(root: &Path, project: &str, sdk: Option<&Path>) -> Result<i64> {
+fn create(root: &Path, project: &str, sdk: Option<(&Path, &[String])>) -> Result<i64> {
     identifier(project)?;
     let parent = parent_directory(root);
     let stage = tempfile::tempdir_in(parent)?;
@@ -197,7 +199,9 @@ fn create(root: &Path, project: &str, sdk: Option<&Path>) -> Result<i64> {
     )?;
     db.execute_batch("COMMIT")?;
     let revision = match sdk {
-        Some(source) => sdk_v5::capture(&mut db, stage.path(), source)?,
+        Some((source, declarations)) => {
+            sdk_v5::capture(&mut db, stage.path(), source, declarations)?
+        }
         None => 0,
     };
     drop(db);
@@ -587,9 +591,13 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
     }
     let created_revision = match &request.operation {
         Create { project_id } => create(root, project_id, None)?,
-        CopySdkV5 { project_id, source } => {
+        CopySdkV5 {
+            project_id,
+            source,
+            metadata_only_ids,
+        } => {
             outside_workspace(source, root)?;
-            create(root, project_id, Some(source))?
+            create(root, project_id, Some((source, metadata_only_ids)))?
         }
         _ => 0,
     };

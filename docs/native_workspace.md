@@ -419,6 +419,12 @@ pages, checks SQLite integrity and foreign keys, and hashes sidecars as
 it copies them. The restored database can differ in physical layout.
 The SDK retains responsibility for array alignment, scores and any host
 replay. A v5 copy checks for an absent array tree when predictions exist.
+For score-only histories, pass an explicit array of prediction IDs as
+`metadata_only_ids` to `copy_sdk_v5`. Each ID must exist in the source.
+If the Parquet tree is absent, every prediction must be declared.
+The catalog retains nonempty declarations in
+`sdk_store.declared_metadata_only_ids`. These declarations are supplied
+by the producer. Use the SDK's `workspace copy-v5` for row checks.
 Individual Parquet rows, native results and arbitrary host metadata remain
 opaque. Compare them with the SDK before considering a cutover.
 
