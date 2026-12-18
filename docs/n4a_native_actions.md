@@ -248,6 +248,16 @@ and set the six native and WASM runtime variables listed at the top of
 The driver stays in the source checkout and loads Core from that package.
 An incomplete package fails the gate.
 
+Run this target twice to exercise both WASM hosts. Leave
+`NIRS4ALL_CHROMIUM` unset for Node. For the browser, set it to the
+absolute path of the Chromium executable and set `NIRS4ALL_PLAYWRIGHT`
+to the absolute path of `playwright-core/index.mjs`. Use the estimator
+adapter at `src/methods/n4m_estimator_controller.mjs` in the tested
+package. The Chromium driver uses a fresh process for each job and
+serves the installed modules through Playwright's local request routes.
+It requires the browser's Uint8Array base64 methods. Both drivers run
+the same controller and refusal probes against the Rust fixtures.
+
 ## Mixed train/test records
 
 This section is the contract of the admitted numeric IO-backed canonical

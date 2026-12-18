@@ -84,13 +84,12 @@ returns the closed native-model view; readability alone does not grant execution
 Parsed JavaScript diagnostic views use JSON numbers; retain archive bytes and
 exact owner JSON for identities or integers beyond JavaScript's exact range.
 
-The first exchange gate targets single-source standard_scale/Ridge regression
-with two complete targets, native Linux and Node WASM, including both prediction
-directions and stored-recipe retraining. Other methods, browsers, classifiers,
-partial targets and WASM calibration are not qualified by that gate. The dedicated
-`n4a_wasm_exchange` Rust target drives `tests/n4a-exchange-driver.mjs`; missing
-qualification inputs fail explicitly. Binding unit tests alone establish no
-numerical portability.
+The [exchange gate](../../docs/n4a_native_actions.md) covers single-source
+standard_scale/Ridge regression with two complete targets. Linux x86-64
+native, Node 22 and Chromium 160 ran the same cases for prediction and
+stored-recipe retraining between each WASM host and native Core. The
+driver traps any Methods fit during prediction. These checks cover no
+other browser, classifier, partially observed target or WASM calibration.
 
 ### Generic `.n4a` storage (host payloads)
 
