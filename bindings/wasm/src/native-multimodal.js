@@ -55,7 +55,17 @@ export class NativeMultimodal {
 export async function runMultimodal(value, pipeline, sourcePolicies, options = {}) {
   const io = options.io ?? await import('@nirs4all/io-wasm/public-dataset');
   const record = io.dataset(typeof value?.toJSON === 'function' ? value.toJSON() : value).toJSON();
-  const native = await invoke('native-multimodal-run', { dataset: record, pipeline, source_policies: sourcePolicies }, options, {
+  // A workspace recipe can distinguish a floating parameter (1.0) from an
+  // integer (1). Validate one JSON object and pass its original tokens to Core.
+  let payload = { dataset: record, pipeline, source_policies: sourcePolicies };
+  if (typeof pipeline === 'string') {
+    const value = JSON.parse(pipeline);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new TypeError('Expected a native multimodal pipeline JSON object');
+    }
+    payload = `{"dataset":${JSON.stringify(record)},"pipeline":${pipeline},"source_policies":${JSON.stringify(sourcePolicies)}}`;
+  }
+  const native = await invoke('native-multimodal-run', payload, options, {
     methods_library: library(options), run_id: options.runId ?? `run:multimodal:${crypto.randomUUID()}`,
   });
   return new NativeMultimodal(native, options);

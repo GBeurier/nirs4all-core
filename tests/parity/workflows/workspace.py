@@ -21,6 +21,8 @@ sys.path.insert(0, str(HERE.parents[2] / "bindings/python/tests"))
 
 from test_native_multimodal import predict_record, ragged_fixture
 
+HOSTS = ("python", "r", "octave", "node")
+CASES = (("original", ""), ("fresh", "-fresh"))
 SCHEMA = "nirs4all.native-workspace.v1"
 OPAQUE = b"unavailable host state\x00\xff"
 STATE = {"codec": "future.v3", "sha256": hashlib.sha256(OPAQUE).hexdigest()}
@@ -281,16 +283,113 @@ def consumers(root, include_go):
         observed[host] = verify_reader(root, reader, isolated)
     if len(readers) == 2:
         print("Go read both runs and rejected an unknown ID")
-    subprocess.run(
-        [node, HERE / "replay.mjs"],
-        cwd=root,
-        check=True,
-        env=dict(
-            isolated, N4M_LIBRARY_PATH=lib, NIRS4ALL_IO_JS=os.environ["NIRS4ALL_IO_JS"]
-        ),
+    return observed, env
+
+
+def run_direction_clients(root, env, action):
+    """Run each installed adapter in a fresh process with no Python on PATH."""
+    paths = dict(
+        env,
+        N4M_LIBRARY_PATH=os.environ["N4M_LIBRARY_PATH"],
+        N4M_LIB_PATH=os.environ["N4M_LIBRARY_PATH"],
+        NIRS4ALL_RAGGED_ACTION=action,
+    )
+    octave = shutil.which(os.environ.get("OCTAVE", "octave-cli"))
+    node = shutil.which("node")
+    # Octave may need auxiliary tools during startup. The script resets PATH.
+    assert octave and node
+    subprocess.run([octave, "-qf", HERE / "ragged.m"], cwd=root, check=True, env=paths)
+    node_env = dict(paths, NIRS4ALL_IO_JS=os.environ["NIRS4ALL_IO_JS"])
+    if "NIRS4ALL_RAGGED_NODE" in os.environ:
+        node_env["NIRS4ALL_RAGGED_NODE"] = os.environ["NIRS4ALL_RAGGED_NODE"]
+    subprocess.run([node, HERE / "replay.mjs"], cwd=root, check=True, env=node_env)
+    if action == "reopen":
+        rscript = shutil.which(os.environ.get("RSCRIPT", "Rscript"))
+        assert rscript
+        subprocess.run(
+            [rscript, "--vanilla", HERE / "replay.R"], cwd=root, check=True, env=paths
+        )
+        subprocess.run(
+            [sys.executable, Path(__file__).resolve(), "reopen"], cwd=root, check=True
+        )
+
+
+def reopen_python(root):
+    from nirs4all_core import NativeMultimodal
+
+    for producer in HOSTS:
+        model = NativeMultimodal.load(root / f"selected-{producer}.json")
+        for label, suffix in CASES:
+            data = json.loads((root / f"predict{suffix}.json").read_bytes())
+            with (root / f"python-from-{producer}-{label}.json").open("x") as stream:
+                json.dump(model.predict(data), stream, allow_nan=False)
+    initial = NativeMultimodal.load(root / "selected-python.json")
+    retrained = initial.retrain(
+        json.loads((root / "train.json").read_bytes()), run_id="run:retrain:python"
+    )
+    retrained.export(root / "retrained-python.json")
+
+
+def append_and_check(path, host, operation, artifact, observations):
+    from nirs4all_core import native_workspace
+
+    run_id = f"run:{host}" if operation == "fit" else f"run:retrain:{host}"
+    native_workspace(
+        path, "append", recipe_id="ridge.1", run_id=run_id, artifact=str(artifact)
+    )
+    result = native_workspace(path, "query", run_id=run_id, read_only=True)["result"]
+    compare(result, run_id)
+    observations.append(
+        {
+            "host": host,
+            "operation": operation,
+            "case": host if operation == "fit" else "python",
+            "outcome": "passed",
+            "artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+            "evidence": result,
+        }
     )
 
-    return observed
+
+def exercise_directions(root, env, observations):
+    from nirs4all_core import native_workspace
+
+    path = root / "moved"
+    run_direction_clients(root, env, "fit")
+    for host in ("octave", "node"):
+        original = root / f"{host}.json"
+        append_and_check(path, host, "fit", original, observations)
+        original.unlink()
+    sources = {}
+    for producer in HOSTS:
+        destination = root / f"selected-{producer}.json"
+        if producer == "r":
+            (root / "selected.json").rename(destination)
+        else:
+            native_workspace(
+                path,
+                "export_run",
+                run_id=f"run:{producer}",
+                destination=str(destination),
+                read_only=True,
+            )
+        (proof,) = [
+            e for e in observations if e["operation"] == "fit" and e["host"] == producer
+        ]
+        assert (
+            hashlib.sha256(destination.read_bytes()).hexdigest()
+            == proof["artifact_sha256"]
+        )
+        sources[producer] = [
+            target["model"]["package"]["training_outcome"]
+            for target in json.loads(destination.read_bytes())["target_models"]
+        ]
+    run_direction_clients(root, env, "reopen")
+    for host in HOSTS:
+        append_and_check(
+            path, host, "retrain", root / f"retrained-{host}.json", observations
+        )
+    return sources
 
 
 def verify_reader(root, reader, isolated):
@@ -326,7 +425,7 @@ def verify_reader(root, reader, isolated):
     return results
 
 
-def verify(root, readers):
+def verify(root, readers, env):
     from nirs4all_core import native_workspace, native_workspace_capabilities
 
     observations = []
@@ -346,7 +445,10 @@ def verify(root, readers):
     view = json.loads((root / "list.json").read_text())
     assert view == native_workspace(path, "list", read_only=True)
     assert capabilities["operations"]["identity"]["read_only"] is True
-    assert native_workspace(path, "identity", read_only=True) == {**view, "result": None}
+    assert native_workspace(path, "identity", read_only=True) == {
+        **view,
+        "result": None,
+    }
     assert (root / "extracted.bin").read_bytes() == OPAQUE
     assert view["schema"] == SCHEMA and view["project_id"] == "fruit"
     assert view["workspace_id"] == (root / "workspace.id").read_text()
@@ -407,8 +509,9 @@ def verify(root, readers):
     with TestCase().assertRaises(AssertionError):
         compare(missing, "run:r")
     # Cold prediction from the moved project, after deleting the original exports.
+    sources = exercise_directions(root, env, observations)
     training_ids = [f"s{i}" for i in range(12)]
-    for suffix in ("", "-fresh"):
+    for label, suffix in CASES:
         record = json.loads((root / f"predict{suffix}.json").read_text())
         ds = record["dataset"]
         assert ds["y"] is None and ds["target_mask"] is None
@@ -427,15 +530,20 @@ def verify(root, readers):
             methods_library_path=os.environ["N4M_LIBRARY_PATH"],
         )["result"]
         expected = replay_oracle(record if suffix else None)
-        check_replay(prediction, ds, expected)
-        node = json.loads((root / f"node-predictions{suffix}.json").read_text())
-        check_replay(node, ds, expected)
-        for host, result in (("python", prediction), ("node", node)):
+        check_replay(prediction, ds, expected, sources["r"])
+        results = [("workspace", "r", prediction)]
+        for producer, host in itertools.product(HOSTS, repeat=2):
+            raw = (root / f"{host}-from-{producer}-{label}.json").read_bytes()
+            result = json.loads(raw)
+            check_replay(result, ds, expected, sources[producer])
+            results.append((host, producer, result))
+        for host, producer, result in results:
             observations.append(
                 {
                     "host": host,
                     "operation": "predict",
-                    "case": "fresh" if suffix else "original",
+                    "case": f"{producer}:{label}",
+                    "source_training_outcomes": sources[producer],
                     "outcome": "passed",
                     "input_sha256": hashlib.sha256(
                         (root / f"predict{suffix}.json").read_bytes()
@@ -447,6 +555,9 @@ def verify(root, readers):
                 }
             )
 
+        # The four fits yield equal predictions, yet they represent distinct runs.
+        with TestCase().assertRaises(AssertionError):
+            check_replay(prediction, ds, expected, sources["python"])
         # Reordering identities or predictions alone must break the replay.
         for field in ("sample_ids", "values"):
             broken = deepcopy(prediction)
@@ -454,7 +565,7 @@ def verify(root, readers):
             block = replay["outputs"][0]["predictions"][0]
             block[field].reverse()
             with TestCase().assertRaises(AssertionError):
-                check_replay(broken, ds, expected)
+                check_replay(broken, ds, expected, sources["r"])
     print("workspace-reopen passed for Python, R, Octave and Node")
     return observations
 
@@ -469,13 +580,14 @@ def replay_oracle(record):
     ]
 
 
-def check_replay(prediction, ds, expected):
+def check_replay(prediction, ds, expected, sources):
     projection = prediction["prediction_projection_provenance"]
     assert projection["sample_ids"] == ds["sample_ids"]
     presence = projection["source_projections"][1]["input_presence_mask"]
     assert presence == ds["sources"][1]["presence_mask"]
     assert len(prediction["target_results"]) == 2
     for t, entry in enumerate(prediction["target_results"]):
+        assert entry["replay"]["source_training_outcome"] == sources[t]
         assert {r["phase"] for r in entry["replay"]["lineage"]} == {"PREDICT"}
         block = entry["replay"]["outputs"][0]["predictions"][0]
         assert block["sample_ids"] == ds["sample_ids"]
@@ -494,12 +606,14 @@ def run(*, include_go):
             cwd=root,
             check=True,
         )
-        return verify(root, consumers(root, include_go))
+        return verify(root, *consumers(root, include_go))
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["create"]:
         create(Path.cwd())
+    elif sys.argv[1:] == ["reopen"]:
+        reopen_python(Path.cwd())
     elif sys.argv[1:] not in ([], ["--go"]):
         raise SystemExit("usage: workspace.py [--go]")
     else:

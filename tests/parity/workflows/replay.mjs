@@ -1,11 +1,42 @@
-// Cold Node replay of the R run exported by Octave.
+// Node parity adapter for the ragged multimodal workflow: fit, or cold reopen with explicit retraining.
+import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { NativeMultimodal } from '../../../bindings/wasm/src/native-multimodal.js';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+const specifier = process.env.NIRS4ALL_RAGGED_NODE;
+const modulePath = specifier
+  ? pathToFileURL(specifier).href
+  : '../../../bindings/wasm/src/native-multimodal.js';
+const { NativeMultimodal, runMultimodal } = await import(modulePath);
+
+if (!process.env.NIRS4ALL_IO_JS) throw new Error('NIRS4ALL_IO_JS is required');
 const io = await import(process.env.NIRS4ALL_IO_JS);
-const model = await NativeMultimodal.load(readFileSync('selected.json', 'utf8'));
-for (const suffix of ['', '-fresh']) {
-  const data = JSON.parse(readFileSync(`predict${suffix}.json`, 'utf8'));
-  const result = await model.predict(data, { io, runId: `cold${suffix}` });
-  writeFileSync(`node-predictions${suffix}.json`, JSON.stringify(result));
+
+const readJson = name => JSON.parse(readFileSync(name, 'utf8'));
+const action = process.env.NIRS4ALL_RAGGED_ACTION;
+
+if (action === 'fit') {
+  const data = readJson('train.json');
+  const policies = readJson('policies.json');
+  const fit = pipeline => runMultimodal(data, pipeline, policies, { io, runId: 'run:node' });
+  await assert.rejects(fit('[]'), /pipeline JSON object/);
+  await assert.rejects(fit('{},"dataset":{}'), SyntaxError);
+  const model = await fit(readFileSync('pipeline.json', 'utf8'));
+  await model.export(resolve('node.json'));
+} else if (action === 'reopen') {
+  const datasets = [['original', readJson('predict.json')], ['fresh', readJson('predict-fresh.json')]];
+  let pythonModel;
+  for (const producer of ['python', 'r', 'octave', 'node']) {
+    const model = await NativeMultimodal.load(readFileSync(`selected-${producer}.json`, 'utf8'));
+    if (producer === 'python') pythonModel = model;
+    for (const [label, data] of datasets) {
+      const result = await model.predict(data, { io, runId: `run:node:${producer}:${label}` });
+      writeFileSync(`node-from-${producer}-${label}.json`, JSON.stringify(result), { flag: 'wx' });
+    }
+  }
+  const retrained = await pythonModel.retrain(readJson('train.json'), { io, runId: 'run:retrain:node' });
+  await retrained.export(resolve('retrained-node.json'));
+} else {
+  throw new Error(`Unknown NIRS4ALL_RAGGED_ACTION: ${JSON.stringify(action)} (expected "fit" or "reopen")`);
 }

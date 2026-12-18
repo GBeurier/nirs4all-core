@@ -16,8 +16,15 @@ python -m pytest -q -rs bindings/python/tests/test_native_workspace.py
 The runner uses the existing synthetic two-target ragged fixture with distinct
 origin IDs. Python creates the project and registers opaque bytes. R appends and backs
 up the project. Octave reads the relocated backup and extracts the inert
-state without the original exports. Octave also exports the R run for cold
-replay through Node and the installed CPU executable. The Node example and the optional Go reader
+state without the original exports. Node and Octave then fit the same
+two-target recipe. All four hosts replay each exported model on both
+cohorts and retrain the Python export in a separate explicit operation.
+Set `NIRS4ALL_RAGGED_NODE` to the installed package's absolute
+`src/index.js` path to exercise the npm installation. If omitted the
+harness exercises the checkout's Node adapter. For Node training, pass
+the recipe's original JSON text to `runMultimodal` so numeric parameter
+types such as `1.0` survive transport. A JavaScript object can lose this
+distinction. The workspace checks recipe identity on append. The Node example and the optional Go reader
 (`workspace.py --go`, tested with Go 1.22) read the same responses using
 only Core CLI and reject an unknown run. R and Octave run with an allowlist of
 shell utilities and check that Python is absent from PATH. The Python harness
@@ -85,18 +92,20 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only these synthetic cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-58 observations, including the expected refusals. It checks that a missing
+94 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
 | --- | --- | --- |
 | U07 | Two target labels for prediction and nine malformed envelopes refused on load by Python, R, Octave and JS | 44 |
 | U07 | Grouped grid selection via the installed Python SDK and direct Core Python controller | 2 |
-| Ragged | Python and R fit. Octave, Node and Go query each result | 8 |
-| Ragged | Python and Node replay the original rows and four unseen samples with irregular timing and an absent signal | 4 |
+| Ragged | Python, R, Octave and Node fit. Octave, Node and Go query the initial Python and R runs | 10 |
+| Ragged | Four hosts replay each of the four exports on the original rows and four unseen samples with irregular timing and an absent signal | 32 |
+| Ragged | Core workspace replay of the R run on both cohorts | 2 |
+| Ragged | Four hosts explicitly retrain the Python export | 4 |
 
 The receipt includes input digests, fit evidence with scopes and masks,
-reader response digests and ordered predictions. `invalid_predictor` records
+reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records
 a recognized load refusal. A failure at prediction cannot count as a
 successful refusal. The JS U07 client uses Methods WASM. The Node ragged
 client uses native CPU execution. The index covers these directions only.

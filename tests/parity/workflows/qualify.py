@@ -36,9 +36,15 @@ def required_cells():
         yield "ragged", producer, "fit", producer, "passed"
         for host in ("octave", "node", "go"):
             yield "ragged", host, "query", producer, "passed"
-    for host in ("python", "node"):
-        for case in ("original", "fresh"):
-            yield "ragged", host, "predict", case, "passed"
+    for producer in ("octave", "node"):
+        yield "ragged", producer, "fit", producer, "passed"
+    for host in ("python", "r", "octave", "node"):
+        yield "ragged", host, "retrain", "python", "passed"
+        for producer in ("python", "r", "octave", "node"):
+            for case in ("original", "fresh"):
+                yield "ragged", host, "predict", f"{producer}:{case}", "passed"
+    for case in ("original", "fresh"):
+        yield "ragged", "workspace", "predict", f"r:{case}", "passed"
 
 
 def require_complete(observations):

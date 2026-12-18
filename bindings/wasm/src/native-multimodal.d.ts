@@ -14,5 +14,6 @@ export class NativeMultimodal {
   retrain(data: unknown, options?: NativePipelineOptions): Promise<NativeMultimodal>;
   static load(nativeJson: string, options?: NativePipelineOptions): Promise<NativeMultimodal>;
 }
-export function runMultimodal(data: unknown, pipeline: NativePipelineRecipe,
+/** Pass the original recipe JSON text to preserve numeric parameter types across hosts. */
+export function runMultimodal(data: unknown, pipeline: NativePipelineRecipe | string,
   sourcePolicies: NativeSourcePolicy[], options?: NativePipelineOptions): Promise<NativeMultimodal>;
