@@ -1,14 +1,19 @@
 //! Native adapters for the closed PLS profile and generic pipeline_steps_v1.
 //! All numerical operations and RAW-state inspection use the Methods role API.
+use super::estimator::{class_labels, keep_rows, union_rows};
 use crate::methods::contracts::phase_controls::*;
 use crate::methods::{MethodsPlsController, MethodsRuntime};
+#[cfg(target_arch = "wasm32")]
+use crate::methods::{N4mManifestMethod as MethodInfo, N4mRole};
 use dag_ml_core::runtime::*;
 use dag_ml_core::{
     ArtifactId, ControllerId, DagMlError, LineageId, Phase, PredictionLevel, PredictionUnitId,
     Result,
 };
 use dag_ml_core::{PredictionBlock, PredictionPartition, RegressionTargetBlock};
-use n4m::roles::{Estimator, FitInputs, ParamValue, Params, RolePipeline};
+#[cfg(not(target_arch = "wasm32"))]
+use n4m::roles::{Estimator, FitInput, InputRequirement, MethodInfo};
+use n4m::roles::{FitInputs, ParamValue, Params, RolePipeline};
 use n4m::{Context, MatrixRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -133,11 +138,19 @@ fn exact_json_integer(value: &Value) -> Option<i64> {
     })
 }
 
-fn native_params(context: &Context, step: &Value) -> Result<Params> {
+fn method_info(step: &Value) -> Result<MethodInfo> {
     let id = step["methodId"]
         .as_str()
         .ok_or_else(|| failure("missing native methodId"))?;
     let info = n4m::roles::method_info(id).map_err(failure)?;
+    if info.method_id != id {
+        return Err(failure("method identity differs from recipe"));
+    }
+    Ok(info)
+}
+
+fn typed_params(context: &Context, step: &Value, info: &MethodInfo) -> Result<Params> {
+    let id = &info.method_id;
     let mut params = Params::new(context, id).map_err(failure)?;
     for (key, value) in step["params"]
         .as_object()
@@ -149,7 +162,13 @@ fn native_params(context: &Context, step: &Value) -> Result<Params> {
             .find(|p| p.name == *key)
             .ok_or_else(|| failure(format!("{id}.params.{key}: unsupported parameter")))?;
         use n4m::roles::ParamType;
-        let typed = match field.param_type {
+        #[cfg(not(target_arch = "wasm32"))]
+        let kind = field.param_type;
+        #[cfg(target_arch = "wasm32")]
+        let kind = field
+            .native_type()
+            .ok_or_else(|| failure(format!("{id}.{key}: unsupported parameter type")))?;
+        let typed = match kind {
             ParamType::Int => ParamValue::Int(
                 exact_json_integer(value)
                     .ok_or_else(|| failure(format!("{id}.{key}: integer required")))?,
@@ -197,6 +216,8 @@ fn native_params(context: &Context, step: &Value) -> Result<Params> {
         };
         params.set(key, &typed).map_err(failure)?;
     }
+    // In the browser Methods validates these at RolePipeline::new below.
+    #[cfg(not(target_arch = "wasm32"))]
     params.validate(context).map_err(failure)?;
     Ok(params)
 }
@@ -237,30 +258,55 @@ pub fn preflight_pipeline_steps(steps: &[Value]) -> Result<()> {
 
 /// Role-aware preflight; the regression entry point above is unchanged.
 pub fn preflight_pipeline_steps_for(steps: &[Value], terminal: PortableTerminal) -> Result<()> {
-    use n4m::roles::{FitInput, InputRequirement, ROLE_CLASSIFIER, ROLE_REGRESSOR};
     if steps.is_empty() {
         return Err(failure("empty recipe"));
     }
+    let classifier = terminal == PortableTerminal::Classifier;
+    if cfg!(target_arch = "wasm32") && classifier {
+        return Err(failure(
+            "browser pipeline steps require a regression terminal",
+        ));
+    }
     let context = Context::new().map_err(failure)?;
+    let mut params = Vec::with_capacity(steps.len());
     for (i, step) in steps.iter().enumerate() {
-        let id = step["methodId"]
-            .as_str()
-            .ok_or_else(|| failure("methodId required"))?;
-        let info = n4m::roles::method_info(id).map_err(failure)?;
+        let info = method_info(step)?;
+        #[cfg(target_arch = "wasm32")]
+        let info =
+            std::sync::Arc::new(info).under(&serde_json::from_value(step["params"].clone())?);
+        let id = &info.method_id;
         let last = i + 1 == steps.len();
-        let classifier = terminal == PortableTerminal::Classifier;
-        if last && !classifier && info.roles & ROLE_REGRESSOR == 0 {
+        // Both views come from the live Methods manifest. The native binding
+        // exposes masks, the browser exposes the corresponding names.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (regressor, classifier_role, filter, serializable, retains_rows) = {
+            use n4m::roles::*;
+            (
+                info.roles & ROLE_REGRESSOR != 0,
+                info.roles & ROLE_CLASSIFIER != 0,
+                info.roles & ROLE_SAMPLE_FILTER != 0,
+                info.capabilities & CAP_SERIALIZABLE != 0,
+                info.capabilities & CAP_RETAINS_TRAINING_ROWS != 0,
+            )
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (regressor, classifier_role, filter, serializable, retains_rows) = (
+            info.roles.contains(&N4mRole::Regressor),
+            info.roles.contains(&N4mRole::Classifier),
+            info.roles.contains(&N4mRole::SampleFilter),
+            info.capabilities.contains("serializable"),
+            info.capabilities.contains("retains_training_rows"),
+        );
+        if last && !classifier && !regressor {
             return Err(failure(format!("{id}: terminal role must be regressor")));
         }
-        if last && classifier && info.roles & ROLE_CLASSIFIER == 0 {
+        if last && classifier && !classifier_role {
             return Err(failure(format!("{id}: terminal role must be classifier")));
         }
-        if info.roles & n4m::roles::ROLE_SAMPLE_FILTER == 0
-            && (info.capabilities & n4m::roles::CAP_SERIALIZABLE == 0
-                || info.capabilities & n4m::roles::CAP_RETAINS_TRAINING_ROWS != 0)
-        {
+        if !filter && (!serializable || retains_rows) {
             return Err(failure(format!("{id}: portable pipeline requires serializable state without retained training rows")));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         for input in [
             FitInput::Labels,
             FitInput::SampleWeight,
@@ -280,20 +326,37 @@ pub fn preflight_pipeline_steps_for(steps: &[Value], terminal: PortableTerminal)
                 )));
             }
         }
-        native_params(&context, step)?;
+        #[cfg(target_arch = "wasm32")]
+        for (input, requirement) in &info.inputs {
+            if requirement == "required" && input != "y" {
+                return Err(failure(format!(
+                    "{id}: unsupported required fit input {input}"
+                )));
+            }
+        }
+        params.push(typed_params(&context, step, &info)?);
     }
-    // Native RolePipeline validates intermediate transformer/selector/filter roles.
-    pipeline(&context, steps, &[]).map(|_| ())
+    // Methods also validates intermediate transformer/selector/filter roles.
+    build_pipeline(&context, steps, &params, &[]).map(|_| ())
 }
 
 fn pipeline(context: &Context, steps: &[Value], names: &[String]) -> Result<RolePipeline> {
     let params = steps
         .iter()
-        .map(|s| native_params(context, s))
+        .map(|s| typed_params(context, s, &method_info(s)?))
         .collect::<Result<Vec<_>>>()?;
+    build_pipeline(context, steps, &params, names)
+}
+
+fn build_pipeline(
+    context: &Context,
+    steps: &[Value],
+    params: &[Params],
+    names: &[String],
+) -> Result<RolePipeline> {
     let declarations = steps
         .iter()
-        .zip(&params)
+        .zip(params)
         .map(|(s, p)| (s["methodId"].as_str().expect("validated method"), Some(p)))
         .collect::<Vec<_>>();
     let mut model = RolePipeline::new(context, &declarations).map_err(failure)?;
@@ -330,16 +393,28 @@ fn inspect_role_pipeline_for(
             json!({"schema":saved.schema,"steps":saved.steps,"feature_names":saved.feature_names,"target_names":saved.target_names}),
         );
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Err(failure(
+            "browser replay requires pipeline_steps.v1 RAW state",
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    inspect_closed_pls(&saved, &context)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn inspect_closed_pls(saved: &Payload, context: &Context) -> Result<Value> {
     let mut inspected = Vec::new();
     for (step, state) in saved.steps.iter().zip(&saved.states) {
-        let estimator = Estimator::from_n4me(&context, state).map_err(failure)?;
+        let estimator = Estimator::from_n4me(context, state).map_err(failure)?;
         if estimator.method_id().map_err(failure)?
             != step["methodId"].as_str().expect("validated method")
         {
             return Err(failure("imported method differs from recipe"));
         }
-        let actual = estimator.params(&context).map_err(failure)?;
-        let expected = native_params(&context, step)?;
+        let actual = estimator.params(context).map_err(failure)?;
+        let expected = typed_params(context, step, &method_info(step)?)?;
         let mut values = serde_json::Map::new();
         for (name, declared) in step["params"].as_object().expect("validated params") {
             let value = if declared.is_f64() {
@@ -600,8 +675,7 @@ impl RuntimeController for MethodsNativeRegressionController {
                         if !keep.contains(&true) {
                             return Err(failure("fit has no row with observed targets"));
                         }
-                        observed =
-                            crate::methods::controllers::estimator::keep_rows(&data.fit, &keep);
+                        observed = keep_rows(&data.fit, &keep);
                         &observed
                     }
                     None => &data.fit,
@@ -616,8 +690,7 @@ impl RuntimeController for MethodsNativeRegressionController {
                         .last()
                         .and_then(|step| step["methodId"].as_str())
                         .expect("validated recipe");
-                    let labels =
-                        crate::methods::controllers::estimator::class_labels(fit_rows, method)?;
+                    let labels = class_labels(fit_rows, method)?;
                     model
                         .fit(
                             &context,
@@ -705,7 +778,7 @@ impl RuntimeController for MethodsNativeRegressionController {
             surfaces.push((validation.clone(), PredictionPartition::Validation));
             surfaces.push((data.fit.clone(), PredictionPartition::Train));
             surfaces.push((
-                crate::methods::controllers::estimator::union_rows(&data.fit, validation),
+                union_rows(&data.fit, validation),
                 PredictionPartition::TrainPool,
             ));
         } else {
@@ -718,20 +791,14 @@ impl RuntimeController for MethodsNativeRegressionController {
         }
         let mut predictions = Vec::new();
         let mut targets = Vec::new();
+        let feature_names = names.iter().map(String::as_str).collect::<Vec<_>>();
         for (rows, partition) in surfaces {
-            model
-                .check_features(
-                    &context,
-                    rows.x.cols,
-                    Some(&names.iter().map(String::as_str).collect::<Vec<_>>()),
-                )
-                .map_err(failure)?;
             let values: Vec<Vec<f64>> = if self.classifier {
                 if rows.target_names.len() != 1 {
                     return Err(failure("classifier predicts one class-id column"));
                 }
                 let labels = model
-                    .predict_labels(&context, matrix(&rows.x)?, None)
+                    .predict_labels(&context, matrix(&rows.x)?, Some(&feature_names))
                     .map_err(failure)?;
                 if labels.len() != rows.sample_ids.len() {
                     return Err(failure("predicted labels do not match named rows"));
@@ -739,7 +806,7 @@ impl RuntimeController for MethodsNativeRegressionController {
                 labels.into_iter().map(|label| vec![label as f64]).collect()
             } else {
                 let predicted = model
-                    .predict(&context, matrix(&rows.x)?, None)
+                    .predict(&context, matrix(&rows.x)?, Some(&feature_names))
                     .map_err(failure)?;
                 if predicted.rows != rows.sample_ids.len()
                     || predicted.cols != rows.target_names.len()
@@ -1143,11 +1210,15 @@ mod tests {
                 &saved.states.iter().map(Vec::as_slice).collect::<Vec<_>>(),
             )
             .unwrap();
+        let mut features: Vec<_> = saved.feature_names.iter().map(String::as_str).collect();
+        let rows = MatrixRef::row_major(&x, 20, 4).unwrap();
         let actual = restored
-            .predict(&context, MatrixRef::row_major(&x, 20, 4).unwrap(), None)
+            .predict(&context, rows, Some(&features))
             .unwrap()
             .data;
         assert_eq!(actual, expected);
+        features.swap(0, 1);
+        assert!(restored.predict(&context, rows, Some(&features)).is_err());
         saved.steps[1]["params"]["alpha"] = json!(0.75);
         assert!(
             inspect_methods_role_pipeline_params(&serde_json::to_vec(&saved).unwrap(), &rt)
@@ -1212,12 +1283,18 @@ mod tests {
                 &saved.states.iter().map(Vec::as_slice).collect::<Vec<_>>(),
             )
             .unwrap();
+        let mut features: Vec<_> = saved.feature_names.iter().map(String::as_str).collect();
+        let rows = MatrixRef::row_major(&x, 24, 6).unwrap();
         assert_eq!(
             restored
-                .predict_labels(&context, MatrixRef::row_major(&x, 24, 6).unwrap(), None)
+                .predict_labels(&context, rows, Some(&features))
                 .unwrap(),
             predicted
         );
+        features.swap(0, 1);
+        assert!(restored
+            .predict_labels(&context, rows, Some(&features))
+            .is_err());
         let classifier = MethodsNativeRegressionController::pipeline_steps_classifier(rt);
         assert_eq!(
             classifier.controller_id().as_str(),

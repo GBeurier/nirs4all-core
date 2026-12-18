@@ -23,6 +23,10 @@ pub fn manifest_json() -> Transport<String> {
         .ok_or("missing manifest".into())
 }
 
+pub fn method_info(id: &str) -> Transport<crate::methods::N4mManifestMethod> {
+    decode(call("methodInfo", &[id.into()])?)
+}
+
 pub enum ParamType {
     Int,
     Double,
@@ -53,6 +57,9 @@ impl Params {
             serde_json::to_value(v).map_err(|e| e.to_string())?,
         );
         Ok(())
+    }
+    pub fn set_double(&mut self, key: &str, value: f64) -> Transport<()> {
+        self.set(key, &ParamValue::Double(value))
     }
     fn text(&self) -> JsValue {
         serde_json::to_string(&self.0).unwrap().into()
@@ -202,37 +209,119 @@ impl Estimator {
         decode(call("labels", &[self.0.clone(), x.into()])?)
     }
 }
-pub struct RolePipeline(JsValue, JsValue);
+pub struct RolePipeline {
+    model: JsValue,
+    recipe: JsValue,
+    features: JsValue,
+}
+
+fn feature_names(names: Option<&[&str]>) -> JsValue {
+    match names {
+        Some(names) => names
+            .iter()
+            .map(|name| JsValue::from_str(name))
+            .collect::<Array>()
+            .into(),
+        None => JsValue::UNDEFINED,
+    }
+}
+
 impl Drop for RolePipeline {
     fn drop(&mut self) {
-        if !self.0.is_undefined() {
-            let _ = call("dispose", std::slice::from_ref(&self.0));
-        }
+        let _ = call("dispose", std::slice::from_ref(&self.model));
     }
 }
 impl RolePipeline {
     pub fn new(_: &Context, steps: &[(&str, Option<&Params>)]) -> Transport<Self> {
-        let (id, params) = steps[0];
-        let step =
-            serde_json::json!({"methodId":id,"params":params.cloned().unwrap_or_default().0});
-        Ok(Self(JsValue::UNDEFINED, step.to_string().into()))
+        let steps: Vec<_> = steps.iter().map(|(id, params)| {
+            serde_json::json!({"methodId":id,"params":params.cloned().unwrap_or_default().0})
+        }).collect();
+        let recipe = JsValue::from(serde_json::to_string(&steps).map_err(|e| e.to_string())?);
+        // Methods validates the complete declaration even for admission-only calls.
+        let model = call("rolePipeline", std::slice::from_ref(&recipe))?;
+        Ok(Self {
+            model,
+            recipe,
+            features: JsValue::UNDEFINED,
+        })
     }
-    pub fn import_states(&mut self, _: &Context, states: &[&[u8]]) -> Transport<()> {
-        self.0 = call(
-            "rowPipeline",
-            &[self.1.clone(), Uint8Array::from(states[0]).into()],
+    pub fn set_feature_names(&mut self, _: &Context, names: &[&str]) -> Transport<()> {
+        self.features = feature_names(Some(names));
+        Ok(())
+    }
+    pub fn fit(&mut self, _: &Context, i: &FitInputs) -> Transport<()> {
+        call(
+            "roleFit",
+            &[
+                self.model.clone(),
+                i.0.into(),
+                i.1.clone().into(),
+                self.features.clone(),
+            ],
         )?;
         Ok(())
+    }
+    pub fn export_states(&self, _: &Context, allow: bool) -> Transport<Vec<Vec<u8>>> {
+        let states = call("roleExport", &[self.model.clone(), allow.into()])?
+            .dyn_into::<Array>()
+            .map_err(|_| "expected Methods pipeline states")?;
+        states
+            .iter()
+            .map(|state| {
+                state
+                    .dyn_into::<Uint8Array>()
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(|_| "expected Methods state bytes".into())
+            })
+            .collect()
+    }
+    pub fn import_states(&mut self, _: &Context, states: &[&[u8]]) -> Transport<()> {
+        // Only stateful steps emit bytes. Methods owns the step-to-state mapping.
+        let states = states
+            .iter()
+            .map(|state| Uint8Array::from(*state))
+            .collect::<Array>();
+        let model = call(
+            "roleImport",
+            &[self.recipe.clone(), states.into(), self.features.clone()],
+        )?;
+        let old = std::mem::replace(&mut self.model, model);
+        call("dispose", &[old]).map(|_| ())
+    }
+    pub fn predict(&self, _: &Context, x: MatrixRef, names: Option<&[&str]>) -> Transport<Matrix> {
+        matrix(call(
+            "rolePredict",
+            &[self.model.clone(), x.into(), feature_names(names)],
+        )?)
+    }
+    pub fn predict_labels(
+        &self,
+        _: &Context,
+        x: MatrixRef,
+        names: Option<&[&str]>,
+    ) -> Transport<Vec<i64>> {
+        decode(call(
+            "roleLabels",
+            &[self.model.clone(), x.into(), feature_names(names)],
+        )?)
+    }
+    pub fn classes(&self) -> Transport<Vec<i64>> {
+        decode(call("classes", std::slice::from_ref(&self.model))?)
     }
     pub fn transform_with_inputs(
         &self,
         _: &Context,
         i: &FitInputs,
-        _: Option<&[&str]>,
+        names: Option<&[&str]>,
     ) -> Transport<Matrix> {
         matrix(call(
             "rowTransform",
-            &[self.0.clone(), i.0.into(), i.1.clone().into()],
+            &[
+                self.model.clone(),
+                i.0.into(),
+                i.1.clone().into(),
+                feature_names(names),
+            ],
         )?)
     }
 }

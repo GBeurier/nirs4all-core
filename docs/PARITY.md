@@ -124,6 +124,14 @@ the same upstream behavior.
 
 ## Current execution gates
 
+The browser evaluator runs the four paired dense recipes through the same
+Rust evaluation path as native Core. With the Methods JS distribution
+available, run `cd bindings/wasm && npm run build:native` followed by
+`NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1 node --test tests/browser-portable-pipeline.test.js`.
+This gate uses Node to exercise the browser modules. It checks ordered
+identities and split indices, all candidate predictions, RMSE and the
+selected candidate against the Python oracle. It exercises no saved model.
+
 The retained MATLAB/Octave portable runner compares four unchanged JSON/YAML
 fixtures against the full Python oracle: SNV + PLS; Savitzky-Golay + PLS;
 Kennard-Stone + SNV + PLS; and Kennard-Stone + SNV + Savitzky-Golay with a

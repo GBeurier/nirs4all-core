@@ -1,7 +1,8 @@
-import { runBrowserPipeline } from './browser-native-pipeline.js';
+import { executeBrowserMethods, runBrowserPipeline } from './browser-native-pipeline.js';
 export { runBrowserPipeline };
 export { runBrowserNumericalProcedure, loadBrowserPipeline, predictBrowserPipeline, BrowserNativePipeline } from './browser-native-pipeline.js';
 import { parse as parseYaml } from 'yaml';
+import { exactJson, parseExact } from './methods/browser-operations.mjs';
 import { NATIVE_X_AUGMENTATION_CLASS, parseTrainAugmentation } from './native-augmentation.js';
 import { n4mRoleMethodId, resolvesN4mRole } from './n4m-roles.js';
 import { executionProfilesData } from './capability-profiles.js';
@@ -206,6 +207,21 @@ export async function loadPortableStack(keys = upstreams.map((item) => item.key)
     loaded[key] = await importUpstream(key);
   }
   return loaded;
+}
+
+/** Evaluate a dense portable regression definition on the shared Core owner path. */
+export async function runBrowserPortablePipeline(source, dataset, options = {}) {
+  const unknown = Object.keys(options).find(key => !['sourceId', 'methods'].includes(key));
+  if (unknown !== undefined) throw new TypeError(`Unsupported portable option: ${unknown}`);
+  const definition = typeof source === 'string' ? parsePipelineText(source) : source;
+  const config = exactJson({
+    schema_version: 1,
+    profile: 'portable_linear_regression.v1',
+    source_id: options.sourceId ?? 'spectra',
+    definition,
+  }, true);
+  const request = config.slice(0, -1) + ',"dataset":' + exactJson(dataset) + '}';
+  return parseExact(await executeBrowserMethods('portable', request, options));
 }
 
 export function loadPipelineDefinition(source, options = {}) {

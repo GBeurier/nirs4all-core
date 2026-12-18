@@ -163,7 +163,7 @@ impl NativeMethod {
 }
 
 impl NativeParam {
-    fn native_type(&self) -> Option<ParamType> {
+    pub(super) fn native_type(&self) -> Option<ParamType> {
         Some(match self.param_type.as_str() {
             "int" => ParamType::Int,
             "double" => ParamType::Double,

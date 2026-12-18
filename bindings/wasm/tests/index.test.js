@@ -65,6 +65,7 @@ test('public V1 WASM surface exports expected names', () => {
       'predictBrowserPipeline',
       'runBrowserNumericalProcedure',
       'runBrowserPipeline',
+      'runBrowserPortablePipeline',
       'runMultimodal',
       'runPipeline',
       'openWorkspace',

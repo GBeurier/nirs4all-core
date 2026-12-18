@@ -95,7 +95,7 @@ fn record(
         ));
     }
     if value.get("schema").is_some() {
-        let normalized = nirs4all_io_crate::core::public_dataset::normalize_dataset(value)?;
+        let normalized = nirs4all_io_core::public_dataset::normalize_dataset(value)?;
         let raw = &normalized["dataset"];
         let sources = raw["sources"].as_array().ok_or("record requires sources")?;
         if sources.len() != 1 {
@@ -242,7 +242,7 @@ fn record(
         "y":{"dtype":if classification {"int64"} else {"float64"},"shape":[rows],"values":y},"groups":null,
         "partitions":{"dtype":"<U5","shape":[rows],"values":vec!["train";rows]},"target_names":["y"],"task_type":if classification {"classification"} else {"regression"}}});
     Ok((
-        nirs4all_io_crate::core::public_dataset::normalize_dataset(&raw)?,
+        nirs4all_io_core::public_dataset::normalize_dataset(&raw)?,
         kind.into(),
         axis,
         row_annotations,
@@ -563,6 +563,10 @@ fn require_portable_methods_abi((major, minor): (u32, u32)) -> Result<(), String
 pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     let request = request(value)?;
     let admission = admit(&request)?;
+    #[cfg(target_arch = "wasm32")]
+    if admission.profile != crate::methods_contracts::PORTABLE_LINEAR_PROFILE {
+        return Err("unsupported browser portable pipeline profile".into());
+    }
     let classification = matches!(
         admission.profile.as_str(),
         crate::methods_contracts::PORTABLE_CLASSIFICATION_PROFILE
@@ -584,10 +588,8 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         record(dataset, &request.source_id, classification)?;
     let ids = cohort(&record, classification)?;
     let provider = if classification {
-        let package = nirs4all_io_crate::core::public_dataset::matrix_dataset_package(
-            &record,
-            &request.source_id,
-        )?;
+        let package =
+            nirs4all_io_core::public_dataset::matrix_dataset_package(&record, &request.source_id)?;
         let provider = crate::DatasetPackageMethodsProvider::for_product_pipeline(
             &package,
             &request.source_id,
@@ -596,10 +598,8 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         provider.require_complete_targets()?;
         provider
     } else {
-        let package = nirs4all_io_crate::core::public_dataset::dense_dataset_package(
-            &record,
-            &request.source_id,
-        )?;
+        let package =
+            nirs4all_io_core::public_dataset::dense_dataset_package(&record, &request.source_id)?;
         crate::DatasetPackageMethodsProvider::new(&package, &request.source_id)?
     };
     let matrices = provider.training_matrices("portable:materialize", &ids)?;
@@ -608,19 +608,27 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         .map(dag::SampleId::new)
         .collect::<dag::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
-    let runtime = crate::native_methods_replay::configure_methods_runtime_for_source(library)
-        .map_err(|e| e.to_string())?;
+    let runtime =
+        crate::methods::configure_methods_runtime_for_source(library).map_err(|e| e.to_string())?;
     require_portable_methods_abi(runtime.abi_version())?;
     // The graph compiles live-resolved train augmentation nodes; the plan,
     // canonical identities and the response keep the declared recipe.
-    let mut executable = admission.clone();
-    if feature_graph {
-        executable.recipe = crate::methods::preflight_methods_feature_graph_for(
-            &admission.profile,
-            &admission.recipe,
-            &admission.candidates,
-        )
-        .map_err(|e| e.to_string())?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut resolved;
+    let executable = if feature_graph {
+        #[cfg(target_arch = "wasm32")]
+        return Err("unsupported browser feature graph".into());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            resolved = admission.clone();
+            resolved.recipe = crate::methods::preflight_methods_feature_graph_for(
+                &admission.profile,
+                &admission.recipe,
+                &admission.candidates,
+            )
+            .map_err(|e| e.to_string())?;
+            &resolved
+        }
     } else {
         for params in &admission.candidates {
             let mut selected =
@@ -636,7 +644,8 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
             crate::methods::preflight_pipeline_steps_for(&steps, terminal)
                 .map_err(|e| e.to_string())?;
         }
-    }
+        &admission
+    };
     let (train, test) = if let Some(splitter) = &admission.splitter {
         let context = n4m::Context::new().map_err(|e| e.to_string())?;
         let mut params = n4m::roles::Params::new(&context, "splitters.kennard_stone")
@@ -704,13 +713,9 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     } else {
         registry(classification)?
     };
-    let compiled = crate::methods_contracts::compile_portable_linear(
-        &executable,
-        binding,
-        fold_set,
-        &registry,
-    )
-    .map_err(|e| e.to_string())?;
+    let compiled =
+        crate::methods_contracts::compile_portable_linear(executable, binding, fold_set, &registry)
+            .map_err(|e| e.to_string())?;
     let plan = dag::build_execution_plan(
         "plan:portable",
         compiled.graph,
@@ -920,6 +925,7 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     Ok(result)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn legacy_result(value: &Value) -> Result<crate::PortablePipelineResult, String> {
     let variant = |v: &Value| -> Result<crate::PortableVariant, String> {
         Ok(crate::PortableVariant {
@@ -966,6 +972,7 @@ pub(crate) fn legacy_result(value: &Value) -> Result<crate::PortablePipelineResu
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn legacy_preprocessing_params(value: &Value) -> Vec<f64> {
     let p = &value["params"];
     if value["type"] == "SavitzkyGolay" {
@@ -985,6 +992,7 @@ fn legacy_preprocessing_params(value: &Value) -> Vec<f64> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn decode_definition(input: &str) -> Result<Value, String> {
     match serde_json::from_str(input) {
         Ok(value) => Ok(value),
@@ -994,6 +1002,7 @@ pub(crate) fn decode_definition(input: &str) -> Result<Value, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn admission_plan(
     admission: crate::methods_contracts::PortableLinearAdmission,
 ) -> Result<crate::ExecutionPlan, String> {
@@ -1434,7 +1443,7 @@ mod tests {
             "never a regression target"
         );
         let package =
-            nirs4all_io_crate::core::public_dataset::matrix_dataset_package(&normalized, "spectra")
+            nirs4all_io_core::public_dataset::matrix_dataset_package(&normalized, "spectra")
                 .unwrap();
         let provider =
             crate::DatasetPackageMethodsProvider::for_product_pipeline(&package, "spectra", true)

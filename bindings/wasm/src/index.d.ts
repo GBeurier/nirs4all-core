@@ -334,6 +334,37 @@ export const methods: UpstreamProxy;
 export const dagMl: UpstreamProxy;
 export const dagMlData: UpstreamProxy;
 
+export interface BrowserPortableVariant {
+  n_components: number;
+  predictions: number[];
+  rmse: number;
+  params: Record<string, unknown>;
+  ordinal: string;
+  variant_id: string;
+}
+
+export interface BrowserPortableEvaluation {
+  profile: 'portable_linear_regression.v1';
+  owner_profile: 'pipeline_steps.v1';
+  name: string;
+  rows: number;
+  cols: number;
+  split: { kind: 'all' | 'KennardStone'; trainIndices: number[]; testIndices: number[] };
+  identities: { sample_ids: string[]; training_sample_ids: string[]; evaluation_sample_ids: string[] };
+  targets: number[];
+  variants: BrowserPortableVariant[];
+  selected: BrowserPortableVariant;
+  owner: { profile: string; decision: { selected_candidate_id: string; selected_score: number }; evidence: unknown };
+}
+
+/** Run the Core portable regression evaluator with Methods WASM and return the full decision. */
+export declare function runBrowserPortablePipeline(
+  source: string | Record<string, unknown>,
+  dataset: { X: number[][] | number[]; y: number[]; rows?: number; cols?: number }
+    | import('./browser-native-pipeline.js').BrowserNativeDatasetRecord,
+  options?: { sourceId?: string; methods?: unknown },
+): Promise<BrowserPortableEvaluation>;
+
 export function loadPipelineDefinition(
   source: string | unknown[] | Record<string, unknown>,
   options?: { methods?: unknown },

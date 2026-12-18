@@ -20,8 +20,12 @@ mod estimator;
 pub(crate) mod native_methods_replay;
 #[path = "../../rust/nirs4all/src/methods/controllers/pls.rs"]
 mod pls;
+#[path = "../../rust/nirs4all/src/portable_execution.rs"]
+mod portable_execution;
 #[path = "../../rust/nirs4all/src/methods/replay.rs"]
 mod replay;
+#[path = "../../rust/nirs4all/src/methods/controllers/role_pipeline.rs"]
+mod role_pipeline;
 pub(crate) use native_methods_replay::MethodsArchiveMatrixPredictRequest;
 #[path = "../../rust/nirs4all/src/pipeline_workflow.rs"]
 pub(crate) mod pipeline_workflow;
@@ -38,7 +42,9 @@ pub(crate) mod io_training {
     };
 }
 pub(crate) mod methods {
-    pub(crate) use super::{contracts, contracts::*, estimator::*, pls::*, replay::*};
+    pub(crate) use super::{
+        contracts, contracts::*, estimator::*, pls::*, replay::*, role_pipeline::*,
+    };
     #[derive(Clone)]
     pub(crate) struct MethodsRuntime(u32, u32);
     pub(crate) fn configure_methods_runtime_for_source(
@@ -53,6 +59,9 @@ pub(crate) mod methods {
         ))
     }
     impl MethodsRuntime {
+        pub(crate) fn abi_version(&self) -> (u32, u32) {
+            (self.0, self.1)
+        }
         pub(crate) fn ensure_n4me_compatible(
             &self,
             a: &dag_ml_core::ArtifactRef,
@@ -131,6 +140,12 @@ fn execute(op: &str, request: &str, source: &str, run: &str) -> Transport<String
     let input: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
     let runtime = Path::new("wasm");
     let result = match op {
+        "portable" => {
+            // Validate the full catalog once before step lookups use the host index.
+            methods::N4mManifest::from_json(&roles::manifest_json()?)
+                .map_err(|error| error.to_string())?;
+            portable_execution::run(&input, runtime)?
+        }
         "train" => pipeline_workflow::run_pipeline(&input, source, runtime, run)?,
         "predict" => pipeline_workflow::predict_pipeline(&input, runtime, run)?,
         "procedure" => {

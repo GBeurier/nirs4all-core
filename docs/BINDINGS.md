@@ -186,6 +186,10 @@ paths. Every `n4a-*` command accepts `--memory-budget-bytes <decimal u64>`.
 - The JS portable runner, its coefficient DTOs and execution exports are retired.
   Original source/tests remain non-executable historical references under
   `tests/parity/reference/core-js-runner/`; no compatibility replay is provided.
+- [`runBrowserPortablePipeline`](../bindings/wasm/README.md#evaluate-a-portable-regression-recipe)
+  evaluates the dense Core regression profile over IO, DAG-ML and Methods WASM.
+  The result contains per-candidate evidence and the selection decision.
+  Use the native workflow entrypoints for persistence and replay.
 - `loadPipelineDefinition` retains JSON/YAML text and array / `pipeline` / `steps`
   envelopes, augmentation parsing and manifest-resolved `n4m:<method id>` roles.
   Legacy class aliases are refused. `portableClassNames` extracts supplied names,

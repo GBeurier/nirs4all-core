@@ -236,6 +236,33 @@ for a structured analysis. Each source supplies `sample_ids`, flattened
 row-major `x` and `cols`. The [catalog fixtures](../../tests/parity/catalog/README.md)
 show keyed responses, domain references, feature groups and draw records.
 
+### Evaluate a portable regression recipe
+
+`runBrowserPortablePipeline` evaluates the Core
+`portable_linear_regression.v1` profile. Pass a JSON or YAML document or a
+decoded definition, a single dense regression dataset and optionally
+`{sourceId, methods}`. The default source ID is `spectra`. Core admits the
+complete definition, IO materializes the data, DAG-ML owns the evaluation
+and selection, and Methods WASM executes the pipeline steps. Use Methods
+ABI 2.31 or a compatible later minor.
+
+```js
+import { runBrowserPortablePipeline } from 'nirs4all';
+
+const evaluation = await runBrowserPortablePipeline(recipeText, { X, y });
+const { identities, variants, selected, owner } = evaluation;
+console.log(identities.evaluation_sample_ids, selected.predictions, selected.rmse);
+```
+
+Use the [paired recipes](../../tests/parity/fixtures/) and their
+[reference dataset](../../tests/parity/expected/portable_python_oracle.json)
+to compare predictions and scores in evaluation order. With Kennard–Stone,
+`split.testIndices` identifies the validation rows used for selection.
+With `split.kind === 'all'` the scores are in-sample. Neither score estimates
+performance on an independent test set. This API returns an evaluation.
+Use `runBrowserPipeline` for its supported persistable workflows. The
+portable evaluator refuses classification and feature graph profiles.
+
 ### Other package routes
 
 The JS portable runner and its coefficient DTOs have been retired. The package
@@ -257,7 +284,7 @@ The shared Python oracle and native/R augmentation fixture retain their bytes,
 tolerances and provenance. Active `parity.test.js` checks MBPLS and GroupSparsePLS
 directly through Methods; `native-augmentation.test.js` checks the 22 native/R
 augmentation references. These primitive checks do not establish workflow parity.
-The retained Core portable runner is MATLAB/Octave-only; its route is unchanged.
+The MATLAB/Octave portable runner keeps its existing route.
 
 - `replayMethodsArchiveV2(archiveBytes, dataset)` validates the bounded Archive
   V2 stored-ZIP, manifest, inventory digests, DAG-ML package, execution bundle,

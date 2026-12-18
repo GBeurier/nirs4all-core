@@ -139,6 +139,10 @@ export function bindOperations(methods, native, options, inspectState) {
         sha256: options.methodsWasmSha256,
       }),
     manifest: () => manifestJson,
+    methodInfo: (id) => {
+      if (!catalog.has(id)) throw new TypeError('Unknown Methods method ' + id);
+      return JSON.stringify(catalog.get(id));
+    },
     options: () => exactJson({ seed: options.seed, folds: options.folds, schema: options.schema }),
     observing: () => typeof options.onTrainingAugmentation === 'function',
     augmentation: (...args) => options.onTrainingAugmentation(receipt(...args)),
@@ -167,8 +171,19 @@ export function bindOperations(methods, native, options, inspectState) {
       String(inspectState(methods, payloads.get(model), catalog.get(model.methodId), {}).bits),
     check: (model, id, params) =>
       inspectState(methods, payloads.get(model), catalog.get(id), Object.fromEntries(parseExact(params))),
-    rowPipeline: (step, bytes) => methods.RolePipeline.fromStates([parseExact(step)], [bytes]),
-    rowTransform: (pipeline, x, inputs) => pipeline.transform(x, undefined, inputs),
+    rolePipeline: (steps) => methods.RolePipeline.fromSteps(parseExact(steps)),
+    roleFit: (pipeline, x, { y, labels, ...inputs }, featureNames) => {
+      if (y !== undefined && labels !== undefined) throw new TypeError('Expected either targets or class IDs');
+      // Rust supplies i64 IDs. Methods rejects integers outside the safe JS range.
+      const target = labels === undefined ? y : Array.from(labels, Number);
+      pipeline.fit(x, target, { ...inputs, featureNames });
+    },
+    rolePredict: (pipeline, x, names) => pipeline.predict(x, names),
+    roleLabels: (pipeline, x, names) => exactJson(pipeline.predictLabels(x, names), true),
+    roleExport: (pipeline, allowTrainingRows) =>
+      pipeline.exportStates({ allowTrainingRows }).map(({ n4me }) => n4me),
+    roleImport: (steps, states, featureNames) => methods.RolePipeline.fromStates(parseExact(steps), states, { featureNames }),
+    rowTransform: (pipeline, x, inputs, names) => pipeline.transform(x, names, inputs),
     roleEnvelope: (text, bytes) => refitEnvelope(methods, native.sha256_bytes, text, bytes),
     procedure: (id, params, x, { y, ...inputs }) => {
       const procedure = create(id, params);
