@@ -1,0 +1,24 @@
+addpath(getenv('NIRS4ALL_MATLAB'));
+for runtime = {'python', 'r'}
+    name = runtime{1};
+    if strcmp(name, 'python')
+        provider = @nirs4all.preparePythonRuntime;
+        args = {getenv('NIRS4ALL_PYTHON_BASE'), getenv('NIRS4ALL_UV'), getenv('NIRS4ALL_WHEELHOUSE')};
+    else
+        provider = @nirs4all.prepareRRuntime;
+        args = {getenv('NIRS4ALL_R_BUNDLE')};
+    end
+    lock = fileread(getenv(['NIRS4ALL_' upper(name) '_LOCK']));
+    second = provider(lock, 'second', args{:});
+    assert(second.reused);
+    try
+        provider(lock, 'second', args{:}, 'restoreInventorySha256', repmat('0', 1, 64));
+        error('Unexpected restore');
+    catch failure
+        assert(~isempty(strfind(failure.message, 'runtime_inventory_mismatch')));
+    end
+    [~, raw] = provider(lock, 'third', args{:}, 'restoreInventorySha256', second.inventory.lock_sha256);
+    file = fopen(['third-' name '.json'], 'w');
+    fprintf(file, '%s', raw);
+    fclose(file);
+end

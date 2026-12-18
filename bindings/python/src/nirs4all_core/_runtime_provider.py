@@ -1,0 +1,62 @@
+"""Explicit offline preparation of trusted local runtimes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ._workflow import _invoke
+
+
+def prepare_python_runtime(
+    lock: dict[str, Any],
+    *,
+    destination: str | Path,
+    python: str | Path,
+    uv: str | Path,
+    wheelhouse: str | Path,
+    restore_inventory_sha256: str | None = None,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Prepare a trusted POSIX Python environment under an existing cache directory.
+
+    Core uses the supplied Python and uv executables, local wheels and
+    ``nirs4all.python-wheels.v1`` lock. Preparation executes the import probes.
+    For recovery, supply the previous response's ``inventory["lock_sha256"]``.
+    Returns the resolution digest, installation, inventory and reuse flag.
+    """
+    return _invoke(
+        cli,
+        "runtime-prepare-python",
+        lock,
+        destination=destination,
+        python=python,
+        uv=uv,
+        wheelhouse=wheelhouse,
+        restore_inventory_sha256=restore_inventory_sha256,
+    )
+
+
+def prepare_r_runtime(
+    lock: dict[str, Any],
+    *,
+    destination: str | Path,
+    bundle: str | Path,
+    restore_inventory_sha256: str | None = None,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Prepare a trusted Linux R distribution under an existing cache directory.
+
+    Core checks the private bundle copy against the ``nirs4all.r-library.v1``
+    lock before running Rscript and loading the requested namespaces.
+    For recovery, supply the previous response's ``inventory["lock_sha256"]``.
+    Returns the resolution digest, installation, inventory and reuse flag.
+    """
+    return _invoke(
+        cli,
+        "runtime-prepare-r",
+        lock,
+        destination=destination,
+        bundle=bundle,
+        restore_inventory_sha256=restore_inventory_sha256,
+    )

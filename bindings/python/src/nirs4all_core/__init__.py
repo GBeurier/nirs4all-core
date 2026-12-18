@@ -39,6 +39,7 @@ from . import methods
 from ._native_pipeline import NativePipeline, run_pipeline
 from ._native_multimodal import NativeMultimodal, run_multimodal
 from ._native_workspace import native_workspace
+from ._runtime_provider import prepare_python_runtime, prepare_r_runtime
 from ._multimodal import MultimodalPredictor
 from ._multimodal_archive import predict_multimodal_archive
 from ._n4a import (
@@ -166,6 +167,8 @@ __all__ = [
     "predict_methods_archive_v2_matrix",
     "predict_multimodal_archive",
     "predict_n4a_native",
+    "prepare_python_runtime",
+    "prepare_r_runtime",
     "produce_n4a_native",
     "open_native_package",
     "read_archive_v2_payloads",

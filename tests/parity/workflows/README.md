@@ -71,3 +71,23 @@ the relocated copy, refuses prediction and restores the original store.
 The harness compares all SQL records and file digests. Separate tests
 exercise the committed WAL, no-write source access, corrupt state,
 missing arrays and independent cold predictions on the restored SDK store.
+
+## Offline runtime providers
+
+On Linux, install the matching Core wheel, native CLI, R package and
+Octave ZIP. Use a disposable machine or private user account with the
+approved inputs below. Both providers execute trusted package code.
+Set absolute paths in the environment.
+
+| Variable | Input |
+| --- | --- |
+| `NIRS4ALL_PYTHON_BASE`, `NIRS4ALL_UV` | Python and uv executables |
+| `NIRS4ALL_PYTHON_LOCK`, `NIRS4ALL_WHEELHOUSE` | [Python resolution](../../../docs/python_provider.md) and offline wheels |
+| `NIRS4ALL_R_LOCK`, `NIRS4ALL_R_BUNDLE` | [R resolution](../../../docs/r_provider.md) and private distribution |
+| `NIRS4ALL_CORE_CLI`, `NIRS4ALL_MATLAB` | Native executable and unpacked Octave package directory |
+
+Run `python tests/parity/workflows/providers.py` with the installed wheel.
+Python uses the embedded library. R and Octave use the CLI. All three
+prepare both runtimes in new caches and refuse a different restore digest.
+The runner compares exact path-free locks and resolution hashes across
+hosts. Allow space for three copies of each installation.
