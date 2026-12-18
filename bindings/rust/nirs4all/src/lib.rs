@@ -57,6 +57,8 @@ mod python_provider;
 mod r_provider;
 #[cfg(unix)]
 mod runtime_provider;
+#[cfg(unix)]
+mod runtime_restore;
 pub use procedure_charts::{
     open_procedure_chart_results, replay_procedure_charts, reproduce_procedure_chart_results,
     run_procedure_charts, seal_procedure_chart_results, validate_procedure_chart_record,

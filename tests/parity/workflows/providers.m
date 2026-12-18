@@ -28,3 +28,9 @@ for runtime = {'python', 'r'}
     fprintf(file, '%s', raw);
     fclose(file);
 end
+
+[restored, raw] = nirs4all.restoreRuntimes('history', fileread('restore.json'), 'restored');
+assert(numel(restored.prepared) == 2);
+file = fopen('restored-octave.json', 'w');
+fprintf(file, '%s', raw);
+fclose(file);

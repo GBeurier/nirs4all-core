@@ -86,6 +86,17 @@ def test_training_installations(tmp_path: Path) -> None:
             read_only=True,
         )["result"]
 
+    def plan():
+        return native_workspace(
+            project, "plan_installations", run_id=entry["run_id"], read_only=True
+        )["result"]
+
+    attached = plan()
+    assert len(attached["targets"]) == 2
+    assert all(
+        item["status"] == "attachment_required" and item["resolution"] is None
+        for item in attached["targets"]
+    )
     verified = verify(transform_spec, model_spec)
     assert verified["installation_indices"] == {
         "model:base": 1,
@@ -105,6 +116,7 @@ def test_training_installations(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="runtime_inventory_mismatch"):
         verify(model_spec, transform_spec)
     executable.unlink()
+    assert plan() == attached
     backup = tmp_path / "copy"
     native_workspace(project, "backup", destination=str(backup), read_only=True)
     view = native_workspace(backup, "list", read_only=True)

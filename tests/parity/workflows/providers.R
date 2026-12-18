@@ -38,3 +38,8 @@ for (runtime in c("python", "r")) {
   stopifnot(isTRUE(prepare("second", first$inventory$lock_sha256)$reused))
   writeLines(attr(second, "native_json"), paste0("second-", runtime, ".json"))
 }
+
+restored <- nirs4all_restore_runtimes("history",
+  paste(readLines("restore.json", warn = FALSE), collapse = "\n"), "restored")
+stopifnot(length(restored$prepared) == 2L)
+writeLines(attr(restored, "native_json"), "restored-r.json")

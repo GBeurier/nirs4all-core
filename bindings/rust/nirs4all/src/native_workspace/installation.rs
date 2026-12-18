@@ -168,30 +168,83 @@ impl Installation {
     }
 }
 
-pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<Value> {
+type Groups = BTreeMap<(String, String), Vec<String>>;
+
+fn groups(entry: &Value) -> Result<Groups> {
     if entry["profile"] != super::training::PROFILE {
         return Err("unsupported_runtime_profile".into());
     }
     let requirements: Vec<Requirement> = serde_json::from_value(entry["requirements"].clone())?;
     let mut wanted = BTreeMap::<_, Vec<_>>::new();
     let mut bindings = BTreeMap::new();
-    for requirement in &requirements {
+    for requirement in requirements {
         let controller = entry["controllers"][&requirement.node]["controller_id"]
             .as_str()
             .ok_or("missing_controller_binding")?;
-        let key = (&requirement.runtime, &requirement.lock_sha256);
+        let key = (requirement.runtime, requirement.lock_sha256);
         if bindings
-            .insert(controller, key)
+            .insert(controller, key.clone())
             .is_some_and(|prior| prior != key)
         {
             return Err("conflicting_controller_installations".into());
         }
-        wanted
-            .entry((requirement.runtime.clone(), requirement.lock_sha256.clone()))
-            .or_default()
-            .push(&requirement.node);
+        wanted.entry(key).or_default().push(requirement.node);
     }
-    if wanted.is_empty() || installations.len() != wanted.len() {
+    if wanted.is_empty() {
+        return Err("runtime_installation_coverage".into());
+    }
+    Ok(wanted)
+}
+
+/// Group the immutable predictor requirements without touching any local
+/// installation. A retained resolution alone cannot prove availability.
+pub(super) fn plan(entry: &Value) -> Result<Value> {
+    let inventories = entry["inventories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|inv| {
+            Ok((
+                inv["lock_sha256"]
+                    .as_str()
+                    .ok_or("runtime_inventory_mismatch")?,
+                inv,
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut targets = Vec::new();
+    for ((runtime, hash), nodes) in groups(entry)? {
+        let inventory = inventories
+            .get(hash.as_str())
+            .copied()
+            .unwrap_or(&Value::Null);
+        let lock = &inventory["lock"];
+        let resolution = &inventory["resolution"];
+        let status = if !lock.is_null()
+            && (lock["os"] != std::env::consts::OS || lock["arch"] != std::env::consts::ARCH)
+        {
+            "incompatible_target"
+        } else if resolution.is_null() {
+            "attachment_required"
+        } else if (runtime == "python" && cfg!(unix))
+            || (runtime == "r" && cfg!(target_os = "linux"))
+        {
+            "approval_required"
+        } else {
+            "unsupported_provider"
+        };
+        targets.push(json!({"nodes":nodes, "runtime":runtime,"lock_sha256":hash,
+            "os":lock["os"],"arch":lock["arch"],"status":status,"resolution":resolution}));
+    }
+    Ok(
+        json!({"run_id":entry["run_id"], "package_sha256":entry["sha256"],
+              "controllers":entry["controllers"], "targets":targets}),
+    )
+}
+
+pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<Value> {
+    let mut wanted = groups(entry)?;
+    if installations.len() != wanted.len() {
         return Err("runtime_installation_coverage".into());
     }
     let mut installation_indices = BTreeMap::new();
@@ -207,7 +260,7 @@ pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<
     }
     Ok(
         json!({"run_id":entry["run_id"], "package_sha256":entry["sha256"],
-              "requirements":requirements, "controllers":entry["controllers"],
+              "requirements":entry["requirements"], "controllers":entry["controllers"],
               "installation_indices":installation_indices}),
     )
 }

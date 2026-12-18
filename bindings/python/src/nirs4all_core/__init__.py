@@ -43,6 +43,7 @@ from ._runtime_provider import (
     prepare_python_runtime,
     prepare_r_runtime,
     resolve_python_runtime,
+    restore_runtimes,
 )
 from ._multimodal import MultimodalPredictor
 from ._multimodal_archive import predict_multimodal_archive
@@ -187,6 +188,7 @@ __all__ = [
     "replay_methods_archive_v3",
     "require_upstream",
     "resolve_python_runtime",
+    "restore_runtimes",
     "resume_tuning",
     "retrain",
     "retrain_n4a_native",

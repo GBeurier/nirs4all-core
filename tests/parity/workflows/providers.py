@@ -16,6 +16,8 @@ def python_client():
     # Exercise the embedded wheel and retain the same locks as the CLI clients.
     os.environ.pop("NIRS4ALL_CORE_CLI", None)
     env = os.environ
+    inventories = {}
+    approvals = []
     for name, provider, options in [
         (
             "python",
@@ -46,6 +48,17 @@ def python_client():
             lock = resolved
         reply = provider(lock, destination=Path("first"), **options)
         assert not reply["reused"]
+        inventories[name] = {
+            **reply["inventory"],
+            "resolution": {"spec": lock, "sha256": reply["resolution_sha256"]},
+        }
+        approvals.append(
+            {
+                "source": {"runtime": name, **options},
+                "lock_sha256": reply["inventory"]["lock_sha256"],
+                "resolution_sha256": reply["resolution_sha256"],
+            }
+        )
         Path(f"first-{name}.json").write_text(json.dumps(reply))
         try:
             provider(
@@ -59,8 +72,100 @@ def python_client():
         else:
             raise AssertionError("Mismatched inventory accepted")
 
+    # Exercise offline binding only. No scientific execution or controller
+    # compatibility claim is made for this inert training pair.
+    pair = (
+        HERE.parents[2]
+        / "bindings/rust/nirs4all/tests/fixtures/methods/multi_output_target_claims/explain"
+    )
+    core.native_workspace("history", "create", project_id="restore")
+    published = core.native_workspace(
+        "history",
+        "import_training",
+        outcome=str(pair / "outcome.json"),
+        package=str(pair / "package.json"),
+        requirements=[
+            {
+                "node": node,
+                "runtime": runtime,
+                "lock_sha256": inventories[runtime]["lock_sha256"],
+            }
+            for node, runtime in [
+                ("model:base", "python"),
+                ("model:second", "python"),
+                ("transform:snv", "r"),
+            ]
+        ],
+        inventories=list(inventories.values()),
+    )
+    run_id = published["result"]["run_id"]
+    plan = core.native_workspace(
+        "history", "plan_installations", read_only=True, run_id=run_id
+    )
+    targets = plan["result"]["targets"]
+    assert [t["nodes"] for t in targets] == [
+        ["model:base", "model:second"],
+        ["transform:snv"],
+    ]
+    assert all(t["status"] == "approval_required" for t in targets)
+    assert str(Path.cwd()) not in json.dumps(plan)
+    request = {
+        "schema": "nirs4all.runtime-restore.v1",
+        "run_id": run_id,
+        "workspace_id": published["workspace_id"],
+        "expected_revision": published["revision"],
+        "approvals": approvals[::-1],
+    }
+    Path("restore.json").write_text(json.dumps(request))
+    for override, reason in [
+        ({"workspace_id": "wrong"}, "workspace_identity_mismatch"),
+        ({"expected_revision": 0}, "revision_conflict"),
+        ({"approvals": approvals[:1]}, "runtime_installation_coverage"),
+        ({"approvals": approvals[:1] * 2}, "duplicate_runtime_approval"),
+        (
+            {
+                "approvals": [
+                    approvals[0],
+                    {**approvals[1], "resolution_sha256": "a" * 64},
+                ]
+            },
+            "runtime_approval_mismatch",
+        ),
+    ]:
+        try:
+            core.restore_runtimes(
+                "history", {**request, **override}, destination="restored"
+            )
+        except RuntimeError as err:
+            assert reason in str(err), err
+        else:
+            raise AssertionError(reason)
+        assert not list(Path("restored").iterdir())
+    restored = core.restore_runtimes("history", request, destination="restored")
+    prepared = restored["prepared"]
+    assert not any(p["reused"] for p in prepared)
+    verified = core.native_workspace(
+        "history",
+        "verify_installations",
+        read_only=True,
+        run_id=run_id,
+        installations=[p["installation"] for p in prepared],
+    )
+    assert verified["revision"] == published["revision"]
+    assert verified["result"]["installation_indices"] == {
+        "model:base": 0,
+        "model:second": 0,
+        "transform:snv": 1,
+    }
+    Path("verified.json").write_text(
+        json.dumps({**restored, "prepared": [{**p, "reused": True} for p in prepared]})
+    )
+
 
 def check(root):
+    verified = json.loads((root / "verified.json").read_bytes())
+    for name in ("r", "octave"):
+        assert json.loads((root / f"restored-{name}.json").read_bytes()) == verified
     for name in ("python", "r"):
         first, second, third = (
             json.loads((root / f"{step}-{name}.json").read_bytes())
@@ -82,7 +187,7 @@ def check(root):
 def main():
     with tempfile.TemporaryDirectory(prefix="provider-") as directory:
         root = Path(directory).resolve()
-        for step in ("first", "second", "third"):
+        for step in ("first", "second", "third", "restored"):
             (root / step).mkdir()
         for command in (
             [sys.executable, "-I", "-B", str(HERE / "providers.py"), "python"],
