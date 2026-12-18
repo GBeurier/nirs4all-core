@@ -51,6 +51,8 @@ jobs:
 
   rust:
     needs: repair-guard
+    outputs:
+      methods_sha256: ${{ steps.methods-library.outputs.sha256 }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
@@ -96,6 +98,7 @@ jobs:
           cmake --build --preset dev-release --target n4m_c --parallel
         working-directory: nirs4all-methods
       - name: Resolve the regular libn4m identity
+        id: methods-library
         run: |
           set -euo pipefail
           library=$(realpath nirs4all-methods/build/dev-release/cpp/src/libn4m.so)
@@ -105,7 +108,9 @@ jobs:
           fi
           echo "N4M_LIBRARY_PATH=${library}" >> "${GITHUB_ENV}"
           echo "NIRS4ALL_METHODS_LIB=${library}" >> "${GITHUB_ENV}"
-          echo "N4M_EXPECTED_LIBRARY_SHA256=$(sha256sum "$library" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+          digest=$(sha256sum "$library" | cut -d ' ' -f1)
+          echo "N4M_EXPECTED_LIBRARY_SHA256=$digest" >> "$GITHUB_ENV"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
           echo "NIRS4ALL_CORE_REQUIRE_METHODS_PARITY=1" >> "${GITHUB_ENV}"
           echo "LD_LIBRARY_PATH=$(dirname "${library}")" >> "${GITHUB_ENV}"
       - run: cargo fmt --all --check
@@ -174,6 +179,55 @@ jobs:
         with:
           name: python-${{ matrix.python-version }}
           path: dist/python/*
+
+  native-workspace:
+    needs: [rust, python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: python-${{ matrix.python-version }}
+          path: dist/python
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: octave-native
+          path: dist/native
+      - name: Install the matching wheel and native workflow dependencies
+        run: |
+          set -euo pipefail
+          wheels=(dist/python/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install "${wheels[0]}[dag-ml,formats,io]" numpy scikit-learn pyarrow pytest
+          python -m pip check
+          chmod +x dist/native/nirs4all-core-archive
+      - name: Check native publication, recovery and replay
+        env:
+          NIRS4ALL_CORE_CLI: ${{ github.workspace }}/dist/native/nirs4all-core-archive
+          N4M_LIBRARY_PATH: ${{ github.workspace }}/dist/native/libn4m.so
+          N4M_EXPECTED_LIBRARY_SHA256: ${{ needs.rust.outputs.methods_sha256 }}
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          echo "$N4M_EXPECTED_LIBRARY_SHA256  $N4M_LIBRARY_PATH" | sha256sum --check
+          python -I -m pytest -q -rs --junitxml=workspace.xml \
+            bindings/python/tests/test_native_workspace*.py \
+            bindings/python/tests/test_native_multimodal.py \
+            bindings/python/tests/test_workflow_native.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          report = ET.parse("workspace.xml")
+          if report.find(".//skipped") is not None:
+              raise SystemExit("Required native workspace checks were skipped")
+          PY
 
   npm:
     if: needs.repair-guard.outputs.npm_ready == 'true'
