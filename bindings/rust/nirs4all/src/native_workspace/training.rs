@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub(super) struct Import {
     outcome: PathBuf,
     package: PathBuf,
+    training_request: Option<PathBuf>,
     requirements: Vec<Requirement>,
     inventories: Option<Vec<super::installation::Inventory>>,
     binding: Option<super::installation::TrainingBinding>,
@@ -47,6 +48,7 @@ pub(super) fn import(
     let Import {
         outcome,
         package,
+        training_request,
         mut requirements,
         inventories,
         binding,
@@ -91,6 +93,19 @@ pub(super) fn import(
         .transpose()?;
     let controllers = controllers(&package.effective_plan, &package.predictor_node_ids);
     let mut members = json!({});
+    if let Some(path) = training_request {
+        regular_file(&path)?;
+        // Signed requests must be checked and retained in their original encoding.
+        let text = fs::read_to_string(path)?;
+        let request = dag_ml_core::TrainingRequest::from_json(&text)?;
+        if request.request_fingerprint != outcome.training_request_fingerprint {
+            return Err("training_request_mismatch".into());
+        }
+        let hash = super::digest(text.as_bytes());
+        publish(root, text.as_bytes(), &hash)?;
+        members["training_request"] =
+            json!({"sha256":hash,"schema_version":request.schema_version});
+    }
     for (name, proof) in [
         ("outcome", result),
         ("package", model),
@@ -132,7 +147,11 @@ pub(super) fn export(root: &Path, entry: &Value, destination: &Path) -> Result<(
     outside_workspace(root, destination)?;
     let parent = parent_directory(destination);
     let stage = tempfile::tempdir_in(parent)?;
-    for name in ["outcome", "package", "score_set"] {
+    let request = members.get("training_request").map(|_| "training_request");
+    for name in ["outcome", "package", "score_set"]
+        .into_iter()
+        .chain(request)
+    {
         let hash = reference(&members[name])?;
         let source = root.join("objects").join(hash);
         regular_file(&source)?;
@@ -188,8 +207,29 @@ mod tests {
         .unwrap();
         assert_eq!(binding["inventories"], json!([measured]));
         fs::remove_file(local).unwrap();
+        let request = pair.join("source_training_request.json");
         let op = json!({"name":"import_training","binding":binding,"requirements":requirements,
+            "training_request":request,
             "outcome":pair.join("training_outcome.json"),"package":pair.join("predictor_package.json")});
+        let other = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "tests/fixtures/methods/examples/fixtures/training/training_request_refit.v1.json",
+        );
+        let mut unrelated = op.clone();
+        unrelated["training_request"] = json!(other);
+        assert_eq!(
+            call(unrelated).unwrap_err().to_string(),
+            "training_request_mismatch"
+        );
+        let mut changed: Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+        changed["request_id"] = json!("changed");
+        let altered = temp.path().join("altered.json");
+        fs::write(&altered, changed.to_string()).unwrap();
+        unrelated = op.clone();
+        unrelated["training_request"] = json!(altered);
+        assert!(call(unrelated)
+            .unwrap_err()
+            .to_string()
+            .contains("fingerprint"));
         for (field, changed, reason) in [
             (
                 "/requirements/0/lock_sha256",
@@ -244,6 +284,10 @@ mod tests {
         let receipt: Value =
             serde_json::from_slice(&fs::read(target.join("receipt.json")).unwrap()).unwrap();
         assert_eq!(receipt, entry);
+        assert_eq!(
+            fs::read(target.join("training_request.json")).unwrap(),
+            fs::read(request).unwrap()
+        );
     }
 
     #[test]

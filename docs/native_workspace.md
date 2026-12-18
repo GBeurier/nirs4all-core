@@ -89,7 +89,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
-| import_training | `outcome`, `package` and `requirements`, optional `inventories` and `binding`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
+| import_training | `outcome`, `package` and `requirements`, optional `inventories`, `binding` and `training_request`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
 | plan_installations | `run_id`. Group retained predictor requirements without inspecting or running local software. |
 | verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
@@ -223,13 +223,28 @@ and `query_predictions` requires a closed experiment.
 
 ### Transfer one training run to a fresh project
 
+For later explicit retraining, pass `training_request="training.json"`
+on the original import. DAG validates the original signed JSON before
+Core compares its fingerprint with the outcome. A different valid request
+fails with `training_request_mismatch`. The catalog records a digest and
+the owner's schema version. Backups and training exports retain the exact
+request bytes. Keep them private because the request can contain metadata
+and data identities.
+
+The request describes the original training campaign. A caller must still
+supply the corresponding input data, bindings, relations and influence
+evidence, obtain local approvals and explicitly start a new training run.
+This option never runs a controller. Without it, the two roots retain only
+the request fingerprint and Core cannot recover the original request.
+
 Use `export_training` for a run retained by `import_training`. Choose a new
-directory outside the source workspace. Core checks all three member digests
+directory outside the source workspace. Core checks all retained member digests
 before publishing the directory. A missing or corrupt object fails the export.
 The operation accepts `read_only` and leaves the source revision unchanged.
 
 The directory contains the original `outcome.json`, `package.json` and
-`score_set.json` bytes. Its `receipt.json` is the same path-free catalog
+`score_set.json` bytes, plus `training_request.json` when retained.
+Its `receipt.json` is the same path-free catalog
 entry returned by the operation, including the node requirements and any
 retained inventories. Keep the directory private because the package can
 contain fitted state. Core neither loads controllers nor exports local
@@ -242,10 +257,13 @@ from pathlib import Path
 native_workspace("fruit", "export_training", run_id=entry["run_id"],
                  destination="transfer", read_only=True)
 receipt = json.loads(Path("transfer/receipt.json").read_bytes())
+request = "transfer/training_request.json" if "training_request" in receipt["members"] else None
 native_workspace("fresh", "create", project_id="fresh")
 copied = native_workspace("fresh", "import_training",
                           outcome="transfer/outcome.json",
                           package="transfer/package.json",
+                          training_request=request,
+                          binding=receipt.get("binding"),
                           requirements=receipt["requirements"],
                           inventories=receipt.get("inventories"))["result"]
 assert copied == receipt
