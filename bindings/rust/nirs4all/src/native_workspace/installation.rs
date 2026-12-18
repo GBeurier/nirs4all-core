@@ -71,6 +71,8 @@ const SCHEMA: &str = "nirs4all.local-inventory.v1";
 pub(super) struct Inventory {
     lock: Lock,
     lock_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolution: Option<super::resolution::Resolution>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -106,6 +108,9 @@ pub(super) fn retain(
     }
     for inventory in &inventories {
         let lock = &inventory.lock;
+        if let Some(resolution) = &inventory.resolution {
+            resolution.validate(&lock.runtime)?;
+        }
         identifier(&lock.os)?;
         identifier(&lock.arch)?;
         if lock.schema != SCHEMA
@@ -129,7 +134,11 @@ impl Installation {
     pub(super) fn inventory(self) -> Result<Value> {
         let lock = self.measure_lock()?;
         let lock_sha256 = lock_digest(&lock)?;
-        Ok(serde_json::to_value(Inventory { lock, lock_sha256 })?)
+        Ok(serde_json::to_value(Inventory {
+            lock,
+            lock_sha256,
+            resolution: None,
+        })?)
     }
 
     fn measure_lock(self) -> Result<Lock> {

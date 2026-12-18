@@ -3,6 +3,7 @@
 mod experiment;
 mod installation;
 mod predictions;
+pub(crate) mod resolution;
 mod sdk_v5;
 mod training;
 

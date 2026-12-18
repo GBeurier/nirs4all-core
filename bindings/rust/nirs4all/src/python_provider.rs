@@ -1,33 +1,15 @@
 //! Explicit, host-authorized POSIX preparation of a local wheel set.
 //! The workspace never invokes this provider or supplies executable paths.
+use crate::native_workspace::resolution::{resolution_digest, PythonLock};
 use crate::native_workspace::runtime_inventory;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Lock {
-    schema: String,
-    python_sha256: String,
-    uv_sha256: String,
-    packages: BTreeMap<String, Wheel>,
-    imports: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Wheel {
-    version: String,
-    sha256: String,
-}
 
 fn sha256(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
@@ -40,42 +22,6 @@ fn check_tool(path: &Path, expected: &str) -> Result<()> {
         return Err("runtime_tool_mismatch".into());
     }
     Ok(())
-}
-
-impl Lock {
-    fn requirements(&self) -> Result<String> {
-        if self.schema != "nirs4all.python-wheels.v1" {
-            return Err("unsupported_python_lock".into());
-        }
-        if self.packages.is_empty() || self.imports.is_empty() {
-            return Err("incomplete_python_lock".into());
-        }
-        let mut lines = String::new();
-        for (name, wheel) in &self.packages {
-            // Strictly normalized distribution IDs and literal version pins.
-            // No paths, indexes, environment markers or requirement options.
-            if name.split('-').any(|part| {
-                part.is_empty()
-                    || !part
-                        .bytes()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            }) || wheel.version.is_empty()
-                || !wheel
-                    .version
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b".+_!-".contains(&c))
-                || wheel.sha256.len() != 64
-                || !wheel.sha256.bytes().all(|c| c.is_ascii_hexdigit())
-            {
-                return Err("invalid_python_wheel_pin".into());
-            }
-            lines.push_str(&format!(
-                "{name}=={} --hash=sha256:{}\n",
-                wheel.version, wheel.sha256
-            ));
-        }
-        Ok(lines)
-    }
 }
 
 fn command(program: &Path, scratch: &Path) -> Command {
@@ -114,7 +60,7 @@ fn site(env: &Path) -> Result<PathBuf> {
 }
 
 fn install(
-    lock: &Lock,
+    lock: &PythonLock,
     requirements: &str,
     python: &Path,
     uv: &Path,
@@ -210,7 +156,8 @@ pub(crate) fn prepare(
     wheels: &Path,
     restore: Option<&str>,
 ) -> Result<Value> {
-    let lock: Lock = serde_json::from_str(input)?;
+    let spec: Value = serde_json::from_str(input)?;
+    let lock: PythonLock = serde_json::from_value(spec.clone())?;
     let requirements = lock.requirements()?;
     if restore.is_some_and(|s| {
         s.len() != 64
@@ -224,9 +171,7 @@ pub(crate) fn prepare(
     let uv = uv.canonicalize()?;
     check_tool(&python, &lock.python_sha256)?;
     check_tool(&uv, &lock.uv_sha256)?;
-    let mut canonical: Value = serde_json::from_str(input)?;
-    canonical.sort_all_objects();
-    let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&canonical)?));
+    let key = resolution_digest(&spec)?;
     let cache = root.canonicalize()?.join(&key);
     fs::create_dir_all(&cache)?;
     let mut db = Connection::open(cache.join("installation.sqlite"))?;

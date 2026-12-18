@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from nirs4all_core import native_workspace
 
 CLI = os.environ.get("NIRS4ALL_CORE_CLI")
 UV = shutil.which("uv")
@@ -91,8 +92,64 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     other = tmp_path / "second host"
     other.mkdir()
     expected = a["inventory"]["lock_sha256"]
+    # Resolve from retained, inert metadata after removing the training project.
+    project = tmp_path / "project"
+    backup = tmp_path / "backup"
+    native_workspace(project, "create", project_id="fixture")
+    pair = (
+        Path(__file__).resolve().parents[2]
+        / "rust/nirs4all/tests/fixtures/methods/multi_output_target_claims/explain"
+    )
+    requirements = [
+        {"node": node, "runtime": "python", "lock_sha256": expected}
+        for node in ("model:base", "model:second", "transform:snv")
+    ]
+
+    def retain(spec, digest):
+        inventory = {
+            **a["inventory"],
+            "resolution": {"spec": spec, "sha256": digest},
+        }
+        return native_workspace(
+            project,
+            "import_training",
+            outcome=str(pair / "outcome.json"),
+            package=str(pair / "package.json"),
+            requirements=requirements,
+            inventories=[inventory],
+        )
+
+    with pytest.raises(RuntimeError, match="runtime_resolution_mismatch"):
+        retain(lock, "a" * 64)
+    for spec, error in (
+        ({**lock, "path": str(python)}, "unknown field"),
+        ({**lock, "imports": ["./module"]}, "invalid_python_import"),
+        ({**lock, "schema": "unknown"}, "unsupported_python_lock"),
+    ):
+        canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+        with pytest.raises(RuntimeError, match=error):
+            retain(spec, hashlib.sha256(canonical.encode()).hexdigest())
+    published = retain(lock, a["resolution_sha256"])
+    assert published["revision"] == 1
+    native_workspace(project, "backup", destination=str(backup))
+    shutil.rmtree(project)
+    request.unlink()
+    [run] = native_workspace(backup, "list", read_only=True)["result"]["runs"]
+    assert str(tmp_path) not in json.dumps(run)
+    [saved] = run["inventories"]
+    assert saved["resolution"]["spec"] == lock
+    assert saved["lock_sha256"] == expected
+    request.write_text(json.dumps(saved["resolution"]["spec"]))
     prepare(other, "runtime_inventory_mismatch", restore="a" * 64)
-    restored = prepare(other, restore=expected)
+    restored = prepare(other, restore=saved["lock_sha256"])
+    verified = native_workspace(
+        backup,
+        "verify_installations",
+        read_only=True,
+        run_id=run["run_id"],
+        installations=[restored["installation"]],
+    )["result"]
+    assert verified["installation_indices"] == {r["node"]: 0 for r in requirements}
     assert restored["installation"] != a["installation"]
     assert restored["inventory"] == a["inventory"]
     site = Path(a["installation"]["components"][0]["path"])

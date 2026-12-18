@@ -80,3 +80,31 @@ Different resolutions can prepare concurrently. A successful switch
 preserves the previous directory for existing users. Interrupted builds
 can leave private unreferenced directories. There is no automatic garbage
 collection. Coordinate cleanup with all consumers of the cache.
+
+## Keep the resolution with a training run
+
+The local inventory identifies installed bytes. To preserve the inputs
+required to recreate them, attach the approved resolution to the inventory
+before calling `import_training`. Here `prepared` contains the response
+above and `spec` contains the decoded input JSON.
+
+```python
+inventory = {
+    **prepared["inventory"],
+    "resolution": {"spec": spec, "sha256": prepared["resolution_sha256"]},
+}
+```
+
+Include that object in the `inventories` list. Keep using
+`inventory["lock_sha256"]` for the node requirement. A single run may
+combine managed and attached installations. Core checks the resolution
+digest, its path-free schema and the runtime family without invoking
+any tools. The association between the resolution and measured bytes
+is the importing host's statement. Keep wheels, tool binaries and the
+trusted digest separately. Backup retains the input records only.
+
+On a new host, inspect the run's `inventories` in the workspace list.
+Review the retained spec against trusted records before preparing it.
+Use the inventory digest as the restore constraint and then call
+`verify_installations` with the newly returned local installation and
+all other installations required by this run.
