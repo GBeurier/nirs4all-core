@@ -18,6 +18,7 @@ include = [
     "LICENSES/AGPL-3.0-or-later.txt",
     "src/**/*.rs",
     "src/r_provider_probe.R",
+    "src/r_provider_resolve.R",
     "tests/fixtures/methods/**",
     "tests/methods_*.rs",
     "tests/support/methods.rs",
