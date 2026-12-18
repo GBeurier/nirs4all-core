@@ -30,6 +30,33 @@ LOCKS = [
 ]
 
 
+def fresh_record(data):
+    """Reuse the source schemas with unseen spectra and irregular kinetics."""
+    record = predict_record(data)
+    ds = record["dataset"]
+    ids = ["fresh-9", "fresh-1", "fresh-6", "fresh-3"]
+    record["origin_ids"] = ["origin-" + key for key in ids]
+    record["fold_ids"] = [None] * len(ids)
+    ds["sample_ids"] = ids
+    ds["partitions"].update(shape=[len(ids)], values=["predict"] * len(ids))
+    spectra, kinetics = ds["sources"]
+    spectra["sample_ids"] = kinetics["sample_ids"] = ids
+
+    def fill(array, values):
+        array.update(shape=list(values.shape), values=values.tolist())
+
+    positions = np.arange(len(ids) * 7).reshape(len(ids), 7)
+    fill(spectra["array"], np.cos(positions * 0.21))
+    lengths = np.array([5, 0, 1, 3])
+    fill(kinetics["presence_mask"], lengths > 0)
+    fill(kinetics["offsets"], np.r_[0, lengths.cumsum()])
+    times = np.array([0, 0.1, 0.3, 0.6, 1.2, 0, 0, 0.2, 0.8])
+    fill(kinetics["time_coordinates"], times)
+    steps = np.arange(len(times))
+    fill(kinetics["array"], np.column_stack([1.7 - 0.1 * steps, np.cos(steps)]))
+    return record
+
+
 def create(root):
     from nirs4all_core import native_workspace, run_multimodal
 
@@ -41,6 +68,7 @@ def create(root):
         ("policies", policies),
         ("pipeline", pipeline),
         ("predict", predict_record(data)),
+        ("predict-fresh", fresh_record(data)),
     ]:
         (root / f"{name}.json").write_text(json.dumps(value, allow_nan=False))
     created = native_workspace(path, "create", project_id="fruit")
@@ -76,21 +104,28 @@ def create(root):
     assert receipt["revision"] == 3
 
 
-def features():
+def encode(data):
     """Reconstruct the synthetic encoder at full precision independently."""
-    data, _, _, rounded, y, mask = ragged_fixture()
     spectra, kinetics = data["dataset"]["sources"]
     rows = np.array(kinetics["array"]["values"])
     offsets = kinetics["offsets"]["values"]
+    times = kinetics["time_coordinates"]["values"]
     summary = []
     for start, stop in itertools.pairwise(offsets):
         v = rows[start:stop]
         if len(v):
             stats = np.stack([v.mean(0), v.std(0), v.min(0), v.max(0)], axis=1)
-            summary.append(np.r_[stats.ravel(), len(v), (len(v) - 1) * 0.25, 1])
+            summary.append(
+                np.r_[stats.ravel(), len(v), times[stop - 1] - times[start], 1]
+            )
         else:
             summary.append(np.zeros(11))
-    x = np.column_stack([spectra["array"]["values"], summary])
+    return np.column_stack([spectra["array"]["values"], summary])
+
+
+def features():
+    data, _, _, rounded, y, mask = ragged_fixture()
+    x = encode(data)
     np.testing.assert_array_equal(x.astype(np.float32).astype(float), rounded)
     return x, y, mask
 
@@ -329,32 +364,65 @@ def verify(root):
     with TestCase().assertRaises(AssertionError):
         compare(missing, "run:r")
     # Cold prediction from the moved project, after deleting the original exports.
-    prediction = native_workspace(
-        path,
-        "predict",
-        artifact_id="run:r",
-        prediction_id="cold",
-        dataset=json.loads((root / "predict.json").read_text()),
-        methods_library_path=os.environ["N4M_LIBRARY_PATH"],
-    )["result"]
-    check_replay(prediction)
-    check_replay(json.loads((root / "node-predictions.json").read_text()))
+    training_ids = [f"s{i}" for i in range(12)]
+    for suffix in ("", "-fresh"):
+        record = json.loads((root / f"predict{suffix}.json").read_text())
+        ds = record["dataset"]
+        assert ds["y"] is None and ds["target_mask"] is None
+        assert ds["partitions"]["values"] == ["predict"] * len(ds["sample_ids"])
+        if not suffix:
+            assert ds["sample_ids"] == training_ids
+        else:
+            assert len(ds["sample_ids"]) == 4
+            assert set(ds["sample_ids"]).isdisjoint(training_ids)
+        prediction = native_workspace(
+            path,
+            "predict",
+            artifact_id="run:r",
+            prediction_id="cold" + suffix,
+            dataset=record,
+            methods_library_path=os.environ["N4M_LIBRARY_PATH"],
+        )["result"]
+        expected = replay_oracle(record if suffix else None)
+        check_replay(prediction, ds, expected)
+        node = json.loads((root / f"node-predictions{suffix}.json").read_text())
+        check_replay(node, ds, expected)
+
+        # Reordering identities or predictions alone must break the replay.
+        for field in ("sample_ids", "values"):
+            broken = deepcopy(prediction)
+            replay = broken["target_results"][1]["replay"]
+            block = replay["outputs"][0]["predictions"][0]
+            block[field].reverse()
+            with TestCase().assertRaises(AssertionError):
+                check_replay(broken, ds, expected)
     print("workspace-reopen passed for Python, R, Octave and Node")
 
 
-def check_replay(prediction):
+def replay_oracle(record):
     x, y, mask = features()
-    z = StandardScaler().fit_transform(x)
+    scaler = StandardScaler().fit(x)
+    z = scaler.transform(x)
+    query = z if record is None else scaler.transform(encode(record))
+    return [
+        Ridge(1.0).fit(z[fit], y[fit, t]).predict(query) for t, fit in enumerate(mask.T)
+    ]
+
+
+def check_replay(prediction, ds, expected):
+    projection = prediction["prediction_projection_provenance"]
+    assert projection["sample_ids"] == ds["sample_ids"]
+    presence = projection["source_projections"][1]["input_presence_mask"]
+    assert presence == ds["sources"][1]["presence_mask"]
     assert len(prediction["target_results"]) == 2
     for t, entry in enumerate(prediction["target_results"]):
         assert {r["phase"] for r in entry["replay"]["lineage"]} == {"PREDICT"}
         block = entry["replay"]["outputs"][0]["predictions"][0]
-        assert block["sample_ids"] == [f"s{i}" for i in range(12)]
-        assert block["target_names"] == [["protein"], ["moisture"]][t]
-        fit = mask[:, t]
-        oracle = Ridge(1.0).fit(z[fit], y[fit, t]).predict(z)
+        assert block["sample_ids"] == ds["sample_ids"]
+        assert entry["target_name"] == ["protein", "moisture"][t]
+        assert block["target_names"] == [entry["target_name"]]
         np.testing.assert_allclose(
-            block["values"], oracle[:, None], rtol=2e-8, atol=2e-8
+            block["values"], expected[t][:, None], rtol=2e-8, atol=2e-8
         )
 
 
