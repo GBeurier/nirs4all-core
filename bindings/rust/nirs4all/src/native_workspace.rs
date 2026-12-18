@@ -141,6 +141,7 @@ workspace_operations! {
         recipe_id: String,
         artifact: PathBuf,
     },
+    read "identity" => Identity {},
     read "list" => List {},
     read "query" => Query {
         run_id: String,
@@ -650,7 +651,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         checked_revision(&db, expected)?
     };
     let result = match request.operation {
-        Create { .. } | CopySdkV5 { .. } => Value::Null,
+        Create { .. } | CopySdkV5 { .. } | Identity {} => Value::Null,
         VerifySdkV5 { source } => {
             let entry = lookup(&db, "sdk/store", "sdk_store")?;
             drop(db);
@@ -844,8 +845,9 @@ mod tests {
         );
         assert_eq!(description["request_schema"], SCHEMA);
         let operations = &description["operations"];
-        assert_eq!(operations.as_object().unwrap().len(), 20);
+        assert_eq!(operations.as_object().unwrap().len(), 21);
         for (request, read_only) in [
+            (json!({"name":"identity"}), true),
             (json!({"name":"create","project_id":"project"}), false),
             (
                 json!({"name":"copy_sdk_v5","source":"store","project_id":"project"}),

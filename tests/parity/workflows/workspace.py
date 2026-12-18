@@ -345,6 +345,8 @@ def verify(root, readers):
     path = root / "moved"
     view = json.loads((root / "list.json").read_text())
     assert view == native_workspace(path, "list", read_only=True)
+    assert capabilities["operations"]["identity"]["read_only"] is True
+    assert native_workspace(path, "identity", read_only=True) == {**view, "result": None}
     assert (root / "extracted.bin").read_bytes() == OPAQUE
     assert view["schema"] == SCHEMA and view["project_id"] == "fruit"
     assert view["workspace_id"] == (root / "workspace.id").read_text()

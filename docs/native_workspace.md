@@ -93,6 +93,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
 | plan_installations | `run_id`. Group retained predictor requirements without inspecting or running local software. |
 | verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
+| identity | Return the schema, workspace ID, project ID and revision with a null result. No receipt enumeration or artifact reads. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Return the checked experiment view, the score set for an imported training pair, or the verified multimodal projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
