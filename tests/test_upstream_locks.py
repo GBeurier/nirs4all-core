@@ -27,6 +27,15 @@ class UpstreamLockTests(unittest.TestCase):
         methods.pop("integrity", None)
         self.lock.write_text(json.dumps(lock))
         refs = root / "compat/upstreams.toml"
+        # Exercise the state after Cargo publication, even while the checkout
+        # uses local candidate crates. Only this temporary fixture gets registry
+        # metadata. The real release job checks the unmodified lock separately.
+        cargo = root / "Cargo.lock"
+        sections = cargo.read_text().split("[[package]]")
+        for index, section in enumerate(sections[1:], 1):
+            if "source =" not in section:
+                sections[index] = '\nsource = "registry+https://registry.invalid"\nchecksum = "fixture"\n' + section
+        cargo.write_text("[[package]]".join(sections))
         # Another owner can already be waiting for npm independently of Methods.
         text = refs.read_text().replace('status = "candidate"', 'status = "npm-pending"')
         methods_ref = next(row for row in tomllib.loads(text)["upstream"] if row["key"] == "methods")
