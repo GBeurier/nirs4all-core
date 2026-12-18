@@ -97,6 +97,22 @@ def test_native_workspace_history(tmp_path):
         assert appended["revision"] == 2
     assert native_workspace(other, "list")["result"]["runs"] == [entry]
     assert native_workspace(other, "query", run_id=run_id)["result"] == original
+    removed = native_workspace(
+        other,
+        "remove_run",
+        workspace_id=created["workspace_id"],
+        run_id=run_id,
+        expected_revision=2,
+    )
+    assert removed["revision"] == 3
+    assert removed["result"]["sha256"] == entry["sha256"]
+    assert native_workspace(other, "list")["result"]["recipes"] == [
+        view["result"]["recipes"][0]
+    ]
+    with pytest.raises(RuntimeError, match="identity_conflict"):
+        native_workspace(other, "append", **request)
+    assert native_workspace(other, "verify_objects")["result"]["object_count"] == 0
+    assert native_workspace(root, "query", run_id=run_id)["result"] == original
     (root / "objects" / entry["sha256"]).write_bytes(b"damaged")
     with pytest.raises(RuntimeError, match="object_integrity"):
         native_workspace(
@@ -540,6 +556,15 @@ def test_snapshot_identity_conflict_rolls_back_new_run(tmp_path):
             native_workspace(root, "import_experiment", expected_revision=0, **request)
             before = native_workspace(root, "list")
             assert before["revision"] == 2
+            with pytest.raises(RuntimeError, match="snapshot_origin_retained"):
+                native_workspace(
+                    root,
+                    "remove_run",
+                    workspace_id=before["workspace_id"],
+                    run_id=run_id,
+                    expected_revision=before["revision"],
+                )
+            assert native_workspace(root, "list") == before
         else:
             with pytest.raises(RuntimeError, match="revision_conflict"):
                 native_workspace(
@@ -653,3 +678,58 @@ def test_experiment_model_is_an_explicit_export_choice(tmp_path):
                 for f in source.rglob("*")
                 if f.is_file()
             }
+
+        # Both retention choices belong to one run. Its second index holds
+        # the highest revision and removing it must not recycle that revision.
+        view = native_workspace(root, "list", read_only=True)
+        args = {"run_id": run_id, "workspace_id": view["workspace_id"]}
+        with pytest.raises(RuntimeError, match="revision_required"):
+            native_workspace(root, "remove_run", **args)
+        with pytest.raises(RuntimeError, match="read_only"):
+            native_workspace(
+                root, "remove_run", expected_revision=2, read_only=True, **args
+            )
+        with pytest.raises(RuntimeError, match="workspace_identity_mismatch"):
+            native_workspace(
+                root,
+                "remove_run",
+                run_id=run_id,
+                workspace_id="other",
+                expected_revision=2,
+            )
+        with pytest.raises(RuntimeError, match="revision_conflict"):
+            native_workspace(root, "remove_run", expected_revision=1, **args)
+        assert native_workspace(root, "list") == view
+
+        stored = {path.name for path in (root / "objects").iterdir()}
+        removed = native_workspace(root, "remove_run", expected_revision=2, **args)
+        assert removed["revision"] == 3
+        assert removed["result"] == {
+            "run_id": run_id,
+            "profile": first["profile"],
+            "sha256": pair[0],
+            "variant_sha256": pair[1],
+            "removed_revision": 3,
+        }
+        assert {path.name for path in (root / "objects").iterdir()} == stored
+        assert (
+            native_workspace(root, "remove_run", expected_revision=3, **args) == removed
+        )
+        current = native_workspace(root, "list", read_only=True)
+        assert current["result"]["runs"] == []
+        assert "experiment_variants" not in current["result"]
+        assert current["result"]["removed_runs"] == [removed["result"]]
+        for operation in ("query", "plan_installations"):
+            with pytest.raises(RuntimeError, match="unknown_entry"):
+                native_workspace(root, operation, run_id=run_id)
+        for digest in pair:
+            with pytest.raises(RuntimeError, match="identity_conflict"):
+                native_workspace(
+                    root, "import_experiment", artifact=str(sources[digest])
+                )
+        compact = tmp_path / f"compact{order}"
+        native_workspace(root, "backup", destination=str(compact), expected_revision=3)
+        assert native_workspace(compact, "list", read_only=True) == current
+        assert not list((compact / "objects").iterdir())
+        assert native_workspace(backup, "list", read_only=True) == view
+        assert native_workspace(backup, "query", run_id=run_id)["result"]["predictions"]

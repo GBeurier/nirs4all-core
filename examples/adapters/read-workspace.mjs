@@ -4,11 +4,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const [project, runId, ...extra] = process.argv.slice(2);
-if (!project || extra.length) throw new Error('Usage: node read-workspace.mjs PROJECT [RUN_ID]');
+const [project, runId, flag, ...extra] = process.argv.slice(2);
+if (!project || extra.length || (flag !== undefined && flag !== '--plan')) {
+  throw new Error('Usage: node read-workspace.mjs PROJECT [RUN_ID [--plan]]');
+}
 const cli = process.env.NIRS4ALL_CORE_CLI || 'nirs4all-core-archive';
 const schema = 'nirs4all.native-workspace.v1';
-const operation = runId === undefined ? { name: 'list' } : { name: 'query', run_id: runId };
+const name = flag === '--plan' ? 'plan_installations' : 'query';
+const operation = runId === undefined ? { name: 'list' } : { name, run_id: runId };
 const tmp = mkdtempSync(join(tmpdir(), 'nirs4all-'));
 try {
   const request = join(tmp, 'request.json');

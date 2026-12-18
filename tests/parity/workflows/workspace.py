@@ -413,16 +413,18 @@ def verify_reader(root, reader, isolated):
         )
         if args:
             results[args[0]] = hashlib.sha256(result.stdout).hexdigest()
-    refused = subprocess.run(
-        [*reader, "moved", "unknown"],
-        cwd=root,
-        env=isolated,
-        check=False,
-        capture_output=True,
-    )
-    assert (
-        refused.returncode and b"unknown_entry" in refused.stderr and not refused.stdout
-    )
+    for args, reason in [
+        (["unknown"], b"unknown_entry"),
+        (["run:r", "--plan"], b"unsupported_runtime_profile"),
+    ]:
+        refused = subprocess.run(
+            [*reader, "moved", *args],
+            cwd=root,
+            env=isolated,
+            check=False,
+            capture_output=True,
+        )
+        assert refused.returncode and reason in refused.stderr and not refused.stdout
 
     return results
 

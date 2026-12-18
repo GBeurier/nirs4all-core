@@ -105,6 +105,10 @@ workspace_operations! {
         requirements: Vec<Requirement>,
         state: Option<OpaqueState>,
     },
+    write "remove_run" => RemoveRun {
+        workspace_id: String,
+        run_id: String,
+    },
     read "verify_objects" => VerifyObjects {},
     read "backup" => Backup {
         destination: PathBuf,
@@ -583,6 +587,8 @@ struct Catalog {
     recipes: Vec<Value>,
     runs: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed_runs: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     experiment_variants: Vec<Value>,
     unavailable: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -594,6 +600,7 @@ fn list(db: &Connection) -> Result<Catalog> {
     let mut rows = entries.query([])?;
     let mut recipes = Vec::new();
     let mut runs = Vec::new();
+    let mut removed_runs = Vec::new();
     let mut experiment_variants = Vec::new();
     let mut unavailable = Vec::new();
     let mut snapshot_origins = Vec::new();
@@ -604,6 +611,7 @@ fn list(db: &Connection) -> Result<Catalog> {
         match row.get::<_, String>(0)?.as_str() {
             "recipe" => recipes.push(value),
             "run" => runs.push(value),
+            "removed_run" => removed_runs.push(value),
             "experiment_variant" => experiment_variants.push(value),
             "external" => unavailable.push(value),
             "snapshot_origin" => snapshot_origins.push(value),
@@ -617,10 +625,69 @@ fn list(db: &Connection) -> Result<Catalog> {
         sdk_attempts,
         recipes,
         runs,
+        removed_runs,
         experiment_variants,
         unavailable,
         snapshot_origins,
     })
+}
+
+// Reserve the run ID permanently. Readers can continue streaming objects
+// from a previous snapshot after they release their SQLite transaction.
+fn remove_run(
+    db: &mut Connection,
+    workspace_id: &str,
+    run_id: &str,
+    expected: Option<i64>,
+) -> Result<(i64, Value)> {
+    let previous = expected.ok_or("revision_required")?;
+    let tx = publication(db, expected)?;
+    if !tx
+        .prepare("SELECT 1 FROM workspace WHERE id=?1")?
+        .exists([workspace_id])?
+    {
+        return Err("workspace_identity_mismatch".into());
+    }
+    if let Some(receipt) = lookup_optional(&tx, run_id, "removed_run")? {
+        return Ok((
+            receipt["removed_revision"]
+                .as_i64()
+                .ok_or("invalid_reference")?,
+            receipt,
+        ));
+    }
+    let entry = lookup(&tx, run_id, "run")?;
+    if tx
+        .prepare(
+            "SELECT 1 FROM entries WHERE kind='snapshot_origin'
+         AND json_extract(metadata, '$.run_id')=?1",
+        )?
+        .exists([run_id])?
+    {
+        return Err("snapshot_origin_retained".into());
+    }
+    let revision = previous.checked_add(1).ok_or("revision_overflow")?;
+    let mut receipt = json!({
+        "run_id":run_id, "profile":entry["profile"], "sha256":reference(&entry)?,
+        "removed_revision":revision
+    });
+    if is_experiment(&entry)? {
+        if let Some(other) = experiment::variant(&tx, run_id)? {
+            receipt["variant_sha256"] = json!(reference(&other)?);
+            tx.execute(
+                "DELETE FROM entries WHERE kind='experiment_variant' AND id=?1",
+                [experiment::variant_key(run_id)],
+            )?;
+        }
+    }
+    // Use the precondition from before removing any complementary index.
+    // The highest revision may have belonged to that index.
+    tx.execute(
+        "UPDATE entries SET revision=?1,kind='removed_run',metadata=?2 WHERE id=?3",
+        params![revision, receipt.to_string(), run_id],
+    )?;
+    tx.commit()?;
+    Ok((revision, receipt))
 }
 
 /// Execute one versioned request. The caller supplies local paths separately.
@@ -722,6 +789,14 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             }
             revision = insert(&mut db, &artifact_id, "external", metadata, expected)?;
             Value::Null
+        }
+        RemoveRun {
+            workspace_id,
+            run_id,
+        } => {
+            let (committed, receipt) = remove_run(&mut db, &workspace_id, &run_id, expected)?;
+            revision = committed;
+            receipt
         }
         VerifyObjects {} => {
             let view = list(&db)?;
@@ -882,7 +957,7 @@ mod tests {
         );
         assert_eq!(description["request_schema"], SCHEMA);
         let operations = &description["operations"];
-        assert_eq!(operations.as_object().unwrap().len(), 22);
+        assert_eq!(operations.as_object().unwrap().len(), 23);
         for (request, read_only) in [
             (json!({"name":"identity"}), true),
             (json!({"name":"create","project_id":"project"}), false),
@@ -892,6 +967,10 @@ mod tests {
             ),
             (json!({"name":"verify_sdk_v5","source":"store"}), true),
             (json!({"name":"verify_objects"}), true),
+            (
+                json!({"name":"remove_run", "workspace_id":"id", "run_id":"run"}),
+                false,
+            ),
             (
                 json!({"name":"export_training","run_id":"run","destination":"pair"}),
                 true,

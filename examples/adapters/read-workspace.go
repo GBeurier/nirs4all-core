@@ -57,13 +57,16 @@ func inspect(project string, operation map[string]string) (view, error) {
 }
 
 func main() {
-	if len(os.Args) != 2 && len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "Usage: read-workspace PROJECT [RUN_ID]")
+	if len(os.Args) < 2 || len(os.Args) > 4 || (len(os.Args) == 4 && os.Args[3] != "--plan") {
+		fmt.Fprintln(os.Stderr, "Usage: read-workspace PROJECT [RUN_ID [--plan]]")
 		os.Exit(2)
 	}
 	operation := map[string]string{"name": "list"}
-	if len(os.Args) == 3 {
+	if len(os.Args) >= 3 {
 		operation = map[string]string{"name": "query", "run_id": os.Args[2]}
+		if len(os.Args) == 4 {
+			operation["name"] = "plan_installations"
+		}
 	}
 	response, err := inspect(os.Args[1], operation)
 	if err == nil {

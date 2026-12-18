@@ -43,11 +43,15 @@ The [Node reader](../examples/adapters/read-workspace.mjs) and
 [Go reader](../examples/adapters/read-workspace.go) use only the CLI
 and their standard libraries. Set `NIRS4ALL_CORE_CLI` to the executable
 or put it on PATH. The optional second argument selects one run.
+For an imported DAG training pair, append `--plan` after the run ID
+to group the required installations without probing or starting workers.
 
 ```sh
 node examples/adapters/read-workspace.mjs fruit
 node examples/adapters/read-workspace.mjs fruit batch.1
 go run examples/adapters/read-workspace.go fruit batch.1
+go run examples/adapters/read-workspace.go lab run:mixed --plan
+node examples/adapters/read-workspace.mjs lab run:mixed --plan
 ```
 
 Keep the original JSON for lossless exchange. R exposes it as
@@ -126,6 +130,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | verify_objects | Check the SHA-256 of every referenced object at one revision. Return `object_count` and `total_bytes` by distinct digest. |
+| remove_run | Retire one `run_id` from the specified `workspace_id`. Requires the current `expected_revision`. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
 | export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON or DAG predictor package to a new file, or the experiment to a new directory. Returns the run reference. |
 | export_training | `run_id`, `destination`. Export one imported DAG training pair, its score set and its retained receipt to a new directory. Returns the receipt. |
@@ -143,7 +148,7 @@ the original revision. A different entry at that ID fails with
 
 To act on the history you inspected, take `revision` from `list` and pass
 it as the optional top-level `expected_revision` on the same workspace.
-Use a nonnegative integer. Omit the field for unconditional access. A
+Use a nonnegative integer. Omit the field for unconditional access where allowed. A
 JSON null is invalid. Both `create` and `copy_sdk_v5` reject a precondition
 with `revision_not_applicable` because they create a project.
 
@@ -183,6 +188,32 @@ envelope. No SQL score table or reconstructed metric is involved.
 This is a local pilot. It does not import untrusted catalogs, run external
 controllers, recover missing dependencies, support concurrent network
 storage, or provide general cross-run ranking, migration or incremental backups.
+
+## Retire a run and compact a copy
+
+Back up the project before retiring a run. Check the workspace identity,
+revision and run ID together. For example, after reviewing the listing
+in `view`, issue the following request.
+
+```python
+receipt = native_workspace("fruit", "remove_run", run_id="batch.1",
+                           workspace_id=view["workspace_id"],
+                           expected_revision=view["revision"])
+```
+
+Core retires both retention choices of an experiment together. It refuses
+to break an SDK snapshot origin mapping. Recipes remain available.
+The catalog reserves the retired ID and lists the receipt in
+`result.removed_runs`, including the original digest and removal revision.
+An identical retry with the current revision returns that receipt.
+Older readers that do not recognize this entry kind refuse to list the
+updated catalog.
+
+Existing readers can finish using the immutable files. To obtain a smaller
+project, back up the new revision to a fresh destination and run
+`verify_objects` on the copy. The copy keeps shared objects and retirement
+receipts. The source directory and earlier backups still contain the
+original bytes. Retirement does not securely erase data.
 
 ## Transfer a native run
 

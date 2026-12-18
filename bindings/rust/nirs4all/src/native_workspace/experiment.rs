@@ -17,7 +17,7 @@ const VIEW: &str = "result_view.json";
 const MODEL: &str = "model.n4a";
 const VARIANT: &str = "experiment_variant";
 
-fn variant_key(run_id: &str) -> String {
+pub(super) fn variant_key(run_id: &str) -> String {
     format!("experiment/{run_id}")
 }
 
