@@ -61,6 +61,24 @@ requires both readers, compiles the Go example in the disposable test
 directory and fails on a missing adapter. The Go executable receives
 no SDK path, compiler path or Methods library at runtime.
 
+For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
+The parent must exist. The runner records only these synthetic cases and
+never overwrites an existing file. Its index in `qualify.py` requires all
+56 observations, including the expected refusals. It checks that a missing
+observation fails even if another result replaces it.
+
+| Input | Operations | Required observations |
+| --- | --- | --- |
+| U07 | Two target labels for prediction and nine malformed envelopes refused on load by Python, R, Octave and JS | 44 |
+| Ragged | Python and R fit. Octave, Node and Go query each result | 8 |
+| Ragged | Python and Node replay the original rows and four unseen samples with irregular timing and an absent signal | 4 |
+
+The receipt includes input digests, fit evidence with scopes and masks,
+reader response digests and ordered predictions. `invalid_predictor` records
+a recognized load refusal. A failure at prediction cannot count as a
+successful refusal. The JS U07 client uses Methods WASM. The Node ragged
+client uses native CPU execution. The index covers these directions only.
+
 ## Offline SDK Store v5
 
 Install the matching full Python SDK with its sklearn and storage dependencies.

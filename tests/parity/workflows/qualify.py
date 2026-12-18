@@ -1,0 +1,110 @@
+"""Require every named installed workflow observation before reporting success."""
+
+import argparse
+import hashlib
+import json
+import os
+from collections import Counter
+from pathlib import Path
+from unittest import TestCase
+
+import raw_u07
+import workspace
+
+
+def required_cells():
+    """Define the denominator independently of the hosts and collected results."""
+    for host in ("python", "r", "octave", "js"):
+        for case in ("valid", "unicode"):
+            yield "u07", host, "predict", case, "passed"
+        for case in (
+            "scalar",
+            "blank",
+            "empty",
+            "multiple",
+            "null",
+            "null_item",
+            "nested_name",
+            "number",
+            "nested_state",
+        ):
+            yield "u07", host, "load", case, "invalid_predictor"
+    for producer in ("python", "r"):
+        yield "ragged", producer, "fit", producer, "passed"
+        for host in ("octave", "node", "go"):
+            yield "ragged", host, "query", producer, "passed"
+    for host in ("python", "node"):
+        for case in ("original", "fresh"):
+            yield "ragged", host, "predict", case, "passed"
+
+
+def require_complete(observations):
+    expected = Counter(required_cells())
+    actual = Counter(
+        (profile, row["host"], row["operation"], row["case"], row["outcome"])
+        for profile, rows in observations.items()
+        for row in rows
+    )
+    if expected != actual:
+        raise AssertionError(
+            f"Missing required observations {expected - actual}. "
+            f"Unexpected observations {actual - expected}."
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output", type=Path, help="New file for synthetic workflow evidence"
+    )
+    args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError("The workflow comparators require enabled Python assertions")
+    root = Path(os.environ["NIRS4ALL_MULTIMODAL_FIXTURE"])
+    files = {
+        name: root / name
+        for name in (
+            "predictor.json",
+            "predict.json",
+            "expected.json",
+            "oracle-evidence.json",
+        )
+    }
+    files.update(
+        {
+            key: Path(os.environ[key])
+            for key in ("NIRS4ALL_CORE_CLI", "N4M_LIBRARY_PATH")
+        }
+    )
+    inputs = {
+        key: hashlib.sha256(path.read_bytes()).hexdigest()
+        for key, path in files.items()
+    }
+    observations = {"ragged": workspace.run(include_go=True), "u07": raw_u07.main()}
+    require_complete(observations)
+    # A missing consumer result must fail even if another replaces it and
+    # the number of observations is unchanged.
+    rows = observations["u07"]
+    for damaged in (rows[:-1], [*rows[:-1], rows[0]]):
+        with TestCase().assertRaisesRegex(
+            AssertionError, "Missing required observations"
+        ):
+            require_complete({**observations, "u07": damaged})
+    if args.output:
+        with args.output.open("x", encoding="utf-8") as file:
+            json.dump(
+                {
+                    "schema": "nirs4all.workflow-evidence.v1",
+                    "sha256": inputs,
+                    "observations": observations,
+                },
+                file,
+                allow_nan=False,
+            )
+    print(
+        f"Verified {sum(map(len, observations.values()))} required workflow observations"
+    )
+
+
+if __name__ == "__main__":
+    main()

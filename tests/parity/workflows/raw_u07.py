@@ -1,5 +1,6 @@
 """One wire-shape matrix over the existing synthetic U07 N4MF export."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -58,6 +59,21 @@ def main():
             check_predictions(
                 {**original, "values": wrong}, ids, label, reference, oracle
             )
+    observations = []
+    inputs = {}
+
+    def observe(host, name, status, result=None):
+        target = expected[name]
+        if target != status:
+            raise AssertionError((host, name, status, target))
+        row = {"host": host, "case": name, "input_sha256": inputs[name]}
+        if target == "refused":
+            row.update(operation="load", outcome="invalid_predictor")
+        else:
+            check_predictions(result, ids, status, reference, oracle)
+            row.update(operation="predict", outcome="passed", predictions=result)
+        observations.append(row)
+
     hosts = {
         "r": [os.environ.get("RSCRIPT", "Rscript"), "--vanilla", HERE / "raw.R"],
         "octave": [os.environ.get("OCTAVE", "octave-cli"), "-qf", HERE / "raw.m"],
@@ -72,33 +88,38 @@ def main():
             expected[name] = label or "refused"
             if name == "valid":
                 assert [label] == original["target_names"]
+            inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()
             try:
-                with MultimodalPredictor.load(path) as model:
-                    outcome = model.to_dict()["target_names"][0]
-                    check_predictions(
-                        model.predict(dataset(data)), ids, label, reference, oracle
-                    )
+                model = MultimodalPredictor.load(path)
             except ValueError as exc:
                 if "target name" not in str(exc) and "byte array" not in str(exc):
                     raise
-                outcome = "refused"
-            assert outcome == expected[name], name
+                observe("python", name, "refused")
+            else:
+                with model:
+                    observe(
+                        "python",
+                        name,
+                        model.to_dict()["target_names"][0],
+                        model.predict(dataset(data)),
+                    )
         (root / "cases.txt").write_text("\n".join(expected) + "\n")
-        errors = []
         for host, command in hosts.items():
             subprocess.run(command, cwd=root, check=True)
             observed = (root / f"{host}.txt").read_text(encoding="utf-8").splitlines()
+            if len(observed) != len(expected):
+                raise AssertionError(
+                    f"{host} returned {len(observed)} of {len(expected)} observations"
+                )
             for name, status in zip(expected, observed, strict=True):
-                if expected[name] != status:
-                    errors.append((host, name, status))
-                elif status != "refused":
+                result = None
+                if status != "refused":
                     result = json.loads((root / f"{host}-{name}.json").read_text())
-                    check_predictions(result, ids, status, reference, oracle)
-        if errors:
-            raise AssertionError(errors)
+                observe(host, name, status, result)
         print(
             f"U07 wire checks passed for {len(expected)} cases in Python, R, Octave and JS"
         )
+    return observations
 
 
 if __name__ == "__main__":

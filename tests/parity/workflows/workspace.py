@@ -237,7 +237,7 @@ def client_environment(root):
     return env
 
 
-def consumers(root):
+def consumers(root, include_go):
     env = client_environment(root)
     rscript = shutil.which(os.environ.get("RSCRIPT", "Rscript"))
     octave = shutil.which(os.environ.get("OCTAVE", "octave-cli"))
@@ -263,21 +263,22 @@ def consumers(root):
     # A new language needs only the public command and contract. The reader
     # receives no SDK paths, interpreter selection or Methods library.
     examples = HERE.parents[2] / "examples/adapters"
-    readers = [[node, examples / "read-workspace.mjs"]]
-    if sys.argv[1:] == ["--go"]:
+    readers = {"node": [node, examples / "read-workspace.mjs"]}
+    if include_go:
         binary = root / "read-workspace"
         subprocess.run(
             ["go", "build", "-trimpath", "-o", binary, examples / "read-workspace.go"],
             check=True,
         )
-        readers.append([binary])
+        readers["go"] = [binary]
     isolated = {
         "PATH": env["PATH"],
         "HOME": str(root),
         "NIRS4ALL_CORE_CLI": env["NIRS4ALL_CORE_CLI"],
     }
-    for reader in readers:
-        verify_reader(root, reader, isolated)
+    observed = {}
+    for host, reader in readers.items():
+        observed[host] = verify_reader(root, reader, isolated)
     if len(readers) == 2:
         print("Go read both runs and rejected an unknown ID")
     subprocess.run(
@@ -289,8 +290,11 @@ def consumers(root):
         ),
     )
 
+    return observed
+
 
 def verify_reader(root, reader, isolated):
+    results = {}
     for filename, args in [
         ("list", []),
         ("python-query", ["run:python"]),
@@ -306,6 +310,8 @@ def verify_reader(root, reader, isolated):
         assert json.loads(result.stdout) == json.loads(
             (root / f"{filename}.json").read_bytes()
         )
+        if args:
+            results[args[0]] = hashlib.sha256(result.stdout).hexdigest()
     refused = subprocess.run(
         [*reader, "moved", "unknown"],
         cwd=root,
@@ -317,9 +323,13 @@ def verify_reader(root, reader, isolated):
         refused.returncode and b"unknown_entry" in refused.stderr and not refused.stdout
     )
 
+    return results
 
-def verify(root):
+
+def verify(root, readers):
     from nirs4all_core import native_workspace, native_workspace_capabilities
+
+    observations = []
 
     capabilities = native_workspace_capabilities()
     assert capabilities["schema"] == "nirs4all.native-workspace-capabilities.v1"
@@ -354,6 +364,37 @@ def verify(root):
         query = json.loads((root / f"{host}-query.json").read_text())
         assert query == native_workspace(path, "query", run_id=receipt["run_id"])
         compare(query["result"], receipt["run_id"])
+        observations.append(
+            {
+                "host": host,
+                "operation": "fit",
+                "case": host,
+                "outcome": "passed",
+                "artifact_sha256": receipt["sha256"],
+                "evidence": query["result"],
+            }
+        )
+        observations.append(
+            {
+                "host": "octave",
+                "operation": "query",
+                "case": host,
+                "outcome": "passed",
+                "response_sha256": hashlib.sha256(
+                    (root / f"{host}-query.json").read_bytes()
+                ).hexdigest(),
+            }
+        )
+        for client, results in readers.items():
+            observations.append(
+                {
+                    "host": client,
+                    "operation": "query",
+                    "case": host,
+                    "outcome": "passed",
+                    "response_sha256": results[receipt["run_id"]],
+                }
+            )
     # Negative controls check that the comparator cannot pass by counting runs.
     broken = deepcopy(query["result"])
     broken["targets"][0]["oof_averages"][0]["predictions"]["values"][0][0] += 1
@@ -387,6 +428,22 @@ def verify(root):
         check_replay(prediction, ds, expected)
         node = json.loads((root / f"node-predictions{suffix}.json").read_text())
         check_replay(node, ds, expected)
+        for host, result in (("python", prediction), ("node", node)):
+            observations.append(
+                {
+                    "host": host,
+                    "operation": "predict",
+                    "case": "fresh" if suffix else "original",
+                    "outcome": "passed",
+                    "input_sha256": hashlib.sha256(
+                        (root / f"predict{suffix}.json").read_bytes()
+                    ).hexdigest(),
+                    "predictions": [
+                        entry["replay"]["outputs"][0]["predictions"][0]
+                        for entry in result["target_results"]
+                    ],
+                }
+            )
 
         # Reordering identities or predictions alone must break the replay.
         for field in ("sample_ids", "values"):
@@ -397,6 +454,7 @@ def verify(root):
             with TestCase().assertRaises(AssertionError):
                 check_replay(broken, ds, expected)
     print("workspace-reopen passed for Python, R, Octave and Node")
+    return observations
 
 
 def replay_oracle(record):
@@ -426,18 +484,21 @@ def check_replay(prediction, ds, expected):
         )
 
 
+def run(*, include_go):
+    with tempfile.TemporaryDirectory(prefix="workspace é ") as folder:
+        root = Path(folder)
+        subprocess.run(
+            [sys.executable, Path(__file__).resolve(), "create"],
+            cwd=root,
+            check=True,
+        )
+        return verify(root, consumers(root, include_go))
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["create"]:
         create(Path.cwd())
     elif sys.argv[1:] not in ([], ["--go"]):
         raise SystemExit("usage: workspace.py [--go]")
     else:
-        with tempfile.TemporaryDirectory(prefix="workspace é ") as folder:
-            root = Path(folder)
-            subprocess.run(
-                [sys.executable, Path(__file__).resolve(), "create"],
-                cwd=root,
-                check=True,
-            )
-            consumers(root)
-            verify(root)
+        run(include_go=sys.argv[1:] == ["--go"])

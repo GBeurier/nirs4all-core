@@ -31,8 +31,7 @@ test-cross-language-e2e: test-e2e-entrypoints
 
 # Installed clients and U07 fixture as documented in tests/parity/workflows.
 test-workflow-parity:
-	$(PYTHON) tests/parity/workflows/workspace.py --go
-	$(PYTHON) tests/parity/workflows/raw_u07.py
+	$(PYTHON) tests/parity/workflows/qualify.py $(if $(WORKFLOW_EVIDENCE),--output "$(WORKFLOW_EVIDENCE)")
 	$(PYTHON) -m pytest -q -rs -p no:cacheprovider bindings/python/tests/test_native_workspace.py
 
 .PHONY: test-sdk-store-parity
