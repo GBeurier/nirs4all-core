@@ -3,6 +3,7 @@
 mod experiment;
 mod predictions;
 mod sdk_v5;
+mod training;
 
 use crate::multimodal_workflow::{predict_multimodal, validate_multimodal, SourcePolicy};
 use crate::native_pipeline_contract::NativePipelineRecipe;
@@ -58,6 +59,11 @@ enum Operation {
         artifact: PathBuf,
         snapshot_origin: Option<experiment::SnapshotOrigin>,
     },
+    ImportTraining {
+        outcome: PathBuf,
+        package: PathBuf,
+        requirements: Vec<Requirement>,
+    },
     ExportRun {
         run_id: String,
         destination: PathBuf,
@@ -98,6 +104,21 @@ struct Requirement {
     node: String,
     runtime: String,
     lock_sha256: String,
+}
+
+fn requirement_nodes(requirements: &[Requirement]) -> Result<std::collections::BTreeSet<&str>> {
+    let mut nodes = std::collections::BTreeSet::new();
+    if requirements.is_empty() {
+        return Err("missing_requirements".into());
+    }
+    for requirement in requirements {
+        identifier(&requirement.node)?;
+        identifier(&requirement.runtime)?;
+        if !is_digest(&requirement.lock_sha256) || !nodes.insert(requirement.node.as_str()) {
+            return Err("invalid_requirement".into());
+        }
+    }
+    Ok(nodes)
 }
 
 fn identifier(id: &str) -> Result<()> {
@@ -257,7 +278,7 @@ fn export_object(root: &Path, entry: &Value, destination: &Path) -> Result<()> {
 fn is_experiment(run: &Value) -> Result<bool> {
     match run["profile"].as_str() {
         Some(experiment::PROFILE) => Ok(true),
-        Some("nirs4all.native-multimodal.v1") => Ok(false),
+        Some("nirs4all.native-multimodal.v1" | training::PROFILE) => Ok(false),
         _ => Err("unsupported_run_profile".into()),
     }
 }
@@ -287,7 +308,7 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     }
     for run in view.runs.iter().chain(&view.experiment_variants) {
         hashes.insert(reference(run)?);
-        if is_experiment(run)? {
+        if is_experiment(run)? || run["profile"] == training::PROFILE {
             for member in run["members"]
                 .as_object()
                 .ok_or("invalid_reference")?
@@ -564,17 +585,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         } => {
             identifier(&artifact_id)?;
             identifier(&controller)?;
-            let mut nodes = std::collections::BTreeSet::new();
-            if requirements.is_empty() {
-                return Err("missing_requirements".into());
-            }
-            for requirement in &requirements {
-                identifier(&requirement.node)?;
-                identifier(&requirement.runtime)?;
-                if !is_digest(&requirement.lock_sha256) || !nodes.insert(&requirement.node) {
-                    return Err("invalid_requirement".into());
-                }
-            }
+            requirement_nodes(&requirements)?;
             let mut metadata = json!({"artifact_id":artifact_id,"controller":controller,"operation":"predict","missing":requirements});
             if let Some(state) = state {
                 identifier(&state.codec)?;
@@ -600,6 +611,16 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
                 experiment::import(&mut db, root, &artifact, snapshot_origin)?;
             revision = committed;
             receipt
+        }
+        ImportTraining {
+            outcome,
+            package,
+            requirements,
+        } => {
+            let (committed, entry) =
+                training::import(&mut db, root, &outcome, &package, requirements)?;
+            revision = committed;
+            entry
         }
         ExportRun {
             run_id,
@@ -640,6 +661,12 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             drop(db);
             if is_experiment(&entry)? {
                 experiment::query(root, &entry)?
+            } else if entry["profile"] == training::PROFILE {
+                let score_set = read_json_object(root, &entry["members"]["score_set"])?;
+                json!({"run_id":run_id, "score_set":score_set,
+                    "outcome_fingerprint":entry["outcome_fingerprint"],
+                    "selection_output_id":entry["selection_output_id"],
+                    "selected_variant_id":entry["selected_variant_id"]})
             } else {
                 history(&read_json_object(root, &entry)?)?
             }
@@ -656,6 +683,9 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
                 return Err("unavailable_controller".into());
             }
             let entry = lookup(&db, &artifact_id, "run")?;
+            if entry["profile"] == training::PROFILE {
+                return Err("unavailable_controller".into());
+            }
             if is_experiment(&entry)? {
                 return Err(if entry["model_retained"] == true
                     || experiment::variant(&db, &artifact_id)?.is_some()

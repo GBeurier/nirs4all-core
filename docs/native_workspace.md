@@ -2,7 +2,8 @@
 
 This experimental local CPU profile provides one project per new directory.
 Use it for explicit retention of complete `nirs4all.native-multimodal.v1`
-exports and closed `nirs4all.experiment.v1` directories. Treat the directory
+exports, closed `nirs4all.experiment.v1` directories and linked DAG training
+outcomes and predictor packages. Treat the directory
 as private. Work on a trusted local filesystem. No worker, interpreter
 selection, package installation or Methods library is required for inspection.
 The existing [Python snapshot bridge](workspace-session-bridge.md) and SDK
@@ -73,12 +74,13 @@ does not establish rollback. Retry the identical append or list the catalog.
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
+| import_training | `outcome`, `package` and `requirements`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
-| query | `run_id`. Return the checked experiment view or verify the stored multimodal digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
+| query | `run_id`. Return the checked experiment view, the score set for an imported training pair, or the verified multimodal projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
-| export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON to a new file or the experiment to a new directory. Returns the run reference. |
+| export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON or DAG predictor package to a new file, or the experiment to a new directory. Returns the run reference. |
 | export_state | `artifact_id`, `destination`. Extract verified opaque bytes into a new file outside the project. |
 | predict | `artifact_id` (the native run ID or external identifier), `prediction_id`, target-free `dataset`. External dependencies refuse with `unavailable_controller` before dispatch. Native replay requires explicit local `--methods-library` and passes through the usual native validator. |
 
@@ -123,6 +125,47 @@ native_workspace("second", "append", recipe_id=entry["recipe_id"],
 
 This preserves the original run ID and bytes. It does not merge projects,
 copy unrelated requirements or convert the export into an `.n4a` archive.
+
+## Retain a DAG training outcome and predictor package
+
+Use the two original JSON files from a completed DAG training run.
+This operation also supports runs whose predictors require different
+hosts. For a Python and R graph with exactly two predictor nodes, supply
+the SHA-256 digests of the respective environment locks.
+
+```python
+requirements = [
+    dict(node="model:compat.0", runtime="python", lock_sha256=python_lock_sha256),
+    dict(node="model:r", runtime="r", lock_sha256=r_lock_sha256),
+]
+entry = native_workspace("fruit", "import_training", outcome="outcome.json",
+                         package="package.json", requirements=requirements)["result"]
+scores = native_workspace("fruit", "query", run_id=entry["run_id"],
+                          read_only=True)["result"]["score_set"]
+native_workspace("fruit", "export_run", run_id=entry["run_id"],
+                 destination="retained-package.json", read_only=True)
+```
+
+DAG validates both roots and their linkage. Core requires one declaration
+per `predictor_node_ids` entry, including any predictor transforms. Missing
+or extra nodes fail with `predictor_requirements_mismatch`. The usual
+identifier and lowercase digest rules apply. Declaration order is immaterial.
+Runtime names and lock digests are host assertions. Core neither installs
+nor authenticates those environments.
+
+`list` exposes the receipt in `runs` under `dagml.portable_predictor_package`.
+It includes the original run ID, selection scope, fingerprints, requirements
+and member references. The `controllers` map records DAG controller IDs
+and versions by predictor node separately from host runtime assertions.
+The main digest covers the original package.
+Backup retains the exact outcome and package bytes and DAG's separate
+score facet. `query` verifies only that facet and preserves the original
+score scopes, selected variant, selection output and outcome fingerprint.
+It works without reading fitted state and does not check the current
+availability of either root. `export_run` checks
+the package digest and writes the package alone. It can contain private
+fitted state. Workspace `predict` refuses with `unavailable_controller`,
+and `query_predictions` requires a closed experiment.
 
 ## Import a closed experiment
 
