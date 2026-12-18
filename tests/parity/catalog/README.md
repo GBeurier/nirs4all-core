@@ -262,6 +262,31 @@ Other rows require a passing scope check. A direct same-host match measures
 transport and execution agreement. Independent numerical references remain
 a separate qualification.
 
+### Methods source identity
+
+The aggregate preserves the reported build fields in each host record.
+The Linux x86-64 Methods 1.10.0 wheel reports an empty native revision.
+For this exact binary, [the frozen wheel record](methods-wheel.json)
+links the extracted library digest to the published wheel and its source
+revision. The aggregate records this as `methods_source.source =
+attested_wheel`. An unknown library with an empty revision fails. A
+nonempty native revision must match the browser build directly.
+
+To reproduce the pin, download the named wheel and its provenance from
+PyPI. Verify the publisher and compare both digests with the record.
+
+```sh
+wheel=nirs4all_methods-1.10.0-py3-none-manylinux_2_28_x86_64.whl
+pypi-attestations verify pypi --repository https://github.com/GBeurier/nirs4all-methods \
+  --provenance-file provenance.json "$wheel"
+sha256sum "$wheel"
+unzip -p "$wheel" n4m/lib/libn4m.so | sha256sum
+```
+
+Check the source digest and tag in the verified GitHub certificate against
+the release commit and the WASM revision. Keep the original host reports
+unchanged. The wheel digest alone does not identify a loaded shared library.
+
 The exchange scripts transfer fitted packages in both directions between
 Python and R, Rust and Octave, and native Rust and Chromium. Standard scaling
 precedes Ridge, WVC selection and PLS regression, or PLS-LDA classification.

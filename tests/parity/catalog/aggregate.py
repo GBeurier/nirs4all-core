@@ -9,6 +9,27 @@ from pathlib import Path
 from run import inventory
 
 
+def methods_source(index, manifest):
+    """Resolve the native source without changing the reported build identity."""
+    build = manifest["build"]
+    if index["build"] != build or index["abi"] != manifest["abi"]:
+        raise ValueError("Native Methods manifest drift")
+    if build["revision"]:
+        return {"revision": build["revision"], "source": "embedded"}
+
+    # The published 1.10.0 Linux wheel omitted its revision. The PyPI
+    # attestation covers the wheel, so pin the extracted member as well.
+    wheel = json.loads(Path(__file__).with_name("methods-wheel.json").read_text())
+    if (
+        build["revision"] != ""
+        or index["library_sha256"] != wheel["library_sha256"]
+        or build["version"] != wheel["version"]
+        or index["abi"] != wheel["abi"]
+    ):
+        raise ValueError("Unidentified native Methods build")
+    return {"revision": wheel["revision"], "source": "attested_wheel", "wheel": wheel}
+
+
 def aggregate(root, manifest):
     expected = {
         (r["method_id"], r["role"]): r["fixture"]
@@ -19,10 +40,14 @@ def aggregate(root, manifest):
     for sdk in ("rust", "python", "r", "octave", "wasm"):
         path = root / sdk / "records.jsonl"
         index = json.loads((path.parent / "index.json").read_text())
-        if index["build"]["revision"] != manifest["build"]["revision"]:
-            raise ValueError(f"{sdk} Methods revision drift")
         if sdk == "rust":
             native = index
+            source = methods_source(index, manifest)
+        expected_revision = source["revision"] if sdk == "wasm" else manifest["build"]["revision"]
+        if index["build"]["revision"] != expected_revision:
+            raise ValueError(f"{sdk} Methods revision drift")
+        if index["abi"] != native["abi"] or index["build"]["version"] != native["build"]["version"]:
+            raise ValueError(f"{sdk} Methods version or ABI drift")
         if index["core"] != native["core"] or (
             sdk != "wasm" and index["library_sha256"] != native["library_sha256"]
         ):
@@ -94,6 +119,7 @@ def aggregate(root, manifest):
         "pairs": len({(r["method_id"], r["sdk"]) for r in rows}),
         "cells": Counter(r["parity"]["status"] for r in rows),
         "locality": Counter(r["fold_locality"] for r in rows),
+        "methods_source": source,
         "hosts": hosts,
         "rows": rows,
     }

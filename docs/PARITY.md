@@ -50,6 +50,14 @@ project database, or transfer of arbitrary host estimators to WASM.
 
 The [catalog runner](https://github.com/GBeurier/nirs4all-core/blob/main/tests/parity/catalog/README.md) compares public
 workflows with same-host bindings in Rust, Python, R, Octave and Chromium.
+On the Core 0.9 Linux candidate each host passed 282 method and role
+comparisons for 275 method IDs. All four native hosts used the same
+Methods 1.10.0 library from the Linux x86-64 wheel. The R binding and
+Octave MEX files were built against that library. The browser comparison
+used the npm build in Chromium 149. The 1,410 comparisons establish
+agreement between interfaces within each host. The independent scientific
+references and the exchanges between hosts are separate checks.
+
 Core 0.8 lowers manifest roles and gathers named operands on each effective
 training population. DAG-ML owns the split, OOF joins and refit. Two AOM
 campaigns use native regressors. The two stack recipes use held-out base
