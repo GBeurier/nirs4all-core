@@ -94,6 +94,10 @@ enum Operation {
         destination: PathBuf,
         experiment_sha256: Option<String>,
     },
+    ExportTraining {
+        run_id: String,
+        destination: PathBuf,
+    },
     ExportState {
         artifact_id: String,
         destination: PathBuf,
@@ -580,6 +584,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             | Backup { .. }
             | RestoreSdkV5 { .. }
             | ExportRun { .. }
+            | ExportTraining { .. }
             | ExportState { .. }
     );
     if write && request.read_only {
@@ -710,6 +715,15 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             } else {
                 export_object(root, &entry, &destination)?;
             }
+            entry
+        }
+        ExportTraining {
+            run_id,
+            destination,
+        } => {
+            let entry = lookup(&db, &run_id, "run")?;
+            drop(db);
+            training::export(root, &entry, &destination)?;
             entry
         }
         ExportState {

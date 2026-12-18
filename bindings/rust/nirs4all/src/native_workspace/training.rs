@@ -1,6 +1,9 @@
 //! Keep DAG's validated training roots and its independent score facet.
 //! No host controller or fitted-state decoder is involved.
-use super::{identifier, insert, publish, requirement_nodes, Requirement, Result};
+use super::{
+    copy_verified, identifier, insert, outside_workspace, parent_directory, publish, reference,
+    requirement_nodes, Requirement, Result,
+};
 use crate::results::regular_file;
 pub(super) use dag_ml_core::FACET_PREDICTOR_PACKAGE as PROFILE;
 use rusqlite::Connection;
@@ -88,10 +91,138 @@ pub(super) fn import(
     Ok((revision, entry))
 }
 
+/// Transfer one retained run without loading either DAG root or a controller.
+pub(super) fn export(root: &Path, entry: &Value, destination: &Path) -> Result<()> {
+    if entry["profile"] != PROFILE {
+        return Err("unsupported_run_profile".into());
+    }
+    let members = &entry["members"];
+    if reference(entry)? != reference(&members["package"])? {
+        return Err("invalid_reference".into());
+    }
+    outside_workspace(root, destination)?;
+    let parent = parent_directory(destination);
+    let stage = tempfile::tempdir_in(parent)?;
+    for name in ["outcome", "package", "score_set"] {
+        let hash = reference(&members[name])?;
+        let source = root.join("objects").join(hash);
+        regular_file(&source)?;
+        copy_verified(
+            &source,
+            &stage.path().join(format!("{name}.json")),
+            hash,
+            false,
+        )?;
+    }
+    let receipt = fs::File::create(stage.path().join("receipt.json"))?;
+    serde_json::to_writer(&receipt, entry)?;
+    receipt.sync_all()?;
+    drop(receipt);
+    crate::durability::sync_directory(stage.path())?;
+    crate::publication::publish_directory_noreplace(stage.path(), destination)?;
+    crate::durability::sync_directory(parent)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_workspace::{execute, SCHEMA};
+    use crate::native_workspace::{digest, execute, runtime_inventory, SCHEMA};
+
+    #[test]
+    fn export_training_round_trips_one_run_with_its_path_free_inventory() {
+        let pair = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/methods/multi_output_target_claims/explain");
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let fresh = temp.path().join("fresh");
+        let target = temp.path().join("transfer");
+        let call = |root: &Path, op: Value| {
+            execute(
+                root,
+                &json!({"schema":SCHEMA,"operation":op}).to_string(),
+                None,
+            )
+            .unwrap()
+        };
+        for (root, id) in [(&source, "first"), (&fresh, "second")] {
+            call(root, json!({"name":"create","project_id":id}));
+        }
+        let executable = temp.path().join("interpreter");
+        fs::write(&executable, b"inert fixture").unwrap();
+        let inventory = runtime_inventory(
+            &json!({
+                "runtime":"fixture","executable":executable,
+                "components":[{"id":"fixture","path":pair}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let requirements = ["model:base", "model:second", "transform:snv"].map(
+            |node| json!({"node":node,"runtime":"fixture","lock_sha256":inventory["lock_sha256"]}),
+        );
+        let import = |dir: &Path, metadata: &Value| {
+            json!({
+                "name":"import_training","outcome":dir.join("outcome.json"),"package":dir.join("package.json"),
+                "requirements":metadata["requirements"],"inventories":metadata["inventories"]
+            })
+        };
+        let metadata = json!({"requirements":requirements,"inventories":[inventory]});
+        let original = call(&source, import(&pair, &metadata));
+        fs::remove_file(executable).unwrap();
+        let entry = &original["result"];
+        let export = |destination: &Path, revision: i64| {
+            execute(&source, &json!({
+                "schema":SCHEMA,"read_only":true,"expected_revision":revision,
+                "operation":{"name":"export_training","run_id":entry["run_id"],"destination":destination}
+            }).to_string(), None)
+        };
+        assert_eq!(
+            export(&target, 0).unwrap_err().to_string(),
+            "revision_conflict"
+        );
+        assert!(!target.exists());
+        assert_eq!(
+            export(&source.join("inside"), 1).unwrap_err().to_string(),
+            "inside_workspace"
+        );
+        assert_eq!(export(&target, 1).unwrap(), original);
+        assert!(export(&target, 1).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 4);
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(target.join("receipt.json")).unwrap()).unwrap();
+        assert_eq!(&receipt, entry);
+        assert_eq!(receipt["inventories"], metadata["inventories"]);
+        assert!(!receipt.to_string().contains(temp.path().to_str().unwrap()));
+        for name in ["outcome.json", "package.json"] {
+            assert_eq!(
+                fs::read(target.join(name)).unwrap(),
+                fs::read(pair.join(name)).unwrap()
+            );
+        }
+        let transferred = call(&fresh, import(&target, &receipt));
+        assert_eq!(transferred["result"], receipt);
+        let scores = fs::read(target.join("score_set.json")).unwrap();
+        assert_eq!(digest(&scores), receipt["members"]["score_set"]["sha256"]);
+        let query = call(&fresh, json!({"name":"query","run_id":receipt["run_id"]}));
+        assert_eq!(
+            query["result"]["score_set"],
+            serde_json::from_slice::<Value>(&scores).unwrap()
+        );
+
+        for name in ["outcome", "package", "score_set"] {
+            let hash = receipt["members"][name]["sha256"].as_str().unwrap();
+            let object = source.join("objects").join(hash);
+            fs::write(&object, b"damaged").unwrap();
+            let refused = temp.path().join(name);
+            assert_eq!(
+                export(&refused, 1).unwrap_err().to_string(),
+                "object_integrity"
+            );
+            assert!(!refused.exists());
+            fs::copy(target.join(format!("{name}.json")), object).unwrap();
+        }
+    }
 
     #[test]
     fn retain_exact_dag_roots_and_query_scores_alone() {

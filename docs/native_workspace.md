@@ -83,6 +83,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
 | export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON or DAG predictor package to a new file, or the experiment to a new directory. Returns the run reference. |
+| export_training | `run_id`, `destination`. Export one imported DAG training pair, its score set and its retained receipt to a new directory. Returns the receipt. |
 | export_state | `artifact_id`, `destination`. Extract verified opaque bytes into a new file outside the project. |
 | predict | `artifact_id` (the native run ID or external identifier), `prediction_id`, target-free `dataset`. External dependencies refuse with `unavailable_controller` before dispatch. Native replay requires explicit local `--methods-library` and passes through the usual native validator. |
 
@@ -202,6 +203,41 @@ availability of either root. `export_run` checks
 the package digest and writes the package alone. It can contain private
 fitted state. Workspace `predict` refuses with `unavailable_controller`,
 and `query_predictions` requires a closed experiment.
+
+### Transfer one training run to a fresh project
+
+Use `export_training` for a run retained by `import_training`. Choose a new
+directory outside the source workspace. Core checks all three member digests
+before publishing the directory. A missing or corrupt object fails the export.
+The operation accepts `read_only` and leaves the source revision unchanged.
+
+The directory contains the original `outcome.json`, `package.json` and
+`score_set.json` bytes. Its `receipt.json` is the same path-free catalog
+entry returned by the operation, including the node requirements and any
+retained inventories. Keep the directory private because the package can
+contain fitted state. Core neither loads controllers nor exports local
+installation paths in the receipt.
+
+```python
+import json
+from pathlib import Path
+
+native_workspace("fruit", "export_training", run_id=entry["run_id"],
+                 destination="transfer", read_only=True)
+receipt = json.loads(Path("transfer/receipt.json").read_bytes())
+native_workspace("fresh", "create", project_id="fresh")
+copied = native_workspace("fresh", "import_training",
+                          outcome="transfer/outcome.json",
+                          package="transfer/package.json",
+                          requirements=receipt["requirements"],
+                          inventories=receipt.get("inventories"))["result"]
+assert copied == receipt
+```
+
+Reimport uses the two DAG roots and the declarations in the receipt.
+DAG derives the score facet again from the pair. The exported score file
+is available for independent inspection. No local installation is required
+for either operation.
 
 ### Measure and match local installations
 
