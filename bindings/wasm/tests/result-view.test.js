@@ -6,6 +6,22 @@ import { openExperiment, trainingResultView } from '../src/result-view.js';
 
 const fixture = process.env.NIRS4ALL_EXPERIMENT_FIXTURE;
 
+test('dense training views distinguish measured zero from masked storage', () => {
+  const ids = ['one', 'two'];
+  const truth = { values: [[0], [3]], validity_masks: [[true], [true]] };
+  const outcome = {
+    run_id: 'run', selected_variant_id: 'winner', score_set: { reports: [] },
+    effective_plan: { id: 'plan', fold_set: { sample_ids: ids }, campaign: { metadata: { input_sample_ids: ids } } },
+    oof_averages: [{
+      predictions: { sample_ids: ids, values: [[1], [2]], target_names: ['y'], partition: 'validation', producer_node: 'model' },
+      y_true: truth,
+    }],
+  };
+  assert.deepEqual(trainingResultView(outcome).predictions()[0].y_true, [0, 3]);
+  truth.validity_masks[0][0] = false;
+  assert.throws(() => trainingResultView(outcome), /cannot represent masked targets/);
+});
+
 async function inputs() {
   const index = new Uint8Array(await readFile(resolve(fixture, 'experiment.json')));
   const inventory = JSON.parse(new TextDecoder().decode(index));

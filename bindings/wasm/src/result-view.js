@@ -187,6 +187,9 @@ export function trainingResultView(outcome, inputSampleIds) {
       if (!positions.has(id)) throw new TypeError(`Native prediction sample is absent from fold cohort: ${id}`);
       return positions.get(id);
     });
+    if (truth?.validity_masks?.some(row => row.some(observed => !observed))) {
+      throw new TypeError('Dense result projection cannot represent masked targets');
+    }
     const values = truth?.values ?? [];
     rows.push({
       dataset: native.effective_plan.id, config_name: variant, variant_id: variant,

@@ -166,6 +166,7 @@ workspace_operations! {
     read "query" => Query {
         run_id: String,
     },
+    read "query_observations" => QueryObservations(Box<training::Observations>),
     read "query_predictions" => QueryPredictions(Box<predictions::Query>),
     read "predict" => Predict {
         artifact_id: String,
@@ -581,12 +582,16 @@ fn append(
 }
 
 fn read_json_object(root: &Path, entry: &Value) -> Result<Value> {
+    Ok(serde_json::from_slice(&read_object(root, entry)?)?)
+}
+
+fn read_object(root: &Path, entry: &Value) -> Result<Vec<u8>> {
     let hash = reference(entry)?;
     let bytes = fs::read(root.join("objects").join(hash))?;
     if digest(&bytes) != hash {
         return Err("object_integrity".into());
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 // Preserve the signed DAG observations verbatim. Dense NativePredictionRow
@@ -979,6 +984,11 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             drop(db);
             installation::verify(&entry, installations)?
         }
+        QueryObservations(query) => {
+            let entry = lookup(&db, &query.run_id, "run")?;
+            drop(db);
+            query.read(root, &entry)?
+        }
         QueryPredictions(query) => query.page(db, root, &id, revision)?,
         Query { run_id } => {
             let entry = lookup(&db, &run_id, "run")?;
@@ -1047,7 +1057,7 @@ mod tests {
         );
         assert_eq!(description["request_schema"], SCHEMA);
         let operations = &description["operations"];
-        assert_eq!(operations.as_object().unwrap().len(), 26);
+        assert_eq!(operations.as_object().unwrap().len(), 27);
         for (request, read_only) in [
             (json!({"name":"identity"}), true),
             (json!({"name":"create","project_id":"project"}), false),
@@ -1077,6 +1087,7 @@ mod tests {
                 json!({"name":"export_training","run_id":"run","destination":"pair"}),
                 true,
             ),
+            (json!({"name":"query_observations","run_id":"run"}), true),
             (
                 json!({"name":"query_predictions","run_ids":["run"],"limit":1}),
                 true,

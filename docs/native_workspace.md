@@ -130,6 +130,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | identity | Return the schema, workspace ID, project ID and revision with a null result. No receipt enumeration or artifact reads. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Return the checked experiment view, the score set for an imported training pair, or the verified multimodal projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
+| query_observations | `run_id` and optional block selectors. Read the selected variant’s OOF averages and CV ensembles from an imported training pair. |
 | query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | verify_objects | Check the SHA-256 of every referenced object at one revision. Return `object_count` and `total_bytes` by distinct digest. |
@@ -215,7 +216,10 @@ policy is implied. Move the entire closed directory together. Scores and
 prediction order come directly from DAG. Join each truth and prediction
 by unit ID and respect `validity_masks`. The dense native results V2 row
 does not carry these masks, so this profile keeps the complete original
-envelope. No SQL score table or reconstructed metric is involved.
+envelope. Core refuses dense projection and validation when any target
+cell is unobserved, including in a candidate OOF or ensemble block. An
+absent mask or a mask with every cell observed permits dense projection.
+No SQL score table or reconstructed metric is involved.
 
 This is a local pilot. It does not import untrusted catalogs, run external
 controllers, recover missing dependencies, support concurrent network
@@ -312,6 +316,38 @@ the package digest and writes the package alone. It can contain private
 fitted state. Workspace `predict` refuses with `unavailable_controller`,
 and `query_predictions` requires a closed experiment.
 
+### Inspect a mixed run without loading its models
+
+`query_observations` reads one independently checksummed object. At
+import, Core records the selected variant's DAG `oof_averages` followed
+by its `ensemble_averages`. The two arrays exclude trial variants and final
+refit predictions. Core preserves unit levels, order, truth masks and the
+separate `avg` and `w_avg` blocks. It never recalculates a prediction.
+
+```python
+view = native_workspace(
+    "fruit", "query_observations", read_only=True, run_id=entry["run_id"],
+    producer_node="model:r", partition="validation", fold_id="avg",
+    unit={"level": "sample", "id": "sample.23.13"}, target_name="y",
+)["result"]
+for block in view["blocks"]:
+    predictions, truth = block["predictions"], block["y_true"]
+    assert predictions["unit_ids"] == truth["unit_ids"]
+```
+
+All selectors are optional and must match together. You can also specify
+`producer_port`. A `unit` combines its ID with `sample`, `target` or `group`.
+Selectors return **whole blocks** including other units and targets.
+Treat them as private. Match by unit and target, and check
+`y_true.validity_masks` before using any value. An empty list means no
+retained block matched. The response includes the run ID, outcome
+fingerprint, selected variant ID and selection output ID.
+
+A pre-release entry without this object returns `observations_not_retained`.
+Export the original pair and import it into a fresh project to derive the
+view. Its new receipt includes the observation digest. Score queries and
+export of the original project stay available.
+
 ### Transfer one training run to a fresh project
 
 For later explicit retraining, pass `training_request="training.json"`
@@ -334,7 +370,8 @@ before publishing the directory. A missing or corrupt object fails the export.
 The operation accepts `read_only` and leaves the source revision unchanged.
 
 The directory contains the original `outcome.json`, `package.json` and
-`score_set.json` bytes, plus `training_request.json` when retained.
+`score_set.json` bytes. It also contains `observations.json` and
+`training_request.json` when retained.
 Its `receipt.json` is the same path-free catalog
 entry returned by the operation, including the node requirements and any
 retained inventories. Keep the directory private because the package can
@@ -357,13 +394,15 @@ copied = native_workspace("fresh", "import_training",
                           binding=receipt.get("binding"),
                           requirements=receipt["requirements"],
                           inventories=receipt.get("inventories"))["result"]
-assert copied == receipt
+assert copied["outcome_fingerprint"] == receipt["outcome_fingerprint"]
+assert copied["sha256"] == receipt["sha256"]
+assert "observations" in copied["members"]
 ```
 
 Reimport uses the two DAG roots and the declarations in the receipt.
-DAG derives the score facet again from the pair. The exported score file
-is available for independent inspection. No local installation is required
-for either operation.
+DAG derives the score facet again from the pair. Core also derives the
+observation blocks again. Both files are available for independent
+inspection. Neither operation requires a local controller installation.
 
 ### Bind installations before training
 

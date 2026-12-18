@@ -1,7 +1,7 @@
 //! Portable projection of signed native training arrays; no scores are computed.
 //! Dataset/task display labels remain caller provenance, not model attestation.
 
-use dag_ml_core::TrainingOutcome;
+use dag_ml_core::{RegressionTargetBlock, TrainingOutcome};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -108,7 +108,7 @@ pub fn project_training_predictions(
     let mut rows = Vec::new();
     let mut add = |variant: &str,
                    block: Value,
-                   truth: Option<Value>,
+                   truth: Option<&RegressionTargetBlock>,
                    context: &str|
      -> Result<(), String> {
         let sample_ids: Vec<String> = if let Some(ids) = block["sample_ids"].as_array() {
@@ -143,11 +143,15 @@ pub fn project_training_predictions(
             .first()
             .map(Vec::len)
             .ok_or("native prediction is empty")?;
-        let truth: Vec<Vec<f64>> = truth
-            .map(|value| serde_json::from_value(value["values"].clone()))
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .unwrap_or_default();
+        // A V2 dense row has no target mask. Never publish a missing
+        // target's numeric storage value as an observed measurement.
+        if truth
+            .and_then(|block| block.validity_masks.as_ref())
+            .is_some_and(|mask| mask.iter().flatten().any(|observed| !observed))
+        {
+            return Err("dense result projection cannot represent masked targets".into());
+        }
+        let truth = truth.map_or(&[][..], |block| block.values.as_slice());
         let indices = sample_ids
             .iter()
             .map(|id| {
@@ -168,7 +172,7 @@ pub fn project_training_predictions(
             "sample_indices":indices,"sample_ids":sample_ids,
             "y_true_shape":if truth.is_empty(){vec![]}else{vec![truth.len() as i64,width as i64]},
             "y_pred_shape":[matrix.len() as i64,width as i64],"y_proba_shape":[],
-            "y_true":truth.into_iter().flatten().collect::<Vec<_>>(),
+            "y_true":truth.iter().flatten().copied().collect::<Vec<_>>(),
             "y_pred":matrix.into_iter().flatten().collect::<Vec<_>>(),"y_proba":[],"weights":[],
             "arrays_present":true,"val_score":null,"test_score":null,"train_score":null,"scores":{},
             "metric":outcome.score_set.selection_metric.clone().unwrap_or_default(),
@@ -180,7 +184,7 @@ pub fn project_training_predictions(
         add(
             selected,
             serde_json::to_value(&average.predictions).map_err(|error| error.to_string())?,
-            Some(serde_json::to_value(&average.y_true).map_err(|error| error.to_string())?),
+            Some(&average.y_true),
             "cv_oof_average",
         )?;
     }
@@ -189,7 +193,7 @@ pub fn project_training_predictions(
             add(
                 variant.variant_id.as_str(),
                 serde_json::to_value(&average.predictions).map_err(|error| error.to_string())?,
-                Some(serde_json::to_value(&average.y_true).map_err(|error| error.to_string())?),
+                Some(&average.y_true),
                 "cv_oof_average",
             )?;
         }
@@ -198,7 +202,7 @@ pub fn project_training_predictions(
         add(
             selected,
             serde_json::to_value(&average.predictions).map_err(|error| error.to_string())?,
-            Some(serde_json::to_value(&average.y_true).map_err(|error| error.to_string())?),
+            Some(&average.y_true),
             "cv_ensemble",
         )?;
     }

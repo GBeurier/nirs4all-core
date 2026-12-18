@@ -1,4 +1,4 @@
-//! Keep DAG's validated training roots and its independent score facet.
+//! Keep DAG's validated training roots and their independent score and observation data.
 //! No host controller or fitted-state decoder is involved.
 use super::{
     copy_verified, identifier, insert, outside_workspace, parent_directory, publish, reference,
@@ -6,6 +6,7 @@ use super::{
 };
 use crate::results::regular_file;
 pub(super) use dag_ml_core::FACET_PREDICTOR_PACKAGE as PROFILE;
+use dag_ml_core::{FoldId, NodeId, OofAverageBlock, PredictionPartition, PredictionUnitId};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -21,6 +22,63 @@ pub(super) struct Import {
     requirements: Vec<Requirement>,
     inventories: Option<Vec<super::installation::Inventory>>,
     binding: Option<super::installation::TrainingBinding>,
+}
+
+/// Match complete DAG observation blocks. Unit identity includes its aggregation level.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Observations {
+    pub(super) run_id: String,
+    producer_node: Option<NodeId>,
+    producer_port: Option<String>,
+    partition: Option<PredictionPartition>,
+    fold_id: Option<FoldId>,
+    unit: Option<PredictionUnitId>,
+    target_name: Option<String>,
+}
+
+impl Observations {
+    pub(super) fn read(&self, root: &Path, entry: &Value) -> Result<Value> {
+        if entry["profile"] != PROFILE {
+            return Err("unsupported_observation_profile".into());
+        }
+        let member = entry["members"]
+            .get("observations")
+            .ok_or("observations_not_retained")?;
+        let mut blocks: Vec<OofAverageBlock> =
+            serde_json::from_slice(&super::read_object(root, member)?)?;
+        blocks.retain(|block| {
+            let p = &block.predictions;
+            self.producer_node
+                .as_ref()
+                .is_none_or(|node| *node == p.producer_node)
+                && self
+                    .producer_port
+                    .as_ref()
+                    .is_none_or(|port| Some(port) == p.producer_port.as_ref())
+                && self
+                    .partition
+                    .as_ref()
+                    .is_none_or(|part| *part == p.partition)
+                && self
+                    .fold_id
+                    .as_ref()
+                    .is_none_or(|fold| Some(fold) == p.fold_id.as_ref())
+                && self
+                    .unit
+                    .as_ref()
+                    .is_none_or(|unit| p.unit_ids.contains(unit))
+                && self
+                    .target_name
+                    .as_ref()
+                    .is_none_or(|name| p.target_names.contains(name))
+        });
+        Ok(json!({
+            "run_id":self.run_id, "outcome_fingerprint":entry["outcome_fingerprint"],
+            "selected_variant_id":entry["selected_variant_id"],
+            "selection_output_id":entry["selection_output_id"], "blocks":blocks
+        }))
+    }
 }
 
 pub(super) fn controllers<'a>(
@@ -114,6 +172,18 @@ pub(super) fn import(
         publish(root, proof.original_bytes(), proof.raw_sha256())?;
         members[name] = json!({"sha256":proof.raw_sha256(), "content_type":proof.content_type()});
     }
+    // Only the selected variant. Preserve DAG order, levels, ports, truth
+    // masks and weighted averages without copying fitted state into the view.
+    let blocks: Vec<_> = outcome
+        .oof_averages
+        .iter()
+        .chain(&outcome.ensemble_averages)
+        .collect();
+    let bytes = serde_json::to_vec(&blocks)?;
+    let hash = super::digest(&bytes);
+    publish(root, &bytes, &hash)?;
+    members["observations"] =
+        json!({"sha256":hash,"content_type":"nirs4all.selected-observations.v1"});
     let mut entry = json!({
         "run_id": run_id, "profile": PROFILE, "sha256": model.raw_sha256(),
         "members": members, "outcome_id": outcome.outcome_id,
@@ -147,10 +217,12 @@ pub(super) fn export(root: &Path, entry: &Value, destination: &Path) -> Result<(
     outside_workspace(root, destination)?;
     let parent = parent_directory(destination);
     let stage = tempfile::tempdir_in(parent)?;
-    let request = members.get("training_request").map(|_| "training_request");
+    let optional = ["training_request", "observations"]
+        .into_iter()
+        .filter(|name| members.get(*name).is_some());
     for name in ["outcome", "package", "score_set"]
         .into_iter()
-        .chain(request)
+        .chain(optional)
     {
         let hash = reference(&members[name])?;
         let source = root.join("objects").join(hash);
@@ -349,7 +421,7 @@ mod tests {
         );
         assert_eq!(export(&target, 1).unwrap(), original);
         assert!(export(&target, 1).is_err());
-        assert_eq!(fs::read_dir(&target).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 5);
         let receipt: Value =
             serde_json::from_slice(&fs::read(target.join("receipt.json")).unwrap()).unwrap();
         assert_eq!(&receipt, entry);
@@ -371,7 +443,12 @@ mod tests {
             serde_json::from_slice::<Value>(&scores).unwrap()
         );
 
-        for name in ["outcome", "package", "score_set"] {
+        let blocks = fs::read(target.join("observations.json")).unwrap();
+        assert_eq!(
+            digest(&blocks),
+            receipt["members"]["observations"]["sha256"]
+        );
+        for name in ["outcome", "package", "score_set", "observations"] {
             let hash = receipt["members"][name]["sha256"].as_str().unwrap();
             let object = source.join("objects").join(hash);
             fs::write(&object, b"damaged").unwrap();
@@ -488,6 +565,23 @@ mod tests {
             entry["controllers"]["model:base"]["controller_version"],
             controller["controller_version"]
         );
+        // Neither the damaged package nor the absent outcome can be read.
+        let mut observations = json!({"name":"query_observations","run_id":run,
+            "partition":"validation","producer_node":"model:base","fold_id":"avg",
+            "unit":{"level":"sample","id":"sample:1"},"target_name":"protein"});
+        let view = call(observations.clone()).unwrap();
+        let data = &view["result"];
+        assert_eq!(data["blocks"], json!([outcome["oof_averages"][0]]));
+        assert_eq!(data["selected_variant_id"], outcome["selected_variant_id"]);
+        assert_eq!(data["outcome_fingerprint"], outcome["outcome_fingerprint"]);
+        observations["unit"]["level"] = json!("group");
+        assert_eq!(
+            call(observations.clone()).unwrap()["result"]["blocks"],
+            json!([])
+        );
+        fs::write(object("observations"), b"damaged").unwrap();
+        assert_eq!(refused(observations), "object_integrity");
+        assert_eq!(call(query.clone()).unwrap(), result);
         fs::write(object("score_set"), b"damaged").unwrap();
         assert_eq!(refused(query), "object_integrity");
     }

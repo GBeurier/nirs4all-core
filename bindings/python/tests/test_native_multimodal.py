@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from nirs4all_core import NativeMultimodal, run_multimodal, run_pipeline
+from nirs4all_core import NativeMultimodal, _native, native_workspace, run_multimodal, run_pipeline
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 from test_workflow_native import fixture
@@ -144,6 +144,42 @@ def predict_record(data):
     "real runtime required",
 )
 class NativeMultimodalTest(unittest.TestCase):
+    def test_masked_observations_survive_without_fitted_state(self):
+        data, policies, pipeline, *_ = ragged_fixture()
+        model = run_multimodal(data, pipeline, policies).to_dict()["target_models"][0]["model"]
+        outcome = model["training_outcome"]
+        text = json.dumps(outcome)
+        with self.assertRaisesRegex(ValueError, "cannot represent masked targets"):
+            _native.project_training_predictions_json(text, "fixture", "regression")
+        with self.assertRaisesRegex(ValueError, "cannot represent masked targets"):
+            _native.validate_training_predictions_json(text, "[]")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "project"
+            (root / "outcome.json").write_text(text)
+            (root / "package.json").write_text(json.dumps(model["package"]))
+            native_workspace(project, "create", project_id="masked")
+            entry = native_workspace(
+                project, "import_training", outcome=str(root / "outcome.json"),
+                package=str(root / "package.json"),
+                requirements=[
+                    {"node": node, "runtime": "fixture", "lock_sha256": "0" * 64}
+                    for node in model["package"]["predictor_node_ids"]
+                ],
+            )["result"]
+            backup = root / "backup"
+            native_workspace(project, "backup", destination=str(backup), read_only=True)
+            for name in ("package", "outcome", "score_set"):
+                (backup / "objects" / entry["members"][name]["sha256"]).unlink()
+            view = native_workspace(
+                backup, "query_observations", run_id=entry["run_id"],
+                read_only=True, expected_revision=1,
+            )["result"]
+            self.assertEqual(view["blocks"], outcome["oof_averages"] + outcome.get("ensemble_averages", []))
+            mask = view["blocks"][0]["y_true"]["validity_masks"]
+            self.assertEqual(mask.count([False]), 3)
+
     def test_ragged_missing_modality_partial_multiy_and_independent_cold_oracles(self):
         data, policies, pipeline, x, y, mask = ragged_fixture()
         model = run_multimodal(data, pipeline, policies)

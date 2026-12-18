@@ -10,6 +10,11 @@
   history, explicit dataset retention, linked training packages, verified
   backup and recovery. Inspect metadata without starting a controller.
   Browser clients can inspect retained members of an exported snapshot.
+- Use `query_observations` on an imported training pair to inspect selected
+  out-of-fold predictions and cross-validation ensembles without opening
+  fitted state. The original target masks remain available. Dense results
+  V2 projections now refuse unobserved targets because the row format
+  cannot distinguish missing values from measured zeros.
 - Record approved controller installations separately from portable model
   state. Explicit runtime preparation and restoration operate on trusted
   assets only. Hosts must authorize execution independently.
