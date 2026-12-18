@@ -458,10 +458,9 @@ is also refused when the state publishes no `fit_axis`, which is the case for
 Methods builds older than the coordinate contract. Recipes made only of
 column-aligned steps need neither.
 
-Steps that take or change the axis need Methods 1.6.1 or later, which carries
-both the fitted-coordinate contract and `RolePipeline.exportState`. The
-`@nirs4all/methods` peer range of this package still names the previous series;
-it moves to Methods 1.6 with the Core 0.8.0 release.
+Steps that take or change the axis use the fitted-coordinate contract
+and `RolePipeline.exportState`. The `@nirs4all/methods` peer range
+is `~1.10.0`.
 
 With `featureNames`, renamed or reordered columns are refused. Nested `X` and
 `y` rows must match the declared `rows`/`cols` (every row is checked before

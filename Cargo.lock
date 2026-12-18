@@ -555,18 +555,18 @@ dependencies = [
 
 [[package]]
 name = "dag-ml"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1dc155fd95aafe40c9490262f0e382d0e067a0fc73cb008079c872798d48ea7"
+checksum = "82cf74e749a101b13d472ebca2164c7ef971484ba56bc4b31a3f2e47b4e9648d"
 dependencies = [
  "dag-ml-core",
 ]
 
 [[package]]
 name = "dag-ml-core"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aece9d0a86e1ba1cc8e96c8bee0831892b94a0eb16b2c07008447b7e28b5c34"
+checksum = "072efdcff0dd6861c884781d316cfc970914b98db879f3768837e417c60a8f81"
 dependencies = [
  "indexmap",
  "serde",
@@ -613,9 +613,9 @@ dependencies = [
 
 [[package]]
 name = "dag-ml-results"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e300126c1de8cd9dfe5aa23189e8b9cfb582be065ae5e21566745a8521d6fe55"
+checksum = "6a4d5daf9f5696434344247bae29f268d45f209d7542ef799425395bb50bdb1d"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -680,7 +680,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "nirs4all"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64",
  "crc32fast",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-core-python-native"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "dag-ml-core",
  "nirs4all",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-core-wasm-native"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "crc32fast",
  "dag-ml-core",
@@ -1168,9 +1168,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-io"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44a782e373459a5cf5b0970d7f2e4dd2a3072a69f04ca49866a6ebca71037a0f"
+checksum = "71c46ccc936e66a2cf1a1a408c90f61e0b3d0aaf7b1c679376169737f9e966af"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1194,9 +1194,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-io-core"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "514087a7747f3eb556b87462211e1a6992f2ebf87b973801eb8be541c8440deb"
+checksum = "7c3992991e7e99f24285d8ef4e93238d42587c9526d098c65865b8d74531ac7b"
 dependencies = [
  "csv",
  "indexmap",
@@ -1210,9 +1210,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-io-dagml"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c92e7e06f13b24a643bfcf4c336ec74bec57b1af3aaf481f428de86114970488"
+checksum = "c5ddb5fcabdae2dd6490c92a7bb2c4bd87249177065112fd74d6466134b9051e"
 dependencies = [
  "anyhow",
  "clap",
@@ -1504,7 +1504,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1722,7 +1722,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1969,7 +1969,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

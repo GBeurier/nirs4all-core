@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.0 (2026-12-18)
+
+- Native classification now identifies selection and training influence
+  as `selection:balanced_accuracy`. The selection objective was already
+  balanced accuracy. The changed ID affects newly authored requests and
+  derived fingerprints. Keep existing signed records intact.
+- Use [native workspaces](docs/native_workspace.md) for versioned project
+  history, explicit dataset retention, linked training packages, verified
+  backup and recovery. Inspect metadata without starting a controller.
+  Browser clients can inspect retained members of an exported snapshot.
+- Record approved controller installations separately from portable model
+  state. Explicit runtime preparation and restoration operate on trusted
+  assets only. Hosts must authorize execution independently.
+- Native CLI clients can provide a UTF-8 YAML recipe alongside a JSON
+  request. See the [Go example](examples/adapters/README.md) for portable
+  recipes, fresh inference and explicit retraining.
+- Portable pipeline readers reject repeated keys before execution. Specify
+  each split parameter once in JSON or YAML. For example, two different
+  `test_size` values could previously select different training populations
+  depending on the host. MATLAB and Octave now send the original YAML
+  document to the native decoder for both planning and execution.
+- Adopt DAG-ML 0.11, Formats 0.5 and IO 0.6. Methods stays on 1.10
+  (ABI 2.31) and DAG-ML Data stays on 0.3.
+- Browser pipeline retraining preserves the original campaign seed and
+  automatic fold count unless explicitly overridden. Previously it reset
+  both to defaults, which could change selection and refitted predictions.
+
 ## 0.8.0 (2026-12-16)
 
 - Target Methods 1.10 (ABI 2.31). Transfer centroid and spread now use

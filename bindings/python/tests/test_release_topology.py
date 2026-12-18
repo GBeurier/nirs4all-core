@@ -593,7 +593,7 @@ class ReleaseTopologyManifestTests(unittest.TestCase):
         # older native library.
         pinned_peers = {
             "@nirs4all/methods": "~1.10.0",
-            "dag-ml-wasm": "^0.10.0",
+            "dag-ml-wasm": "^0.11.0",
             "dag-ml-data-wasm": "^0.3.0",
             "@nirs4all/formats-wasm": "^0.5.0",
             "@nirs4all/io-wasm": "^0.6.0",
@@ -610,7 +610,7 @@ class ReleaseTopologyManifestTests(unittest.TestCase):
             self.assertTrue(package["peerDependenciesMeta"][peer]["optional"])
             self.assertTrue(root_lock["peerDependenciesMeta"][peer]["optional"])
             self.assertEqual(package["devDependencies"][peer], version)
-        self.assertEqual(package["devDependencies"]["dag-ml-wasm"], "^0.10.0")
+        self.assertEqual(package["devDependencies"]["dag-ml-wasm"], "^0.11.0")
         # The IO facade tests run the published owner module; it stays an optional peer for consumers.
         self.assertEqual(package["devDependencies"]["@nirs4all/io-wasm"], "^0.6.0")
 
@@ -664,13 +664,13 @@ class ReleaseTopologyManifestTests(unittest.TestCase):
             any(dependency.startswith("nirs4all-datasets") for dependency in all_extra)
         )
         self.assertEqual(extras["datasets"], ["nirs4all-datasets>=0.4,<0.5"])
-        self.assertEqual(extras["dag-ml"], ["dag-ml>=0.10,<0.11"])
+        self.assertEqual(extras["dag-ml"], ["dag-ml>=0.11,<0.12"])
         self.assertIn("nirs4all-methods>=1.10,<1.11", extras["methods"])
         self.assertIn("pls4all>=1.10,<1.11", extras["methods"])
         self.assertIn("scikit-learn>=1.3", extras["methods"])
         self.assertIn("nirs4all-formats>=0.5,<0.6", all_extra)
         self.assertIn("nirs4all-io>=0.6,<0.7", all_extra)
-        self.assertIn("dag-ml>=0.10,<0.11", all_extra)
+        self.assertIn("dag-ml>=0.11,<0.12", all_extra)
         self.assertIn("dag-ml-data>=0.3,<0.4", all_extra)
         self.assertIn("nirs4all-methods>=1.10,<1.11", all_extra)
         self.assertIn("pls4all>=1.10,<1.11", all_extra)
