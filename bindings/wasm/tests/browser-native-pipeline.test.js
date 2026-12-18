@@ -122,6 +122,34 @@ test('Fold-local keyed weights preserve binary64 input and reject missing identi
   await assert.rejects(runBrowserPipeline(input,options),/weight|metadata|s0/);
 });
 
+test('Cold retraining retains automatic CV settings but never reuses row assignments', {skip:!qualified}, async()=>{
+  const deps=await dependencies();
+  const rows={sampleIds:X.map((_,i)=>'id-'+i), y:X.map(row=>row[0]*2-row[2]), targetNames:['a']};
+  const input=deps.io.Dataset.fromSources({spectra:X},rows).toJSON();
+  const trained=await runBrowserPipeline(input,{...deps,pipeline,seed:487,folds:4});
+  const restored=await loadBrowserPipeline(trained.export());
+  const plan=trained.outcome.effective_plan;
+  assert.equal(plan.campaign.root_seed,487);
+  assert.equal(plan.fold_set.folds.length,4);
+  const again=(await restored.retrain(input,deps)).outcome.effective_plan;
+  assert.equal(again.campaign.root_seed,487);
+  assert.deepEqual(again.fold_set,plan.fold_set);
+  assert.deepEqual(again.variants,plan.variants);
+  const changed=(await restored.retrain(input,{...deps,seed:0,folds:2})).outcome.effective_plan;
+  assert.equal(changed.campaign.root_seed,0);
+  assert.equal(changed.fold_set.folds.length,2);
+  const declared=deps.io.Dataset.fromSources({spectra:X},{...rows,foldIds:X.map((_,i)=>'group-'+i%3)});
+  const fixed=await restored.retrain(declared.toJSON(),deps);
+  const folds=fixed.outcome.effective_plan.fold_set.folds;
+  assert.equal(folds.length,3);
+  for(const fold of folds) {
+    assert.equal(fold.validation_sample_ids.length,4);
+    assert.equal(new Set(fold.validation_sample_ids.map(id=>Number(id.slice(3))%3)).size,1);
+  }
+  const automatic=await (await loadBrowserPipeline(fixed.export())).retrain(input,deps);
+  assert.equal(automatic.outcome.effective_plan.fold_set.folds.length,2);
+});
+
 test('A group crossing declared folds cannot reach Methods', {skip:!qualified}, async()=>{
   const deps=await dependencies();
   const input=deps.io.Dataset.fromSources({spectra:X},{sampleIds:X.map((_,i)=>'s'+i),

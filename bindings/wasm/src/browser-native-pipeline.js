@@ -70,7 +70,11 @@ export class BrowserNativePipeline {
   }
   retrain(value, options = {}) {
     const { source_id, pipeline, stack } = this.config;
-    return runBrowserPipeline(value, { ...options, sourceId: source_id, pipeline, stack });
+    const { campaign, fold_set } = this.outcome.effective_plan;
+    // Only the automatic KFold count transfers. IO assigns the new rows.
+    const defaults = { seed: campaign.root_seed ?? undefined };
+    if (fold_set?.id === 'native:folds') defaults.folds = fold_set.folds.length;
+    return runBrowserPipeline(value, { ...defaults, ...options, sourceId: source_id, pipeline, stack });
   }
   compare(query = {}) {
     const outcome = this.outcome;

@@ -221,6 +221,14 @@ identifiers of up to 128 ASCII letters, digits, hyphens, underscores or dots.
 Keep dependent samples in the same declared fold or use an admitted
 group-aware split. Core refuses missing weights and leaking folds.
 
+`await restored.retrain(newTrainingRows, options)` starts a fresh fit.
+It preserves the stored campaign seed and automatic KFold count unless
+you pass a new `seed` or `folds`. A seed must be a nonnegative safe
+JavaScript integer. Provide an explicit replacement if a native producer
+recorded a larger seed. Supply the new rows' keyed operands and declared
+folds with the new dataset. Declared folds take priority over automatic
+CV and are never copied from the original rows.
+
 A standalone splitter returns `split`. Fixed data operations and unscored
 predictions (set `predictionNames`) return `blocks` in a
 `nirs4all.native-operation.v1` record. A training augmenter is a graph
