@@ -107,6 +107,14 @@ def test_native_workspace_history(tmp_path):
         native_workspace(root, "query", run_id=run_id)
 
 
+def _wait_for_staged_objects(root, digests, writers):
+    deadline = time.monotonic() + 60
+    while not all((root / "objects" / digest).exists() for digest in digests):
+        assert not any(writer.done() for writer in writers.values())
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 def test_two_writers_compare_revision_after_staging(tmp_path):
     root = tmp_path / "project"
     native_workspace(root, "create", project_id="test")
@@ -139,14 +147,9 @@ def test_two_writers_compare_revision_after_staging(tmp_path):
                 )
                 for name, state in states.items()
             }
-            deadline = time.monotonic() + 10
-            while not all(
-                (root / "objects" / state["sha256"]).exists()
-                for state in states.values()
-            ):
-                assert not any(writer.done() for writer in writers.values())
-                assert time.monotonic() < deadline
-                time.sleep(0.01)
+            _wait_for_staged_objects(
+                root, [state["sha256"] for state in states.values()], writers
+            )
         db.close()
     view = native_workspace(root, "list", expected_revision=1)
     [entry] = view["result"]["unavailable"]
@@ -155,6 +158,100 @@ def test_two_writers_compare_revision_after_staging(tmp_path):
     [loser] = writers.values()
     with pytest.raises(RuntimeError, match="revision_conflict"):
         loser.result()
+
+
+def test_concurrent_append_snapshots_survive_relocation(tmp_path):
+    """Each CLI reader or backup must see exactly the runs committed at its revision."""
+    root = tmp_path / "project"
+    native_workspace(root, "create", project_id="lab")
+    data, policies, pipeline, *_ = ragged_fixture()
+    native_workspace(
+        root,
+        "save_recipe",
+        recipe_id="one",
+        pipeline=pipeline,
+        source_policies=policies,
+    )
+    initial = native_workspace(root, "list", read_only=True)
+    candidates = {}
+    for index, run_id in enumerate(("left", "right", "left")):
+        if index == 2:
+            data["dataset"]["y"]["values"][0][0] += 1.0
+        model = run_multimodal(data, pipeline, policies, run_id=run_id)
+        path = model.export(tmp_path / f"model-{index}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        candidates[digest] = {
+            "run_id": run_id,
+            "artifact": str(path),
+            "recipe_id": "one",
+        }
+    assert len(candidates) == 3
+
+    def backup(name):
+        return native_workspace(
+            root, "backup", destination=str(tmp_path / name), read_only=True
+        )
+
+    # Each invocation launches an independent CLI. Keep all three writes pending
+    # for the first snapshot, then let the next two readers race publication.
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        with sqlite3.connect(root / "catalog.sqlite") as db:
+            db.execute("BEGIN IMMEDIATE")
+            writers = {
+                digest: pool.submit(native_workspace, root, "append", **request)
+                for digest, request in candidates.items()
+            }
+            _wait_for_staged_objects(root, candidates, writers)
+            assert native_workspace(root, "list", read_only=True) == initial
+            staged = backup("staged")
+            assert staged["revision"] == initial["revision"]
+            reading = pool.submit(native_workspace, root, "list", read_only=True)
+            saving = pool.submit(backup, "racing")
+        db.close()
+
+    final = native_workspace(root, "list", read_only=True)
+    runs = final["result"]["runs"]
+    assert final["revision"] == 3 and len(runs) == 2
+    assert {run["run_id"] for run in runs} == {"left", "right"}
+    for revision, run in enumerate(runs, 2):
+        digest = run["sha256"]
+        assert candidates[digest]["run_id"] == run["run_id"]
+        assert writers.pop(digest).result()["revision"] == revision
+    [(losing_digest, loser)] = writers.items()
+    assert candidates[losing_digest]["run_id"] == "left"
+    with pytest.raises(RuntimeError, match="identity_conflict"):
+        loser.result()
+
+    def snapshot(revision):
+        assert initial["revision"] <= revision <= final["revision"]
+        result = initial["result"] | {"runs": runs[: revision - initial["revision"]]}
+        return initial | {"revision": revision, "result": result}
+
+    view = reading.result()
+    assert view == snapshot(view["revision"])
+    saved = {
+        "staged": staged,
+        "racing": saving.result(),
+        "complete": backup("complete"),
+    }
+    assert saved["complete"]["revision"] == final["revision"]
+    root.rename(tmp_path / "offline")
+    for name, receipt in saved.items():
+        moved = (tmp_path / name).rename(tmp_path / f"moved-{name}")
+        view = native_workspace(moved, "list", read_only=True)
+        assert view == snapshot(receipt["revision"])
+        hashes = {run["sha256"] for run in view["result"]["runs"]}
+        assert {file.name for file in (moved / "objects").iterdir()} == hashes
+        for run in view["result"]["runs"]:
+            output = tmp_path / f"{name}-{run['run_id']}"
+            native_workspace(
+                moved,
+                "export_run",
+                run_id=run["run_id"],
+                destination=str(output),
+                read_only=True,
+            )
+            assert hashlib.sha256(output.read_bytes()).hexdigest() == run["sha256"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process group interruption")
