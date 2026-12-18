@@ -320,23 +320,29 @@ def run_direction_clients(root, env, action):
 def reopen_python(root):
     from nirs4all_core import NativeMultimodal
 
-    for producer in HOSTS:
-        model = NativeMultimodal.load(root / f"selected-{producer}.json")
+    models = {
+        producer: NativeMultimodal.load(root / f"selected-{producer}.json")
+        for producer in HOSTS
+    }
+    for producer, model in models.items():
         for label, suffix in CASES:
             data = json.loads((root / f"predict{suffix}.json").read_bytes())
             with (root / f"python-from-{producer}-{label}.json").open("x") as stream:
                 json.dump(model.predict(data), stream, allow_nan=False)
-    initial = NativeMultimodal.load(root / "selected-python.json")
-    retrained = initial.retrain(
-        json.loads((root / "train.json").read_bytes()), run_id="run:retrain:python"
-    )
-    retrained.export(root / "retrained-python.json")
+    training = json.loads((root / "train.json").read_bytes())
+    for producer, model in models.items():
+        retrained = model.retrain(
+            training, run_id=f"run:retrain:python:from:{producer}"
+        )
+        retrained.export(root / f"retrained-python-from-{producer}.json")
 
 
-def append_and_check(path, host, operation, artifact, observations):
+def append_and_check(path, host, operation, artifact, observations, *, producer=None):
     from nirs4all_core import native_workspace
 
-    run_id = f"run:{host}" if operation == "fit" else f"run:retrain:{host}"
+    run_id = (
+        f"run:{host}" if producer is None else f"run:retrain:{host}:from:{producer}"
+    )
     native_workspace(
         path, "append", recipe_id="recipe.1", run_id=run_id, artifact=str(artifact)
     )
@@ -345,7 +351,7 @@ def append_and_check(path, host, operation, artifact, observations):
         {
             "host": host,
             "operation": operation,
-            "case": host if operation == "fit" else "python",
+            "case": host if producer is None else producer,
             "outcome": "passed",
             "artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
             "evidence": result,
@@ -387,9 +393,14 @@ def exercise_directions(root, env, observations):
             for target in json.loads(destination.read_bytes())["target_models"]
         ]
     run_direction_clients(root, env, "reopen")
-    for host in HOSTS:
+    for host, producer in itertools.product(HOSTS, repeat=2):
         append_and_check(
-            path, host, "retrain", root / f"retrained-{host}.json", observations
+            path,
+            host,
+            "retrain",
+            root / f"retrained-{host}-from-{producer}.json",
+            observations,
+            producer=producer,
         )
     return sources
 
@@ -432,10 +443,13 @@ def verify_reader(root, reader, isolated):
 def verify_fit(root, observation, dataset, classifier, x):
     host = observation["host"]
     fitted = observation["operation"] == "fit"
-    run_id = f"run:{host}" if fitted else f"run:retrain:{host}"
+    producer = observation["case"]
+    run_id = f"run:{host}" if fitted else f"run:retrain:{host}:from:{producer}"
     if classifier:
         artifact = root / (
-            f"selected-{host}.json" if fitted else f"retrained-{host}.json"
+            f"selected-{host}.json"
+            if fitted
+            else f"retrained-{host}-from-{producer}.json"
         )
         model = json.loads(artifact.read_bytes())
 

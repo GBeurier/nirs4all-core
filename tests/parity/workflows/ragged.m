@@ -12,10 +12,11 @@ switch getenv('NIRS4ALL_RAGGED_ACTION')
     case 'reopen'
         records = {fileread('predict.json'), fileread('predict-fresh.json')};
         labels = {'original', 'fresh'};
+        models = struct();
         for producer = {'python', 'r', 'octave', 'node'}
             host = producer{1};
             model = nirs4all.NativeMultimodal.load(['selected-' host '.json']);
-            if strcmp(host, 'python'), pythonModel = model; end
+            models.(host) = model;
             for k = 1:numel(records)
                 [~, raw] = model.predict(records{k}, 'runId', ...
                     ['run:octave:' host ':' labels{k}]);
@@ -25,9 +26,14 @@ switch getenv('NIRS4ALL_RAGGED_ACTION')
                 assert(fclose(file) == 0);
             end
         end
-        retrained = pythonModel.retrain(fileread('train.json'), ...
-            'runId', 'run:retrain:octave');
-        retrained.export('retrained-octave.json');
+        training = fileread('train.json');
+        for producer = fieldnames(models)'
+            host = producer{1};
+            model = models.(host);
+            retrained = model.retrain(training, ...
+                'runId', ['run:retrain:octave:from:' host]);
+            retrained.export(['retrained-octave-from-' host '.json']);
+        end
     otherwise
         error('Expected NIRS4ALL_RAGGED_ACTION fit or reopen');
 end

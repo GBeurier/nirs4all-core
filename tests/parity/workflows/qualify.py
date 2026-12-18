@@ -44,8 +44,8 @@ def multimodal_cells(profile):
     for producer in ("octave", "node"):
         yield profile, producer, "fit", producer, "passed"
     for host in ("python", "r", "octave", "node"):
-        yield profile, host, "retrain", "python", "passed"
         for producer in ("python", "r", "octave", "node"):
+            yield profile, host, "retrain", producer, "passed"
             for case in ("original", "fresh"):
                 yield profile, host, "predict", f"{producer}:{case}", "passed"
     for case in ("original", "fresh"):

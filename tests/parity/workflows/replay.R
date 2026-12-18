@@ -15,6 +15,10 @@ for (producer in producers) {
   }
 }
 
-retrained <- nirs4all_multimodal_retrain(models$python, read_text("train.json"),
-                                        run_id = "run:retrain:r")
-nirs4all_native_multimodal_export(retrained, "retrained-r.json")
+training <- read_text("train.json")
+for (producer in producers) {
+  retrained <- nirs4all_multimodal_retrain(models[[producer]], training,
+                                           run_id = sprintf("run:retrain:r:from:%s", producer))
+  nirs4all_native_multimodal_export(retrained,
+                                    sprintf("retrained-r-from-%s.json", producer))
+}

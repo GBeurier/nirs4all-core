@@ -26,17 +26,20 @@ if (action === 'fit') {
   await model.export(resolve('node.json'));
 } else if (action === 'reopen') {
   const datasets = [['original', readJson('predict.json')], ['fresh', readJson('predict-fresh.json')]];
-  let pythonModel;
+  const models = new Map();
   for (const producer of ['python', 'r', 'octave', 'node']) {
     const model = await NativeMultimodal.load(readFileSync(`selected-${producer}.json`, 'utf8'));
-    if (producer === 'python') pythonModel = model;
+    models.set(producer, model);
     for (const [label, data] of datasets) {
       const result = await model.predict(data, { io, runId: `run:node:${producer}:${label}` });
       writeFileSync(`node-from-${producer}-${label}.json`, JSON.stringify(result), { flag: 'wx' });
     }
   }
-  const retrained = await pythonModel.retrain(readJson('train.json'), { io, runId: 'run:retrain:node' });
-  await retrained.export(resolve('retrained-node.json'));
+  const training = readJson('train.json');
+  for (const [producer, model] of models) {
+    const retrained = await model.retrain(training, { io, runId: `run:retrain:node:from:${producer}` });
+    await retrained.export(resolve(`retrained-node-from-${producer}.json`));
+  }
 } else {
   throw new Error(`Unknown NIRS4ALL_RAGGED_ACTION: ${JSON.stringify(action)} (expected "fit" or "reopen")`);
 }

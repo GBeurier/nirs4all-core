@@ -18,7 +18,7 @@ origin IDs for regression and classification. Python creates the project and reg
 up the project. Octave reads the relocated backup and extracts the inert
 state without the original exports. Node and Octave then fit the same
 two-target recipe. All four hosts replay each exported model on both
-cohorts and retrain the Python export in a separate explicit operation.
+cohorts and explicitly retrain every export after prediction.
 Set `NIRS4ALL_RAGGED_NODE` to the installed package's absolute
 `src/index.js` path to exercise the npm installation. If omitted the
 harness exercises the checkout's Node adapter. For Node training, pass
@@ -113,7 +113,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only these synthetic cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-142 observations, including the expected refusals. It checks that a missing
+166 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -123,8 +123,8 @@ observation fails even if another result replaces it.
 | Ragged regression | Python, R, Octave and Node fit. Octave, Node and Go query the initial Python and R runs | 10 |
 | Ragged regression | Four hosts replay each of the four exports on the original rows and four unseen samples with irregular timing and an absent signal | 32 |
 | Ragged regression | Core workspace replay of the R run on both cohorts | 2 |
-| Ragged regression | Four hosts explicitly retrain the Python export | 4 |
-| Masked classification | The same four fit, six query, 34 replay and four explicit retraining cases | 48 |
+| Ragged regression | Each of the four hosts explicitly retrains all four exports | 16 |
+| Masked classification | The same four fit, six query, 34 replay and 16 explicit retraining cases | 60 |
 
 The receipt includes input digests, fit evidence with scopes and masks,
 reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records
