@@ -240,7 +240,13 @@ and it does not narrow any native action.
 
 The test targets are `n4a_owner_portable` and the library test
 `pipeline_workflow::request_transition`. Execution by DAG WASM belongs to
-`n4a_wasm_exchange`.
+`n4a_wasm_exchange`. To test the installed npm artifact, set
+`NIRS4ALL_CORE_WASM_DIR` to the absolute path of `node_modules/nirs4all`
+and set the six native and WASM runtime variables listed at the top of
+`bindings/rust/nirs4all/tests/n4a_wasm_exchange.rs`. Run
+`cargo test --release -p nirs4all --test n4a_wasm_exchange -- --ignored`.
+The driver stays in the source checkout and loads Core from that package.
+An incomplete package fails the gate.
 
 ## Mixed train/test records
 

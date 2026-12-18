@@ -2,14 +2,16 @@
 //
 // Driven only by bindings/rust/nirs4all/tests/n4a_wasm_exchange.rs, which owns
 // the fixtures, the native side and every assertion. Usage:
-//   node n4a-exchange-driver.mjs <job.json>
+//   From the Core package root, run node /path/to/n4a-exchange-driver.mjs <job.json>
 // The job names a command and file paths; results are written to `job.out`.
 // A missing qualification input is a hard failure, never a skip.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { loadArchiveV2Native } from '../src/archive-v2.js';
-import { inspectN4aBytes, predictN4aNative, produceN4aNative, retrainN4aNative } from '../src/n4a.js';
+// The Rust harness selects either the checkout or the unpacked npm package.
+const { loadArchiveV2Native } = await import(pathToFileURL('src/archive-v2.js'));
+const { inspectN4aBytes, predictN4aNative, produceN4aNative, retrainN4aNative } =
+  await import(pathToFileURL('src/n4a.js'));
 
 const required = ['NIRS4ALL_METHODS_JS', 'NIRS4ALL_DAG_JS', 'NIRS4ALL_ESTIMATOR_ADAPTER_JS'];
 const missing = required.filter((name) => !process.env[name]);

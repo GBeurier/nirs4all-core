@@ -11,7 +11,8 @@
 //! - native runtime: `N4M_LIBRARY_PATH`, `N4M_LIB_PATH`, `N4M_EXPECTED_LIBRARY_SHA256`
 //! - WASM runtime from the SAME Methods revision: `NIRS4ALL_METHODS_JS`,
 //!   `NIRS4ALL_DAG_JS`, `NIRS4ALL_ESTIMATOR_ADAPTER_JS`; optional `NIRS4ALL_NODE`
-//! - `bindings/wasm/native` built from this source (`npm run build:native`).
+//! - `bindings/wasm/native` built from this source (`npm run build:native`)
+//!   or `NIRS4ALL_CORE_WASM_DIR` pointing to an installed npm package.
 use nirs4all::n4a::*;
 use nirs4all::n4a_owner_native::*;
 use serde_json::{json, Value};
@@ -52,7 +53,13 @@ struct Qualification {
 /// The explicit gate: every test starts here and fails, with the complete list
 /// of missing inputs, when the qualification environment is incomplete.
 fn qualification() -> Qualification {
-    let wasm_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wasm");
+    let wasm_dir = std::env::var_os("NIRS4ALL_CORE_WASM_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wasm"));
+    assert!(
+        wasm_dir.is_absolute(),
+        "Expected an absolute Core WASM path"
+    );
     let mut missing: Vec<String> = NATIVE_ENV
         .iter()
         .chain(WASM_ENV.iter())
@@ -62,10 +69,11 @@ fn qualification() -> Qualification {
     for needed in [
         "native/nirs4all_core_wasm_native.js",
         "native/nirs4all_core_wasm_native_bg.wasm",
-        "tests/n4a-exchange-driver.mjs",
+        "src/archive-v2.js",
+        "src/n4a.js",
     ] {
         if !wasm_dir.join(needed).is_file() {
-            missing.push(format!("bindings/wasm/{needed}"));
+            missing.push(wasm_dir.join(needed).display().to_string());
         }
     }
     assert!(
@@ -88,7 +96,10 @@ fn node(q: &Qualification, dir: &Path, name: &str, mut job: Value) -> Value {
     std::fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
     let run = Command::new(&q.node)
         .current_dir(&q.wasm_dir)
-        .arg(q.wasm_dir.join("tests/n4a-exchange-driver.mjs"))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../wasm/tests/n4a-exchange-driver.mjs"
+        ))
         .arg(&job_path)
         .output()
         .expect("start the Node exchange driver");
