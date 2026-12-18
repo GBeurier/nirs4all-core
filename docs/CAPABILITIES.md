@@ -16,9 +16,28 @@ have separate native execution and cold-replay gates and are not exhaustive of
 the public API. The registry is a metadata contract, not numerical
 certification.
 
+## Native project operations in Core 0.9
+
+The following installed paths use the experimental [native project
+catalog](native_workspace.md) on Linux x86-64. The Core CLI owns the
+catalog and verifies the artifacts. Each row describes a tested direction.
+
+| Operation | Hosts and data | Acceptance check |
+|---|---|---|
+| Record and reopen a project | Python creates a project, R appends and backs it up, Octave opens the copy. Node and Go use the CLI. | Readers find both native runs. A missing controller prevents execution while history stays readable. |
+| Copy SDK Store v5 | R imports a quiescent store into a new directory. Octave restores from a backup. | Verify committed SQL data and sidecar bytes. The opaque copy cannot run as a native predictor. Keep the original SDK reader. |
+| Predict and retrain a native multimodal model | Core Python, R, Octave and Node exchange masked regression and classification exports. | Check predictions on two cohorts and an explicit retraining for every producer and reader pair. |
+| Restore local environments | Core resolves approved Python wheels and R bundles. The Python SDK 1.8 host launches the workers. | Verify four installation inventories after cold restoration. Reject crossed R locks before replay. |
+
+See the [direction matrix](PARITY.md#cross-language-results-for-core-09)
+for the tested versions and workflow boundaries. Project inspection needs
+no worker. Installing a runtime and executing a saved model are separate
+actions that require trusted local inputs. A browser can read supported
+snapshot bytes independently of the local project directory.
+
 ## Product extensions in Core 0.4.4 and R 0.7.1
 
-This cohort uses DAG-ML 0.3.39, IO 0.2.6 and Methods/n4m 1.3.4. The current
+This cohort uses DAG-ML 0.3.39, IO 0.2.6 and Methods/n4m 1.3.4. The historical
 product paths below have separate native execution and cold-replay gates.
 Numerics remain in Methods, dataset projection in IO, and fitting, selection,
 scoring and replay orchestration in DAG.

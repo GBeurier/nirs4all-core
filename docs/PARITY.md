@@ -38,7 +38,26 @@ refusals. The Python SDK re-exports Core's `run_multimodal`. Its generic
 | [Native .n4a actions](n4a_native_actions.md) | Native Rust exchanges a standardized two-target Ridge model with WASM in Node and separately in Chromium 160. Both directions cover fresh prediction and explicit retraining. A separate Chromium probe observed zero estimator fits across four cold prediction sessions. |
 | PLS | Python replays a DAG-ML 0.3.23 package preserved inside a current V1 container. Calibration uses a separate fresh model. R replays N4ME and role PLS Package V2/V3 with Python absent from PATH. |
 | Go 1.22 | A CLI client runs a JSON and YAML PLS sweep, fits ragged regression, moves the export and predicts twice in new processes before explicit retraining. |
-| Python SDK mixed processes | Trusted Python and R workers train a nested regression ensemble using out-of-fold features. The SDK backs it up and predicts in new processes. A separate graph uses Python 3.11 and 3.12 with R 4.3.3. Replay requires the approved environments and host state. |
+| Python SDK mixed processes | Trusted Python and R workers train a nested regression ensemble using out-of-fold features. The SDK backs it up and predicts in new processes. A separate fixed regression graph uses four installations as described below. |
+
+### Four installations in one regression graph
+
+The Python SDK 1.8 host trained a fusion model on Python 3.11.15 and a
+packaged SGD regressor on Python 3.12.12. R 4.3.3 and 4.4.3 each ran
+a separately named Ridge controller with the same NIR inputs and different
+penalties. Each controller used its own [approved lock](native_workspace.md#bind-installations-before-training).
+The three grouped folds covered 36 training observations. Another 12
+observations stayed outside the fits.
+
+After backup, the test removed the original project and runtime cache.
+It restored all four installations, verified their inventories and
+predicted on 12 new observations without a fit. Swapping the two R
+approvals failed before worker launch. All 48 RMSE reports and 16 blocks
+of aggregated predictions matched independent calculations within
+`2e-7` absolute tolerance, tightened to `1e-10` for SGD. Explicit
+retraining reproduced the predictor package byte for byte.
+This graph has independent outputs and fixed parameters. The nested
+ensemble uses one R installation for both the base and meta models.
 
 Use the [capability matrix](CAPABILITIES.md) for supported operations and
 the [release checks](RELEASE.md) for distribution requirements. These
