@@ -22,6 +22,10 @@ class MatlabPackageTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as package:
                 self.assertIn("nirs4all/tests/native_runtime.m", package.namelist())
                 self.assertIn("nirs4all/tests/fixtures/workflow_dense.json", package.namelist())
+                self.assertEqual(
+                    package.read("nirs4all/tests/fixtures/procedure_charts_v1.json"),
+                    (ROOT / "bindings/rust/nirs4all/tests/fixtures/procedure_charts_v1/cases.json").read_bytes(),
+                )
             with zipfile.ZipFile(archive, "a") as package:
                 package.writestr("nirs4all/obsolete.m", "obsolete release member")
             subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=True)

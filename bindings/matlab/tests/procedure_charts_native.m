@@ -4,7 +4,10 @@
 root = fileparts(fileparts(mfilename('fullpath'))); addpath(root);
 cli = getenv('NIRS4ALL_CORE_CLI'); library = getenv('N4M_LIBRARY_PATH');
 if isempty(cli) || isempty(library), error('Explicit native runtime paths required'); end
-fixture = fullfile(root, '..', 'rust', 'nirs4all', 'tests', 'fixtures', 'procedure_charts_v1', 'cases.json');
+fixture = fullfile(root, 'tests', 'fixtures', 'procedure_charts_v1.json');
+if exist(fixture, 'file') ~= 2
+    fixture = fullfile(root, '..', 'rust', 'nirs4all', 'tests', 'fixtures', 'procedure_charts_v1', 'cases.json');
+end
 cases = jsondecode(fileread(fixture)).cases;
 if iscell(cases), item = cases{1}; else, item = cases(1); end
 dsl = jsondecode(item.dsl_text);

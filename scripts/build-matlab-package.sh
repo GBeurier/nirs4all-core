@@ -22,6 +22,8 @@ trap 'rm -rf "$tmp_dir"' EXIT
 mkdir -p "$tmp_dir/nirs4all"
 cp -R bindings/matlab/+nirs4all "$tmp_dir/nirs4all/"
 cp -R bindings/matlab/tests "$tmp_dir/nirs4all/"
+cp bindings/rust/nirs4all/tests/fixtures/procedure_charts_v1/cases.json \
+  "$tmp_dir/nirs4all/tests/fixtures/procedure_charts_v1.json"
 cp -R tests/parity "$tmp_dir/nirs4all/tests/"
 cp bindings/matlab/README.md "$tmp_dir/nirs4all/"
 cp bindings/matlab/LICENSE "$tmp_dir/nirs4all/"
