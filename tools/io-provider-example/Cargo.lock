@@ -201,12 +201,13 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "calamine"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f431b67cba6122a1f7d26b7adafc71bbdf07026095fe811f5efc025d8748e1d8"
+checksum = "9398389a38765d5f346e2c6fff6515d2b222b3d1578c1177bc2222e9e5f17710"
 dependencies = [
  "atoi_simd",
  "byteorder",
+ "cfb",
  "chrono",
  "codepage",
  "encoding_rs",
@@ -826,9 +827,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nirs4all-formats"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a82443844df74af601e031196186bc51761340f72eb352d99776df7402bd9d4"
+checksum = "d31449b4e8e74b4a4bdf79e1c70412a238ec1c75834ff1537e9d891586e6fa4e"
 dependencies = [
  "calamine",
  "cfb",
@@ -843,9 +844,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-formats-core"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84fe27db4782586e3403079e4d746ceaa3620311d3dfb178bb5766e003b095f7"
+checksum = "a76d4d620a6c59b824c5f8b679302933c73c1bb27d86ac4c60de23541f57a6c4"
 dependencies = [
  "serde",
  "serde_json",
@@ -855,9 +856,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-io"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1237e55c5204aa46d1e5a763bab1f5d8f555000dc415eded24a0d1a0a6eee2d6"
+checksum = "44a782e373459a5cf5b0970d7f2e4dd2a3072a69f04ca49866a6ebca71037a0f"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -881,9 +882,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-io-core"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32aa1e1ae0b4a26ccd8c3e655847b3cb529aad9ab303c3686214c646e3b3d144"
+checksum = "514087a7747f3eb556b87462211e1a6992f2ebf87b973801eb8be541c8440deb"
 dependencies = [
  "csv",
  "indexmap",
@@ -897,9 +898,9 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-io-dagml"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a13adce2c4479ea458bf7715e52186a81e8a307de70a83b41c13103266d3465"
+checksum = "c92e7e06f13b24a643bfcf4c336ec74bec57b1af3aaf481f428de86114970488"
 dependencies = [
  "dag-ml-data",
  "dag-ml-data-provider",

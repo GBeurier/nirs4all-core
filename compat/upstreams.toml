@@ -30,8 +30,8 @@ wasm_packages = ["dag-ml-data-wasm"]
 [[upstream]]
 key = "formats"
 repo = "GBeurier/nirs4all-formats"
-ref = "0bbf7e93b835ecc4ba2e49baa1ad77c207762bf4"
-version = "0.4.2"
+ref = "c281586ec152840831282fd445cebbaf4540d373"
+version = "0.5.0"
 role = "Spectroscopy/NIRS vendor file readers"
 bindings = ["rust", "python", "r", "wasm", "c"]
 python_imports = ["nirs4all_formats", "nirs4all.formats"]
@@ -41,8 +41,8 @@ wasm_packages = ["@nirs4all/formats-wasm"]
 [[upstream]]
 key = "io"
 repo = "GBeurier/nirs4all-io"
-ref = "a6ac5f63a59a06fb423a528be2ee1f8f4f84e79f"
-version = "0.5.0"
+ref = "d8d1a303501c2d10ede54a8883c828189a0ba2b3"
+version = "0.6.0"
 role = "Dataset assembly bridge"
 bindings = ["rust", "python", "r", "wasm", "c"]
 python_imports = ["nirs4all_io", "nirs4all.io"]

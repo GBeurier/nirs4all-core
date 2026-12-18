@@ -120,12 +120,13 @@ new minor is an explicit, tested consumer decision. Core's owner requirements ar
 declared in
 `bindings/rust/nirs4all/Cargo.toml` and `bindings/wasm-native/Cargo.toml`
 (`dag-ml*` `"0.10"`, `dag-ml-data*` `"0.3"`, `n4m` `"0.7"`,
-`nirs4all-formats` `"0.4"`, `nirs4all-io*` `"0.5"`), the Python extras
+`nirs4all-formats` `"0.5"`, `nirs4all-io*` `"0.6"`), the Python extras
 (`dag-ml>=0.10,<0.11`, `dag-ml-data>=0.3,<0.4`,
-`nirs4all-formats>=0.4,<0.5`, `nirs4all-io>=0.5,<0.6`,
+`nirs4all-formats>=0.5,<0.6`, `nirs4all-io>=0.6,<0.7`,
 `nirs4all-datasets>=0.4,<0.5`, `nirs4all-methods`/`pls4all>=1.10,<1.11`) and
 the npm peers (DAG `^0.10.0`, DMD `^0.3.0`, Methods `~1.10.0`,
-Formats and Datasets `^0.4.0`, IO `^0.5.0`). Exact versions live in the
+Formats `^0.5.0`, Datasets `^0.4.0`, IO `^0.6.0`). Native Core and the
+Python extension require Rust 1.89 or later. Exact versions live in the
 lockfiles and parity refs. The crates and bindings of this repository stay
 in lockstep through `scripts/bump_version.sh`.
 

@@ -2,7 +2,7 @@
 name = "nirs4all"
 version = "0.8.0"
 edition.workspace = true
-rust-version = "1.88"
+rust-version = "1.89"
 license.workspace = true
 repository.workspace = true
 description = "Portable nirs4all aggregate binding over formats, IO, datasets, methods, dag-ml, and dag-ml-data"
@@ -92,10 +92,10 @@ dag_ml_data_crate = { package = "dag-ml-data", version = "0.3" }
 dag_ml_data_provider_crate = { package = "dag-ml-data-provider", version = "0.3" }
 libloading = { version = "0.8", optional = true }
 n4m = { version = "0.7", default-features = false }
-nirs4all_formats_crate = { package = "nirs4all-formats", version = "0.4", default-features = false }
-nirs4all_io_crate = { package = "nirs4all-io", version = "0.5" }
-nirs4all-io-core = "0.5"
-nirs4all_io_dagml = { package = "nirs4all-io-dagml", version = "0.5" }
+nirs4all_formats_crate = { package = "nirs4all-formats", version = "0.5", default-features = false }
+nirs4all_io_crate = { package = "nirs4all-io", version = "0.6" }
+nirs4all-io-core = "0.6"
+nirs4all_io_dagml = { package = "nirs4all-io-dagml", version = "0.6" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Maintained API-compatible YAML implementation; avoids unmaintained unsafe-libyaml.

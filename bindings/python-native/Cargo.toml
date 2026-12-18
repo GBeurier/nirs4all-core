@@ -2,7 +2,7 @@
 name = "nirs4all-core-python-native"
 version = "0.8.0"
 edition.workspace = true
-rust-version = "1.88"
+rust-version = "1.89"
 license.workspace = true
 repository.workspace = true
 publish = false
