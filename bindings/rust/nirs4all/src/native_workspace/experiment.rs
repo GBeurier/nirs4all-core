@@ -5,7 +5,7 @@ use super::{
     reference, Result,
 };
 use crate::results::{open_experiment_results, regular_file, RESULT_FILES};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -69,6 +69,7 @@ pub(super) fn import(
     root: &Path,
     source: &Path,
     origin: Option<SnapshotOrigin>,
+    expected: Option<i64>,
 ) -> Result<(i64, Value)> {
     regular_file(&source.join(INDEX))?;
     let index = fs::read(source.join(INDEX))?;
@@ -119,7 +120,7 @@ pub(super) fn import(
         publish_file(file, &objects.join(hash), hash, true)?;
         inventory[name] = json!({"sha256":hash});
     }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = super::publication(db, expected)?;
     // Both indexes have passed the owner reader. Admit exactly one complementary
     // retention choice, only for the same byte-identical result triple and view.
     let with_model = verified.model_archive.is_some();

@@ -15,6 +15,7 @@ pub(super) fn import(
     package: &Path,
     mut requirements: Vec<Requirement>,
     inventories: Option<Vec<super::installation::Inventory>>,
+    expected: Option<i64>,
 ) -> Result<(i64, Value)> {
     requirements.sort_by(|a, b| a.node.cmp(&b.node));
     let nodes = requirement_nodes(&requirements)?;
@@ -83,7 +84,7 @@ pub(super) fn import(
     if let Some(items) = inventories {
         entry["inventories"] = items;
     }
-    let revision = insert(db, run_id, "run", entry.clone())?;
+    let revision = insert(db, run_id, "run", entry.clone(), expected)?;
     Ok((revision, entry))
 }
 
@@ -127,6 +128,13 @@ mod tests {
 
         let reply = call(op.clone()).unwrap();
         assert_eq!(reply["revision"], 1);
+        let stale = json!({"schema":SCHEMA,"operation":op,"expected_revision":0});
+        assert_eq!(
+            execute(&root, &stale.to_string(), None)
+                .unwrap_err()
+                .to_string(),
+            "revision_conflict"
+        );
         op["requirements"].as_array_mut().unwrap().reverse();
         assert_eq!(call(op.clone()).unwrap(), reply);
         op["requirements"][0]["runtime"] = json!("changed");

@@ -26,7 +26,20 @@ struct Request {
     schema: String,
     #[serde(default)]
     read_only: bool,
+    #[serde(default, deserialize_with = "expected_revision")]
+    expected_revision: Option<i64>,
     operation: Operation,
+}
+
+// Only omission disables the precondition. An explicit null must not do so.
+fn expected_revision<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    let revision = i64::deserialize(input)?;
+    if revision < 0 {
+        return Err(serde::de::Error::custom("invalid_expected_revision"));
+    }
+    Ok(Some(revision))
 }
 
 #[derive(Deserialize)]
@@ -350,9 +363,35 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn insert(db: &mut Connection, id: &str, kind: &str, metadata: Value) -> Result<i64> {
-    identifier(id)?;
+fn checked_revision(db: &Connection, expected: Option<i64>) -> Result<i64> {
+    let current = db.query_row("SELECT coalesce(max(revision),0) FROM entries", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    if expected.is_some_and(|revision| revision != current) {
+        return Err("revision_conflict".into());
+    }
+    Ok(current)
+}
+
+// Take the writer lock only after staging. A competing writer cannot advance
+// the catalog between the comparison and publication, even for a multi-row import.
+fn publication(db: &mut Connection, expected: Option<i64>) -> Result<rusqlite::Transaction<'_>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if expected.is_some() {
+        checked_revision(&tx, expected)?;
+    }
+    Ok(tx)
+}
+
+fn insert(
+    db: &mut Connection,
+    id: &str,
+    kind: &str,
+    metadata: Value,
+    expected: Option<i64>,
+) -> Result<i64> {
+    identifier(id)?;
+    let tx = publication(db, expected)?;
     let revision = insert_entry(&tx, id, kind, metadata)?;
     tx.commit()?;
     Ok(revision)
@@ -396,6 +435,7 @@ fn append(
     run_id: &str,
     recipe_id: &str,
     path: &Path,
+    expected: Option<i64>,
 ) -> Result<i64> {
     identifier(run_id)?;
     let recipe = lookup(db, recipe_id, "recipe")?;
@@ -432,6 +472,7 @@ fn append(
             "profile":model["schema"], "target_names":config["target_names"],
             "input_content_fingerprint":model["training_projection_provenance"]["input_content_fingerprint"]
         }),
+        expected,
     )
 }
 
@@ -539,6 +580,10 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
     if write && request.read_only {
         return Err("read_only".into());
     }
+    let expected = request.expected_revision;
+    if expected.is_some() && matches!(request.operation, Create { .. } | CopySdkV5 { .. }) {
+        return Err("revision_not_applicable".into());
+    }
     let created_revision = match &request.operation {
         Create { project_id } => create(root, project_id, None)?,
         CopySdkV5 { project_id, source } => {
@@ -567,9 +612,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
     let mut revision = if write {
         created_revision
     } else {
-        db.query_row("SELECT coalesce(max(revision),0) FROM entries", [], |row| {
-            row.get::<_, i64>(0)
-        })?
+        checked_revision(&db, expected)?
     };
     let result = match request.operation {
         Create { .. } | CopySdkV5 { .. } => Value::Null,
@@ -589,6 +632,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
                 &recipe_id,
                 "recipe",
                 json!({"recipe_id":recipe_id,"pipeline":pipeline,"source_policies":source_policies}),
+                expected,
             )?;
             Value::Null
         }
@@ -611,7 +655,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
                 copy_verified(&state.artifact, &object, &state.sha256, true)?;
                 metadata["state"] = json!({"codec":state.codec,"sha256":state.sha256});
             }
-            revision = insert(&mut db, &artifact_id, "external", metadata)?;
+            revision = insert(&mut db, &artifact_id, "external", metadata, expected)?;
             Value::Null
         }
         Backup { destination } => {
@@ -623,7 +667,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             snapshot_origin,
         } => {
             let (committed, receipt) =
-                experiment::import(&mut db, root, &artifact, snapshot_origin)?;
+                experiment::import(&mut db, root, &artifact, snapshot_origin, expected)?;
             revision = committed;
             receipt
         }
@@ -633,8 +677,15 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             requirements,
             inventories,
         } => {
-            let (committed, entry) =
-                training::import(&mut db, root, &outcome, &package, requirements, inventories)?;
+            let (committed, entry) = training::import(
+                &mut db,
+                root,
+                &outcome,
+                &package,
+                requirements,
+                inventories,
+                expected,
+            )?;
             revision = committed;
             entry
         }
@@ -667,7 +718,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             recipe_id,
             artifact,
         } => {
-            revision = append(&mut db, root, &run_id, &recipe_id, &artifact)?;
+            revision = append(&mut db, root, &run_id, &recipe_id, &artifact, expected)?;
             Value::Null
         }
         List {} => serde_json::to_value(list(&db)?)?,
@@ -741,6 +792,57 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revision_precondition_guards_snapshots_and_retries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let call = |op: Value, expected: Value| {
+            let request = json!({"schema":SCHEMA,"operation":op,"expected_revision":expected});
+            execute(&root, &request.to_string(), None)
+        };
+        let create = json!({"name":"create","project_id":"test"});
+        let copy = json!({"name":"copy_sdk_v5","source":"absent","project_id":"test"});
+        for op in [create.clone(), copy] {
+            assert_eq!(
+                call(op, json!(0)).unwrap_err().to_string(),
+                "revision_not_applicable"
+            );
+            assert!(!root.exists());
+        }
+        execute(
+            &root,
+            &json!({"schema":SCHEMA,"operation":create}).to_string(),
+            None,
+        )
+        .unwrap();
+        let list = json!({"name":"list"});
+        for invalid in [Value::Null, json!(false), json!("0"), json!(-1), json!(0.5)] {
+            assert!(call(list.clone(), invalid).is_err());
+        }
+        assert_eq!(call(list.clone(), json!(0)).unwrap()["revision"], 0);
+        let register = |id| {
+            json!({"name":"register","artifact_id":id,"controller":"custom",
+                "requirements":[{"runtime":"r","node":"fit","lock_sha256":"a".repeat(64)}]})
+        };
+        let first = call(register("one"), json!(0)).unwrap();
+        assert_eq!(first["revision"], 1);
+        let backup = temp.path().join("stale");
+        for op in [
+            list,
+            register("one"),
+            json!({"name":"backup","destination":backup}),
+        ] {
+            assert_eq!(
+                call(op, json!(0)).unwrap_err().to_string(),
+                "revision_conflict"
+            );
+        }
+        assert!(!backup.exists());
+        assert_eq!(call(register("two"), json!(1)).unwrap()["revision"], 2);
+        // A retry against the current catalog still returns the original entry revision.
+        assert_eq!(call(register("one"), json!(2)).unwrap(), first);
+    }
 
     #[test]
     fn inert_catalog_refuses_unknown_versions_local_fields_and_mutations() {

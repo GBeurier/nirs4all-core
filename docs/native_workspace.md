@@ -60,7 +60,7 @@ Run `nirs4all-core-archive workspace --workspace DIR --input request.json`.
 An optional `--output` names a new file. A successful response contains
 `schema`, stable `workspace_id`, `project_id`, integer `revision` and `result`.
 Failure returns a nonzero exit and a diagnostic on stderr. A missing reply
-does not establish rollback. Retry the identical append or list the catalog.
+does not establish rollback. List the catalog before deciding whether to retry.
 
 ```json
 {"schema":"nirs4all.native-workspace.v1","read_only":true,"operation":{"name":"list"}}
@@ -92,6 +92,38 @@ the original revision. A different entry at that ID fails with
 `identity_conflict`. Reusing a different run's export fails with
 `run_identity_mismatch`. Reads use a read-only SQLite connection.
 `read_only` additionally rejects mutation before opening a directory.
+
+### Require a catalog revision
+
+To act on the history you inspected, take `revision` from `list` and pass
+it as the optional top-level `expected_revision` on the same workspace.
+Use a nonnegative integer. Omit the field for unconditional access. A
+JSON null is invalid. Both `create` and `copy_sdk_v5` reject a precondition
+with `revision_not_applicable` because they create a project.
+
+```json
+{"schema":"nirs4all.native-workspace.v1","expected_revision":2,"operation":{"name":"query","run_id":"batch.1"}}
+```
+
+In Python pass `expected_revision=view["revision"]` to `native_workspace`.
+In R add `fields$expected_revision <- view$revision` to the named list.
+In Octave set `fields.expected_revision = view.revision`. The clients
+move this field to the request root. Use an exactly representable integer
+in the host language.
+
+Reads check their pinned snapshot before performing the operation, including
+before creating any export, restore or backup destination. Writers validate
+and stage objects first, then compare the revision inside the short SQLite
+write transaction before inserting any rows or accepting an identical retry.
+A mismatch returns `revision_conflict` with no catalog change. Staging can
+leave unreferenced objects. Core never retries a conflict automatically.
+
+After a conflict or missing reply, list the catalog again and check whether
+the intended entry is already present. If the change is still appropriate,
+retry with the newly observed revision. An identical write returns the
+original entry revision, which may be older than the current catalog.
+An experiment import can publish multiple entries at once. Always read
+the current revision instead of inferring it by adding one.
 
 The SQLite catalog indexes immutable files under `objects/`. Publication
 flushes the validated bytes and directory before committing the reference.
@@ -309,7 +341,8 @@ Core does no joining, aggregation, ranking or selection.
 
 Pass the cursor back unchanged with the same run order and filters.
 The page size may change. A different catalog revision returns
-`stale_prediction_cursor`. Restart from the first page to read one
+`stale_prediction_cursor` unless an explicit `expected_revision` check
+already failed with `revision_conflict`. Restart from the first page to read one
 consistent revision. A different workspace, selection or altered
 position fails cursor validation.
 

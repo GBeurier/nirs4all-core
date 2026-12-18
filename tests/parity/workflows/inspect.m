@@ -4,8 +4,14 @@ assert(system('command -v python || command -v python3') ~= 0);
 [view, raw] = nirs4all.nativeWorkspace('moved', 'list', struct(), 'readOnly', true);
 assert(view.revision == 4 && numel(view.result.runs) == 2);
 assert(numel(view.result.unavailable.missing) == 2);
+try
+    nirs4all.nativeWorkspace('moved', 'list', struct('expected_revision', view.revision - 1));
+    error('Unexpected stale read');
+catch failure
+    assert(~isempty(strfind(failure.message, 'revision_conflict')));
+end
 state = nirs4all.nativeWorkspace('moved', 'export_state', ...
-    struct('artifact_id','custom','destination','extracted.bin'), 'readOnly', true);
+    struct('artifact_id','custom','destination','extracted.bin','expected_revision',view.revision), 'readOnly', true);
 assert(strcmp(state.result.codec, 'future.v3'));
 selected = nirs4all.nativeWorkspace('moved', 'export_run', ...
     struct('run_id','run:r','destination','selected.json'), 'readOnly', true);

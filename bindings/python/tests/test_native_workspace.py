@@ -7,6 +7,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from nirs4all_core import native_workspace, run_multimodal
@@ -30,7 +31,12 @@ def test_native_workspace_history(tmp_path):
     request = {"recipe_id": "one", "artifact": str(path), "run_id": run_id}
     with pytest.raises(RuntimeError, match="read_only"):
         native_workspace(root, "append", read_only=True, **request)
-    assert native_workspace(root, "append", **request)["revision"] == 2
+    with pytest.raises(RuntimeError, match="revision_conflict"):
+        native_workspace(root, "append", expected_revision=0, **request)
+    assert (
+        native_workspace(root, "append", expected_revision=1, **request)["revision"]
+        == 2
+    )
     original = native_workspace(root, "query", run_id=run_id)["result"]
     with pytest.raises(RuntimeError, match="unsupported_prediction_profile"):
         native_workspace(root, "query_predictions", run_ids=[run_id], limit=1)
@@ -44,6 +50,10 @@ def test_native_workspace_history(tmp_path):
     bad.write_text(json.dumps(altered))
     with pytest.raises(RuntimeError, match="invalid_artifact"):
         native_workspace(root, "append", **(request | {"artifact": str(bad)}))
+    with pytest.raises(RuntimeError, match="revision_conflict"):
+        native_workspace(
+            root, "save_recipe", expected_revision=1, recipe_id="two", **fields
+        )
     native_workspace(root, "save_recipe", recipe_id="two", **fields)
     with pytest.raises(RuntimeError, match="identity_conflict"):
         native_workspace(root, "append", **(request | {"recipe_id": "two"}))
@@ -53,8 +63,24 @@ def test_native_workspace_history(tmp_path):
     assert view["revision"] == 3 and len(view["result"]["runs"]) == 1
     entry = view["result"]["runs"][0]
     selected = tmp_path / "selected.json"
+    with pytest.raises(RuntimeError, match="revision_conflict"):
+        native_workspace(root, "list", expected_revision=2, read_only=True)
+    with pytest.raises(RuntimeError, match="revision_conflict"):
+        native_workspace(
+            root,
+            "export_run",
+            run_id=run_id,
+            destination=str(selected),
+            expected_revision=2,
+        )
+    assert not selected.exists()
     receipt = native_workspace(
-        root, "export_run", run_id=run_id, destination=str(selected), read_only=True
+        root,
+        "export_run",
+        run_id=run_id,
+        destination=str(selected),
+        expected_revision=view["revision"],
+        read_only=True,
     )
     assert receipt["result"] == entry
     assert selected.read_bytes() == path.read_bytes()
@@ -79,6 +105,56 @@ def test_native_workspace_history(tmp_path):
     assert not (tmp_path / "bad-export").exists()
     with pytest.raises(RuntimeError, match="object_integrity"):
         native_workspace(root, "query", run_id=run_id)
+
+
+def test_two_writers_compare_revision_after_staging(tmp_path):
+    root = tmp_path / "project"
+    native_workspace(root, "create", project_id="test")
+    requirement = {"runtime": "r", "node": "fit", "lock_sha256": "a" * 64}
+    states = {}
+    for name in ("left", "right"):
+        source = tmp_path / name
+        source.write_bytes(name.encode())
+        states[name] = {
+            "artifact": str(source),
+            "codec": "test",
+            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        }
+
+    # Hold the writer slot until both CLI processes have staged distinct bytes.
+    # Any pre-staging comparison alone would let both requests through.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with sqlite3.connect(root / "catalog.sqlite") as db:
+            db.execute("BEGIN IMMEDIATE")
+            writers = {
+                name: pool.submit(
+                    native_workspace,
+                    root,
+                    "register",
+                    expected_revision=0,
+                    artifact_id=name,
+                    controller="custom",
+                    requirements=[requirement],
+                    state=state,
+                )
+                for name, state in states.items()
+            }
+            deadline = time.monotonic() + 10
+            while not all(
+                (root / "objects" / state["sha256"]).exists()
+                for state in states.values()
+            ):
+                assert not any(writer.done() for writer in writers.values())
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        db.close()
+    view = native_workspace(root, "list", expected_revision=1)
+    [entry] = view["result"]["unavailable"]
+    winner = writers.pop(entry["artifact_id"])
+    assert winner.result()["revision"] == 1
+    [loser] = writers.values()
+    with pytest.raises(RuntimeError, match="revision_conflict"):
+        loser.result()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process group interruption")
@@ -335,9 +411,14 @@ def test_snapshot_identity_conflict_rolls_back_new_run(tmp_path):
         }
         request = {"artifact": str(artifact), "snapshot_origin": origin}
         if index == 1:
-            native_workspace(root, "import_experiment", **request)
+            native_workspace(root, "import_experiment", expected_revision=0, **request)
             before = native_workspace(root, "list")
+            assert before["revision"] == 2
         else:
+            with pytest.raises(RuntimeError, match="revision_conflict"):
+                native_workspace(
+                    root, "import_experiment", expected_revision=1, **request
+                )
             with pytest.raises(RuntimeError, match="identity_conflict"):
                 native_workspace(root, "import_experiment", **request)
             assert native_workspace(root, "list") == before
