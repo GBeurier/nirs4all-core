@@ -1,10 +1,10 @@
 //! Explicit, read-only measurement of host-selected local components.
 //! Paths never come from the catalog and no executable is invoked.
-use super::{digest, identifier, Requirement, Result};
-use serde::Deserialize;
+use super::{digest, identifier, is_digest, Requirement, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -64,40 +64,98 @@ fn fingerprint(path: &Path) -> Result<String> {
     Ok(format!("{:x}", measure(path)?))
 }
 
+const SCHEMA: &str = "nirs4all.local-inventory.v1";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Inventory {
+    lock: Lock,
+    lock_sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Lock {
+    schema: String,
+    os: String,
+    arch: String,
+    runtime: String,
+    executable: String,
+    components: BTreeMap<String, String>,
+}
+
+fn lock_digest(lock: &Lock) -> Result<String> {
+    let mut value = serde_json::to_value(lock)?;
+    // The digest must be independent of serde_json feature unification.
+    value.sort_all_objects();
+    Ok(digest(&serde_json::to_vec(&value)?))
+}
+
+/// Keep exactly one path-free inventory per declared runtime and digest.
+/// Inspection must work on a machine with a different OS and architecture.
+pub(super) fn retain(
+    requirements: &[Requirement],
+    mut inventories: Vec<Inventory>,
+) -> Result<Value> {
+    let mut wanted: BTreeSet<_> = requirements
+        .iter()
+        .map(|r| (r.runtime.clone(), r.lock_sha256.clone()))
+        .collect();
+    if wanted.len() != inventories.len() {
+        return Err("runtime_installation_coverage".into());
+    }
+    for inventory in &inventories {
+        let lock = &inventory.lock;
+        identifier(&lock.os)?;
+        identifier(&lock.arch)?;
+        if lock.schema != SCHEMA
+            || !is_digest(&lock.executable)
+            || lock.components.is_empty()
+            || lock
+                .components
+                .iter()
+                .any(|(id, hash)| identifier(id).is_err() || !is_digest(hash))
+            || inventory.lock_sha256 != lock_digest(lock)?
+            || !wanted.remove(&(lock.runtime.clone(), inventory.lock_sha256.clone()))
+        {
+            return Err("runtime_inventory_mismatch".into());
+        }
+    }
+    inventories.sort_by(|a, b| a.lock_sha256.cmp(&b.lock_sha256));
+    Ok(serde_json::to_value(inventories)?)
+}
+
 impl Installation {
     pub(super) fn inventory(self) -> Result<Value> {
-        let (lock, hash) = self.measure_lock()?;
-        Ok(json!({"lock":lock, "lock_sha256":hash}))
+        let lock = self.measure_lock()?;
+        let lock_sha256 = lock_digest(&lock)?;
+        Ok(serde_json::to_value(Inventory { lock, lock_sha256 })?)
     }
 
-    fn measure_lock(&self) -> Result<(Value, String)> {
+    fn measure_lock(self) -> Result<Lock> {
         identifier(&self.runtime)?;
         let executable = local_root(&self.executable)?;
         if !executable.is_file() || self.components.is_empty() {
             return Err("incomplete_runtime_installation".into());
         }
         let mut components = BTreeMap::new();
-        for component in &self.components {
+        for component in self.components {
             identifier(&component.id)?;
             if components
-                .insert(&component.id, fingerprint(&local_root(&component.path)?)?)
+                .insert(component.id, fingerprint(&local_root(&component.path)?)?)
                 .is_some()
             {
                 return Err("duplicate_runtime_component".into());
             }
         }
-        let mut lock = json!({
-            "schema": "nirs4all.local-inventory.v1",
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "runtime": self.runtime,
-            "executable": fingerprint(&executable)?,
-            "components": components,
-        });
-        // The digest must be independent of serde_json feature unification.
-        lock.sort_all_objects();
-        let hash = digest(&serde_json::to_vec(&lock)?);
-        Ok((lock, hash))
+        Ok(Lock {
+            schema: SCHEMA.into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            runtime: self.runtime,
+            executable: fingerprint(&executable)?,
+            components,
+        })
     }
 }
 
@@ -129,9 +187,10 @@ pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<
     }
     let mut installation_indices = BTreeMap::new();
     for (index, installation) in installations.into_iter().enumerate() {
-        let (_, hash) = installation.measure_lock()?;
+        let lock = installation.measure_lock()?;
+        let hash = lock_digest(&lock)?;
         let nodes = wanted
-            .remove(&(installation.runtime, hash))
+            .remove(&(lock.runtime, hash))
             .ok_or("runtime_inventory_mismatch")?;
         for node in nodes {
             installation_indices.insert(node, index);

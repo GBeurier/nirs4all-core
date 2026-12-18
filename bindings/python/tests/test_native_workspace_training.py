@@ -36,10 +36,10 @@ def test_training_installations(tmp_path: Path) -> None:
         assert str(tmp_path) not in json.dumps(result)
         canonical = json.dumps(result["lock"], sort_keys=True, separators=(",", ":"))
         assert result["lock_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
-        return result["lock_sha256"]
+        return result
 
-    model_lock = measure(model_spec)
-    transform_lock = measure(transform_spec)
+    model = measure(model_spec)
+    transform = measure(transform_spec)
     pair = (
         Path(__file__).resolve().parents[2]
         / "rust/nirs4all/tests/fixtures/methods/multi_output_target_claims/explain"
@@ -47,18 +47,33 @@ def test_training_installations(tmp_path: Path) -> None:
     requirements = [
         {"node": node, "runtime": "example", "lock_sha256": lock}
         for node, lock in (
-            ("model:base", model_lock),
-            ("model:second", model_lock),
-            ("transform:snv", transform_lock),
+            ("model:base", model["lock_sha256"]),
+            ("model:second", model["lock_sha256"]),
+            ("transform:snv", transform["lock_sha256"]),
         )
     ]
-    reply = native_workspace(
-        project,
-        "import_training",
-        outcome=str(pair / "outcome.json"),
-        package=str(pair / "package.json"),
-        requirements=requirements,
-    )
+
+    def retain(*inventories):
+        return native_workspace(
+            project,
+            "import_training",
+            outcome=str(pair / "outcome.json"),
+            package=str(pair / "package.json"),
+            requirements=requirements,
+            inventories=list(inventories),
+        )
+
+    with pytest.raises(RuntimeError, match="runtime_installation_coverage"):
+        retain(model)
+    with pytest.raises(RuntimeError, match="runtime_inventory_mismatch"):
+        retain(model, model)
+    changed = {**model, "lock": {**model["lock"], "arch": "changed"}}
+    with pytest.raises(RuntimeError, match="runtime_inventory_mismatch"):
+        retain(changed, transform)
+    with pytest.raises(RuntimeError, match="unknown field"):
+        retain({**model, "path": str(executable)}, transform)
+    reply = retain(model, transform)
+    assert retain(transform, model) == reply
     entry = reply["result"]
     assert reply["revision"] == 1
 
@@ -90,6 +105,13 @@ def test_training_installations(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="runtime_inventory_mismatch"):
         verify(model_spec, transform_spec)
     executable.unlink()
+    backup = tmp_path / "copy"
+    native_workspace(project, "backup", destination=str(backup), read_only=True)
+    view = native_workspace(backup, "list", read_only=True)
+    assert view["result"]["runs"] == [entry]
+    assert entry["inventories"] == sorted(
+        [model, transform], key=lambda item: item["lock_sha256"]
+    )
     view = native_workspace(project, "query", run_id=entry["run_id"], read_only=True)
     assert view["revision"] == 1
     assert (

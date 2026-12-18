@@ -74,7 +74,7 @@ does not establish rollback. Retry the identical append or list the catalog.
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
-| import_training | `outcome`, `package` and `requirements`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
+| import_training | `outcome`, `package` and `requirements`, optional `inventories`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
 | verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
@@ -186,8 +186,13 @@ python_lock_sha256 = inventory["lock_sha256"]
 Measure the R installation separately and supply the two digests to
 `import_training` above. A host without an existing project can run
 `nirs4all-core-archive runtime-inventory --input spec.json` with the
-installation object alone. Keep the returned inventory with local
-provisioning records. The workspace stores the digest and runtime name.
+installation object alone. To retain the exact locks for offline inspection, pass the complete
+results as `inventories=[python_inventory, r_inventory]` in the same
+`import_training` request. Core checks schema, component IDs, digests and
+coverage before publication. The catalog and backup preserve these
+inventories in digest order. Omit the field for external lock references
+or older runs that only declare requirements. The original entry is
+immutable. No installation paths are stored.
 
 ```python
 checked = native_workspace("fruit", "verify_installations", read_only=True,

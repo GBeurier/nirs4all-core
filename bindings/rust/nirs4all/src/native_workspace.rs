@@ -64,6 +64,7 @@ enum Operation {
         outcome: PathBuf,
         package: PathBuf,
         requirements: Vec<Requirement>,
+        inventories: Option<Vec<installation::Inventory>>,
     },
     RuntimeInventory {
         installation: installation::Installation,
@@ -630,9 +631,10 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             outcome,
             package,
             requirements,
+            inventories,
         } => {
             let (committed, entry) =
-                training::import(&mut db, root, &outcome, &package, requirements)?;
+                training::import(&mut db, root, &outcome, &package, requirements, inventories)?;
             revision = committed;
             entry
         }

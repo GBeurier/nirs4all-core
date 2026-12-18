@@ -14,9 +14,13 @@ pub(super) fn import(
     outcome: &Path,
     package: &Path,
     mut requirements: Vec<Requirement>,
+    inventories: Option<Vec<super::installation::Inventory>>,
 ) -> Result<(i64, Value)> {
     requirements.sort_by(|a, b| a.node.cmp(&b.node));
     let nodes = requirement_nodes(&requirements)?;
+    let inventories = inventories
+        .map(|items| super::installation::retain(&requirements, items))
+        .transpose()?;
     regular_file(outcome)?;
     regular_file(package)?;
     let proofs = dag_ml_core::build_training_artifact_facets_from_bytes(
@@ -65,7 +69,7 @@ pub(super) fn import(
         publish(root, proof.original_bytes(), proof.raw_sha256())?;
         members[name] = json!({"sha256":proof.raw_sha256(), "content_type":proof.content_type()});
     }
-    let entry = json!({
+    let mut entry = json!({
         "run_id": run_id, "profile": PROFILE, "sha256": model.raw_sha256(),
         "members": members, "outcome_id": outcome.outcome_id,
         "package_id": package.package_id, "package_fingerprint": package.package_fingerprint,
@@ -76,6 +80,9 @@ pub(super) fn import(
         "predictor_node_ids": package.predictor_node_ids, "controllers": controllers,
         "requirements": requirements, "prediction": "unavailable_controller"
     });
+    if let Some(items) = inventories {
+        entry["inventories"] = items;
+    }
     let revision = insert(db, run_id, "run", entry.clone())?;
     Ok((revision, entry))
 }
