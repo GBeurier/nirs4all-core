@@ -49,7 +49,7 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     python = Path(sys.executable).resolve()
     wheel = make_wheel(tmp_path)
     lock = {
-        "schema": "nirs4all.python-wheels.v1",
+        "schema": "nirs4all.python-wheels.v2",
         "python_sha256": sha(python),
         "uv_sha256": sha(Path(UV)),
         "packages": {"local-probe": {"version": "1.0.0", "sha256": sha(wheel)}},
@@ -58,7 +58,7 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     request = tmp_path / "lock.json"
     request.write_text(json.dumps(lock))
 
-    def prepare(root, refusal=None, *, restore=None):
+    def prepare(root, refusal=None, *, restore=None, wheelhouse=tmp_path):
         result = subprocess.run(
             [
                 CLI,
@@ -68,7 +68,7 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
                 "--destination",
                 root,
                 "--wheelhouse",
-                tmp_path,
+                wheelhouse,
                 "--uv",
                 UV,
                 "--python",
@@ -142,7 +142,11 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     assert saved["lock_sha256"] == expected
     request.write_text(json.dumps(saved["resolution"]["spec"]))
     prepare(other, "runtime_inventory_mismatch", restore="a" * 64)
-    restored = prepare(other, restore=saved["lock_sha256"])
+    moved = other / "moved wheelhouse"
+    moved.mkdir()
+    shutil.copyfile(wheel, moved / wheel.name)
+    os.utime(moved / wheel.name, (1, 1))
+    restored = prepare(other, restore=saved["lock_sha256"], wheelhouse=moved)
     verified = native_workspace(
         backup,
         "verify_installations",
@@ -154,6 +158,11 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     assert restored["installation"] != a["installation"]
     assert restored["inventory"] == a["inventory"]
     site = Path(a["installation"]["components"][0]["path"])
+    assert not list(site.glob("*.dist-info/uv_cache.json"))
+    # The original profile remains explicitly readable and preparable.
+    request.write_text(json.dumps({**lock, "schema": "nirs4all.python-wheels.v1"}))
+    assert prepare(tmp_path)["resolution_sha256"] != a["resolution_sha256"]
+    request.write_text(json.dumps(lock))
     (site / "local_probe.py").write_text("raise AssertionError()")
     prepare(tmp_path, "runtime_inventory_mismatch")
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -191,3 +200,80 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     lock["schema"] = "unknown"
     request.write_text(json.dumps(lock))
     prepare(tmp_path, "unsupported_python_lock")
+
+
+def test_resolve_offline_python_requirements(tmp_path: Path) -> None:
+    """Resolve transitive dependencies without installing or importing the wheels."""
+    assert CLI and UV
+    python = Path(sys.executable).resolve()
+    wheel = make_wheel(tmp_path)
+    marker = tmp_path / "imported"
+    meta = tmp_path / "client-2.0-py3-none-any.whl"
+    with zipfile.ZipFile(meta, "w") as archive:
+        archive.writestr("client.py", f"open({str(marker)!r}, 'w').close()\n")
+        archive.writestr(
+            "client-2.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: client\nVersion: 2.0\n"
+            "Requires-Dist: local-probe>=1\n",
+        )
+        archive.writestr(
+            "client-2.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        archive.writestr(
+            "client-2.0.dist-info/RECORD",
+            "".join(f"{key},,\n" for key in archive.namelist())
+            + "client-2.0.dist-info/RECORD,,\n",
+        )
+    request = {
+        "schema": "nirs4all.python-requirements.v1",
+        "python_sha256": sha(python),
+        "uv_sha256": sha(Path(UV)),
+        "packages": {"client": ">=1.5,<3"},
+        "imports": ["client"],
+    }
+    path = tmp_path / "request.json"
+
+    def resolve(**changes):
+        path.write_text(json.dumps({**request, **changes}))
+        return subprocess.run(
+            [
+                CLI,
+                "runtime-resolve-python",
+                "--input",
+                path,
+                "--wheelhouse",
+                tmp_path,
+                "--uv",
+                UV,
+                "--python",
+                python,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = resolve()
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        **request,
+        "schema": "nirs4all.python-wheels.v2",
+        "packages": {
+            "client": {"version": "2.0", "sha256": sha(meta)},
+            "local-probe": {"version": "1.0.0", "sha256": sha(wheel)},
+        },
+    }
+    for changes, error in (
+        ({"schema": "unknown"}, "unsupported_python_requirements"),
+        ({"uv_sha256": "0" * 64}, "runtime_tool_mismatch"),
+        ({"packages": {}}, "incomplete_python_requirements"),
+        ({"packages": {"--index-url": ""}}, "invalid_python_requirement"),
+        ({"packages": {"client": " @ file:///client"}}, "invalid_python_requirement"),
+        ({"packages": {"client": ">=3"}}, "python_resolution_failed"),
+        ({"imports": ["../client"]}, "invalid_python_import"),
+    ):
+        result = resolve(**changes)
+        assert result.returncode and error in result.stderr, result.stderr
+        assert not result.stdout
+    assert not marker.exists()

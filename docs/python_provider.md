@@ -6,6 +6,40 @@ before invoking it. Use a private, existing cache directory for one trust
 domain and keep the approved inputs stable. Opening or inspecting a
 [workspace](native_workspace.md) never invokes the provider.
 
+## Resolve requirements offline
+
+If you have ranges, use the separate resolution command. It runs the
+approved uv and Python against a trusted local wheelhouse. It reads
+wheel metadata without importing the selected packages. For example,
+save the following as `requirements.json` with the actual tool digests.
+
+```json
+{
+  "schema": "nirs4all.python-requirements.v1",
+  "python_sha256": "<base interpreter digest>",
+  "uv_sha256": "<uv executable digest>",
+  "packages": {"local-probe": ">=1,<2"},
+  "imports": ["local_probe"]
+}
+```
+
+```sh
+nirs4all-core-archive runtime-resolve-python \
+  --input requirements.json --python "$PYTHON" --uv "$UV" \
+  --wheelhouse "$WHEELS" --output resolution.json
+```
+
+Use normalized distribution names. Each value is an empty string or a
+version constraint without whitespace. Paths, URLs, markers and extras
+in the request are unsupported. uv selects compatible wheels for the
+local interpreter, including transitive dependencies. Core requires
+one SHA-256 per pin. Keep separate wheelhouses for incompatible builds
+if the resolver returns multiple hashes. A missing dependency or
+unsatisfiable range fails resolution. Review the returned exact pins
+and hashes against trusted records before preparing them. Retain the
+approved result for restoration, since resolving again against a changed
+wheelhouse can select different versions.
+
 ## Supply an exact resolution
 
 Choose one target interpreter and platform. Collect all required binary
@@ -16,7 +50,7 @@ files. The package here is a stand-alone example.
 
 ```json
 {
-  "schema": "nirs4all.python-wheels.v1",
+  "schema": "nirs4all.python-wheels.v2",
   "python_sha256": "<base interpreter digest>",
   "uv_sha256": "<uv executable digest>",
   "packages": {
@@ -31,7 +65,7 @@ files. The package here is a stand-alone example.
 
 Use normalized distribution names, literal versions and one approved
 wheel per package. Include at least one import from the private site.
-Use modules that have a file inside that site. The provider does not
+Use modules that have a file inside that site. Preparation does not
 resolve ranges, contact an index, download Python or build from source.
 
 ```sh
@@ -48,6 +82,20 @@ An isolated Python process imports the approved probes with startup hooks
 and bytecode writes disabled. The provider clears inherited environment
 variables, sets a private working directory and disables CUDA visibility.
 Only use trusted code. Imported modules can access host files and networks.
+
+### Installation profiles
+
+The resolver produces `nirs4all.python-wheels.v2`. Core asks uv to omit
+installer metadata with `UV_NO_INSTALLER_METADATA=1`. With uv 0.10.4 this
+prevents the source wheel's modification time from entering
+`uv_cache.json` and its hash in `RECORD`. Keep the same approved uv binary.
+A host using a different build must qualify relocation independently.
+The inventory still measures every file in the installed site.
+
+The original `nirs4all.python-wheels.v1` profile retains uv's installer
+metadata. For those projects preserve the original wheel modification
+times as well as file contents. Changing profiles requires a new
+resolution and inventory. Core never silently changes an existing lock.
 
 ## Verify and restore
 

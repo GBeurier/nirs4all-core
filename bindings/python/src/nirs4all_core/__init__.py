@@ -39,7 +39,11 @@ from . import methods
 from ._native_pipeline import NativePipeline, run_pipeline
 from ._native_multimodal import NativeMultimodal, run_multimodal
 from ._native_workspace import native_workspace
-from ._runtime_provider import prepare_python_runtime, prepare_r_runtime
+from ._runtime_provider import (
+    prepare_python_runtime,
+    prepare_r_runtime,
+    resolve_python_runtime,
+)
 from ._multimodal import MultimodalPredictor
 from ._multimodal_archive import predict_multimodal_archive
 from ._n4a import (
@@ -182,6 +186,7 @@ __all__ = [
     "replay_methods_archive_v2_conformal_presentation_v2",
     "replay_methods_archive_v3",
     "require_upstream",
+    "resolve_python_runtime",
     "resume_tuning",
     "retrain",
     "retrain_n4a_native",

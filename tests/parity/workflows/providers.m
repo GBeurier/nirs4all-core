@@ -9,6 +9,12 @@ for runtime = {'python', 'r'}
         args = {getenv('NIRS4ALL_R_BUNDLE')};
     end
     lock = fileread(getenv(['NIRS4ALL_' upper(name) '_LOCK']));
+    if strcmp(name, 'python')
+        [~, resolved] = nirs4all.resolvePythonRuntime(fileread('requirements.json'), args{:});
+        assert(isequal(jsondecode(resolved, 'makeValidName', false), ...
+                       jsondecode(fileread('approved.json'), 'makeValidName', false)));
+        lock = resolved;
+    end
     second = provider(lock, 'second', args{:});
     assert(second.reused);
     try

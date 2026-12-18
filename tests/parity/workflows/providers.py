@@ -1,4 +1,4 @@
-"""One offline preparation and restoration scenario for three installed hosts."""
+"""One offline resolution, preparation and restoration scenario for three installed hosts."""
 
 import json
 import os
@@ -29,6 +29,21 @@ def python_client():
         ("r", core.prepare_r_runtime, {"bundle": env["NIRS4ALL_R_BUNDLE"]}),
     ]:
         lock = json.loads(Path(env[f"NIRS4ALL_{name.upper()}_LOCK"]).read_bytes())
+        if name == "python":
+            lock["schema"] = "nirs4all.python-wheels.v2"
+            Path("approved.json").write_text(json.dumps(lock))
+            requirements = {
+                **lock,
+                "schema": "nirs4all.python-requirements.v1",
+                "packages": {
+                    package: "==" + wheel["version"]
+                    for package, wheel in lock["packages"].items()
+                },
+            }
+            Path("requirements.json").write_text(json.dumps(requirements))
+            resolved = core.resolve_python_runtime(requirements, **options)
+            assert resolved == lock
+            lock = resolved
         reply = provider(lock, destination=Path("first"), **options)
         assert not reply["reused"]
         Path(f"first-{name}.json").write_text(json.dumps(reply))

@@ -1,4 +1,4 @@
-"""Explicit offline preparation of trusted local runtimes."""
+"""Explicit offline resolution and preparation of trusted local runtimes."""
 
 from __future__ import annotations
 
@@ -6,6 +6,30 @@ from pathlib import Path
 from typing import Any
 
 from ._workflow import _invoke
+
+
+def resolve_python_runtime(
+    requirements: dict[str, Any],
+    *,
+    python: str | Path,
+    uv: str | Path,
+    wheelhouse: str | Path,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve a POSIX Python wheel lock offline for review before preparation.
+
+    Core uses the approved Python and uv executables and local wheelhouse
+    with a ``nirs4all.python-requirements.v1`` request. Returns a
+    ``nirs4all.python-wheels.v2`` lock without importing the selected wheels.
+    """
+    return _invoke(
+        cli,
+        "runtime-resolve-python",
+        requirements,
+        python=python,
+        uv=uv,
+        wheelhouse=wheelhouse,
+    )
 
 
 def prepare_python_runtime(
@@ -21,7 +45,8 @@ def prepare_python_runtime(
     """Prepare a trusted POSIX Python environment under an existing cache directory.
 
     Core uses the supplied Python and uv executables, local wheels and
-    ``nirs4all.python-wheels.v1`` lock. Preparation executes the import probes.
+    ``nirs4all.python-wheels.v2`` or original v1 lock. Preparation executes the
+    import probes.
     For recovery, supply the previous response's ``inventory["lock_sha256"]``.
     Returns the resolution digest, installation, inventory and reuse flag.
     """
