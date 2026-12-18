@@ -48,7 +48,9 @@ fi
 find "$tmp_dir/nirs4all" -type f -exec touch -d "@$source_date_epoch" {} +
 (
   cd "$tmp_dir"
-  find nirs4all -type f -print | LC_ALL=C sort | TZ=UTC zip -q -X "$tmp_dir/$archive" -@
+  # Shared workflow tests may have been run with a different Python build.
+  find nirs4all -type d \( -name __pycache__ -o -name '.*_cache' \) -prune -o \
+    -type f ! -name '*.py[co]' -print | LC_ALL=C sort | TZ=UTC zip -q -X "$tmp_dir/$archive" -@
 )
 mv "$tmp_dir/$archive" "$archive_path"
 echo "$archive_path"
