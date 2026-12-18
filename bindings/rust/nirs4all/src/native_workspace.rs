@@ -55,6 +55,9 @@ enum Operation {
         #[serde(default)]
         metadata_only_ids: Vec<String>,
     },
+    VerifySdkV5 {
+        source: PathBuf,
+    },
     RestoreSdkV5 {
         destination: PathBuf,
     },
@@ -586,6 +589,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             | VerifyInstallations { .. }
             | Predict { .. }
             | Backup { .. }
+            | VerifySdkV5 { .. }
             | RestoreSdkV5 { .. }
             | ExportRun { .. }
             | ExportTraining { .. }
@@ -634,6 +638,12 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
     };
     let result = match request.operation {
         Create { .. } | CopySdkV5 { .. } => Value::Null,
+        VerifySdkV5 { source } => {
+            let entry = lookup(&db, "sdk/store", "sdk_store")?;
+            drop(db);
+            sdk_v5::verify(root, &entry, &source)?;
+            entry
+        }
         RestoreSdkV5 { destination } => {
             let entry = lookup(&db, "sdk/store", "sdk_store")?;
             drop(db);

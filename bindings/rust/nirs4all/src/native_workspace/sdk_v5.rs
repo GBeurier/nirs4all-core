@@ -4,6 +4,7 @@
 use super::{identifier, insert_entry, Result};
 use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -50,7 +51,8 @@ fn retain(file: &Path, objects: &Path) -> Result<String> {
     Ok(hash)
 }
 
-fn sidecars(source: &Path, objects: &Path, files: &mut Files) -> Result<()> {
+fn sidecars(source: &Path, read: impl Fn(&Path) -> Result<String>) -> Result<Files> {
+    let mut files = Files::new();
     let mut pending = vec![source.to_path_buf()];
     while let Some(dir) = pending.pop() {
         for child in fs::read_dir(&dir)? {
@@ -80,11 +82,11 @@ fn sidecars(source: &Path, objects: &Path, files: &mut Files) -> Result<()> {
                 pending.push(path);
             } else {
                 member(name)?;
-                files.insert(name.to_string(), retain(&path, objects)?);
+                files.insert(name.to_string(), read(&path)?);
             }
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 fn project_chains(
@@ -163,22 +165,20 @@ fn database_files(source: &Path) -> Result<BTreeMap<&'static str, (u64, std::tim
     Ok(files)
 }
 
-pub(super) fn capture(
-    db: &mut Connection,
-    stage: &Path,
+fn snapshot(
     source: &Path,
-    declarations: &[String],
-) -> Result<i64> {
+    scratch: &Path,
+    read: impl Fn(&Path) -> Result<String>,
+) -> Result<(Connection, Files)> {
     // This is an offline copy. Even a read-only SQLite connection may create
     // WAL and shared-memory files, so only open the private working copy.
-    let scratch = tempfile::tempdir_in(stage)?;
     let original = database_files(source)?;
     for name in original.keys() {
         let mut input = fs::File::open(source.join(name))?;
-        let mut dest = fs::File::create_new(scratch.path().join(name))?;
+        let mut dest = fs::File::create_new(scratch.join(name))?;
         std::io::copy(&mut input, &mut dest)?;
     }
-    let path = scratch.path().join(STORE);
+    let path = scratch.join(STORE);
     let snapshot = Connection::open(&path)?;
     if snapshot.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 5 {
         return Err("unsupported_sdk_version".into());
@@ -195,12 +195,53 @@ pub(super) fn capture(
     {
         return Err("invalid_sdk_database".into());
     }
-    let objects = stage.join("objects");
-    let mut files = Files::new();
-    sidecars(source, &objects, &mut files)?;
+    let files = sidecars(source, read)?;
     if database_files(source)? != original {
         return Err("sdk_source_changed".into());
     }
+    Ok((snapshot, files))
+}
+
+fn file_digest(path: &Path) -> Result<String> {
+    let mut hash = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Compare the complete checkpointed database and all opaque sidecars.
+/// No second copy of the sidecar trees or host state decoder is needed.
+pub(super) fn verify(root: &Path, entry: &Value, source: &Path) -> Result<()> {
+    let expected = inventory(root, entry)?;
+    let scratch = tempfile::tempdir()?;
+    let (db, mut actual) = snapshot(source, scratch.path(), file_digest)?;
+    drop(db);
+    actual.insert(STORE.to_owned(), file_digest(&scratch.path().join(STORE))?);
+    if actual.get(STORE) != expected.get(STORE) {
+        return Err("sdk_database_mismatch".into());
+    }
+    if actual != expected {
+        return Err("sdk_sidecar_mismatch".into());
+    }
+    for hash in expected.values().collect::<BTreeSet<_>>() {
+        let path = root.join("objects").join(hash);
+        crate::results::regular_file(&path)?;
+        if file_digest(&path)? != *hash {
+            return Err("object_integrity".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn capture(
+    db: &mut Connection,
+    stage: &Path,
+    source: &Path,
+    declarations: &[String],
+) -> Result<i64> {
+    let scratch = tempfile::tempdir_in(stage)?;
+    let path = scratch.path().join(STORE);
+    let objects = stage.join("objects");
+    let (snapshot, mut files) = snapshot(source, scratch.path(), |file| retain(file, &objects))?;
     let declared: BTreeSet<_> = declarations.iter().collect();
     if !declared.is_empty() {
         let mut lookup = snapshot.prepare("SELECT 1 FROM predictions WHERE prediction_id=?1")?;

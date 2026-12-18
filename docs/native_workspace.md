@@ -70,6 +70,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | --- | --- |
 | create | `project_id`. Requires an absent directory under an existing parent. Starts at revision zero. |
 | copy_sdk_v5 | `project_id`, `source`. Create a new project from a private, offline SDK Store v5 directory. |
+| verify_sdk_v5 | `source`. Check an offline original or restored directory against the retained snapshot. |
 | restore_sdk_v5 | `destination`. Extract the original SDK store snapshot to a new directory. |
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
@@ -505,16 +506,26 @@ The original database can contain local paths, configuration and logs.
 from nirs4all_core import native_workspace
 
 native_workspace("comparison", "copy_sdk_v5", project_id="pilot", source="sdk-store")
+native_workspace("comparison", "verify_sdk_v5", source="sdk-store", read_only=True)
 view = native_workspace("comparison", "list", read_only=True)["result"]
 for attempt in view.get("sdk_attempts", []):
     print(attempt["sdk_run_id"], attempt["sdk_project_id"], attempt["status"])
 native_workspace("comparison", "backup", destination="saved-copy", read_only=True)
 native_workspace("saved-copy", "restore_sdk_v5", destination="restored-sdk", read_only=True)
+native_workspace("saved-copy", "verify_sdk_v5", source="restored-sdk", read_only=True)
 ```
 
 Core opens SQLite only on a temporary copy. It includes committed WAL
 pages, checks SQLite integrity and foreign keys, and hashes sidecars as
 it copies them. The restored database can differ in physical layout.
+
+Use `verify_sdk_v5` before reopening either directory for writes. Core
+checks each retained object and compares the SHA-256 of the checkpointed
+database and the complete set of sidecar paths and digests. Verification
+needs scratch space for SQLite only. A different SQLite layout after
+a rewrite such as VACUUM may fail this byte comparison even if the
+logical rows match. The operation never loads a host model.
+
 The SDK retains responsibility for array alignment, scores and any host
 replay. A v5 copy checks for an absent array tree when predictions exist.
 For score-only histories, pass an explicit array of prediction IDs as

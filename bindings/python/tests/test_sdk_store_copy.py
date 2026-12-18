@@ -75,6 +75,11 @@ def test_closed_store_round_trip(tmp_path):
         assert external["state"]["codec"] == "joblib"
         assert external["missing"][0]["lock_sha256"] is None
         assert chain["retention"] == "full_training_refit"
+        verified = workspace(
+            native, "verify_sdk_v5", source=str(source), read_only=True
+        )
+        assert verified["result"] == listing["result"]["sdk_store"]
+        assert verified["revision"] == receipt["revision"]
         assert sidecars(source) == before
         assert {
             p.name: p.read_bytes() for p in source.iterdir() if p.is_file()
@@ -95,6 +100,7 @@ def test_closed_store_round_trip(tmp_path):
             )
         workspace(backup, "restore_sdk_v5", destination=str(restored), read_only=True)
         assert sidecars(restored) == before
+        workspace(backup, "verify_sdk_v5", source=str(restored), read_only=True)
         with pytest.raises(RuntimeError, match="cannot reserve"):
             workspace(backup, "restore_sdk_v5", destination=str(restored))
 
@@ -142,6 +148,7 @@ def test_committed_wal_and_opaque_history(tmp_path):
         before = (source / "store.sqlite").read_bytes()
         native = tmp_path / "copy"
         copy_store(source, native)
+        workspace(native, "verify_sdk_v5", source=str(source), read_only=True)
         assert before == (source / "store.sqlite").read_bytes()
     finally:
         db.close()
@@ -272,8 +279,44 @@ def test_damaged_array_cannot_be_restored_or_backed_up(tmp_path):
     (target / "objects" / hashlib.sha256(array.read_bytes()).hexdigest()).write_bytes(
         b"damaged"
     )
+    with pytest.raises(RuntimeError, match="object_integrity"):
+        workspace(target, "verify_sdk_v5", source=str(source), read_only=True)
     for action in ("restore_sdk_v5", "backup"):
         dest = tmp_path / action
         with pytest.raises(RuntimeError, match="object_integrity"):
             workspace(target, action, destination=str(dest))
         assert not dest.exists()
+
+
+def test_verify_rejects_divergent_sdk_snapshot(tmp_path):
+    source = tmp_path / "source"
+    _, failed = create_store(source)
+    target = tmp_path / "target"
+    copy_store(source, target)
+
+    def verify():
+        workspace(target, "verify_sdk_v5", source=str(source), read_only=True)
+
+    [array] = (source / "arrays").glob("*.parquet")
+    extra = array.with_suffix(".extra")
+    original = array.read_bytes()
+    extra.write_bytes(original)
+    with pytest.raises(RuntimeError, match="sdk_sidecar_mismatch"):
+        verify()
+    extra.unlink()
+    array.unlink()
+    with pytest.raises(RuntimeError, match="sdk_sidecar_mismatch"):
+        verify()
+    array.write_bytes(original[::-1])
+    with pytest.raises(RuntimeError, match="sdk_sidecar_mismatch"):
+        verify()
+    array.write_bytes(original)
+    verify()
+    db = sqlite3.connect(source / "store.sqlite")
+    try:
+        db.execute("UPDATE runs SET name='changed' WHERE run_id=?", (failed,))
+        db.commit()
+    finally:
+        db.close()
+    with pytest.raises(RuntimeError, match="sdk_database_mismatch"):
+        verify()

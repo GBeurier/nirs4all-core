@@ -16,4 +16,6 @@ end
 response = nirs4all.nativeWorkspace('moved', 'restore_sdk_v5', ...
     struct('destination', 'restored'), 'readOnly', true);
 assert(strcmp(response.result.sha256, view.result.sdk_store.sha256));
+verified = nirs4all.nativeWorkspace('moved', 'verify_sdk_v5', struct('source', 'restored'), 'readOnly', true);
+assert(strcmp(verified.result.sha256, response.result.sha256));
 file = fopen('catalog.json', 'w'); fprintf(file, '%s', raw); fclose(file);
