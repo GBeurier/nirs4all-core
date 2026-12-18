@@ -8,7 +8,6 @@ key = "dag_ml"
 repo = "GBeurier/dag-ml"
 ref = "1b300b5ddaf4351c0d8de2bd10d1433382dd04bf"
 version = "0.12.0"
-status = "candidate"
 role = "Leakage-safe DAG/ML execution coordinator"
 bindings = ["rust", "c", "python", "r", "matlab", "octave", "wasm"]
 python_imports = ["dag_ml"]

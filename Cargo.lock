@@ -556,6 +556,8 @@ dependencies = [
 [[package]]
 name = "dag-ml"
 version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f23fbd4c01f6cb1d20441ef1bf6782db1fa4e26bc0595821464e6c786b35968"
 dependencies = [
  "dag-ml-core",
 ]
@@ -563,6 +565,8 @@ dependencies = [
 [[package]]
 name = "dag-ml-core"
 version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdb0e205ba8884e0f34eec5a536c8c8bffd1574a925a184b8f7bce33e2d2533a"
 dependencies = [
  "indexmap",
  "serde",
@@ -610,6 +614,8 @@ dependencies = [
 [[package]]
 name = "dag-ml-results"
 version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d25403ecad5782e331df4b0ae55fe3dce23b39f74814caaede545504b8328ba"
 dependencies = [
  "arrow-array",
  "arrow-schema",

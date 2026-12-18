@@ -132,10 +132,9 @@ Python extension require Rust 1.89 or later. Exact versions live in the
 lockfiles and parity refs. The crates and bindings of this repository stay
 in lockstep through `scripts/bump_version.sh`.
 
-Core 0.9.0 targets DAG-ML 0.12.0 and IO 0.6.1. Use the candidate
-DAG-ML sources until all three Rust crates are published.
+Core 0.9.0 locks the published DAG-ML 0.12.0 and IO 0.6.1 crates.
 Run `python3.11 scripts/check_upstream_locks.py --published-cargo` without
-local Cargo overrides. Verify the DAG tarball before adding its registry integrity to the npm lock.
+local Cargo overrides. The npm lock includes the public DAG tarball.
 The IO record marked `npm-pending` keeps the npm publication job on hold
 until `@nirs4all/io-wasm@0.6.1` is available. Tests against an IO tarball
 from release CI qualify only that artifact.
