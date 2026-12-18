@@ -76,6 +76,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
 | import_training | `outcome`, `package` and `requirements`, optional `inventories`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
+| plan_installations | `run_id`. Group retained predictor requirements without inspecting or running local software. |
 | verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Return the checked experiment view, the score set for an imported training pair, or the verified multimodal projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
@@ -238,6 +239,67 @@ Reimport uses the two DAG roots and the declarations in the receipt.
 DAG derives the score facet again from the pair. The exported score file
 is available for independent inspection. No local installation is required
 for either operation.
+
+### Inspect and restore a managed run
+
+Call `plan_installations` with `read_only=True` and the run ID. It groups
+predictor nodes by runtime and inventory digest, including upstream
+transforms. One controller cannot bind to conflicting installations.
+Each target lists its nodes, runtime, lock digest, recorded OS and
+architecture if known, retained resolution if any and one status.
+
+| Status | Meaning |
+| --- | --- |
+| `attachment_required` | No managed resolution was retained. Supply an independently verified installation. |
+| `incompatible_target` | The recorded OS or architecture differs from this Core build. |
+| `unsupported_provider` | The provider is unavailable on this platform. |
+| `approval_required` | The host can review the resolution and supply trusted local inputs. |
+
+Inspection runs no tools and makes no availability claim. For a fully
+managed run, use a separate, explicit `runtime-restore` command. This can
+execute code. Pin the workspace ID, catalog revision and run ID. Approve
+both digests for every installation from independent trusted records.
+Keep local paths and the resulting receipt private.
+
+```python
+from nirs4all_core import native_workspace, restore_runtimes
+
+plan = native_workspace("fruit", "plan_installations", read_only=True,
+                        run_id=entry["run_id"])
+# Review plan["result"]["targets"] and the packages before proceeding.
+request = dict(
+    schema="nirs4all.runtime-restore.v1", workspace_id=plan["workspace_id"],
+    expected_revision=plan["revision"], run_id=entry["run_id"],
+    approvals=[
+        dict(lock_sha256=python_lock_sha256, resolution_sha256=python_resolution_sha256,
+             source=dict(runtime="python", python=python_path, uv=uv_path,
+                         wheelhouse=approved_wheels)),
+        dict(lock_sha256=r_lock_sha256, resolution_sha256=r_resolution_sha256,
+             source=dict(runtime="r", bundle=approved_r_distribution)),
+    ],
+)
+reply = restore_runtimes("fruit", request, destination="private-cache")
+checked = native_workspace(
+    "fruit", "verify_installations", run_id=entry["run_id"], read_only=True,
+    expected_revision=reply["revision"],
+    installations=[item["installation"] for item in reply["prepared"]],
+)
+```
+
+The same request works with `nirs4all_restore_runtimes` in R and
+`nirs4all.restoreRuntimes` in Octave. In the CLI use
+`runtime-restore --workspace fruit --input approved.json --destination private-cache`.
+Use a private existing directory outside the project. Python requires
+the [offline Python provider](python_provider.md) and R requires the
+[Linux R provider](r_provider.md). Multiple versions can coexist.
+
+Core closes the read transaction and validates the full approval set
+before starting any provider. Order is independent of the approval list.
+Each installation commits separately. If a later provider fails, earlier
+verified generations remain reusable and the workspace stays unchanged.
+For a mix of attached and managed installations, prepare each managed
+dependency explicitly and pass the combined list to `verify_installations`.
+Check the package and controller bindings separately before any execution.
 
 ### Measure and match local installations
 

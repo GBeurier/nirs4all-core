@@ -85,6 +85,8 @@ fn options(
             | "stack-export-affine"
             | "workspace"
             | "runtime-inventory"
+            | "runtime-restore"
+            | "runtime-resolve-python"
             | "runtime-prepare-python"
             | "runtime-prepare-r"
             | "experiment-open"
@@ -121,6 +123,8 @@ fn options(
             "bundle",
             "restore-inventory-sha256",
         ],
+        "runtime-restore" => &["input", "output", "workspace", "destination"],
+        "runtime-resolve-python" => &["input", "output", "python", "uv", "wheelhouse"],
         "runtime-prepare-python" => &[
             "input",
             "output",
@@ -682,6 +686,22 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
         check_multimodal_predictor(&read_json_transport(Path::new(required(values, "input")?))?)?;
         return emit_json(values, &json!({"valid":true}));
     }
+    if command == "runtime-restore" {
+        #[cfg(not(unix))]
+        return Err("unsupported_runtime_provider".into());
+        #[cfg(unix)]
+        {
+            let input = read_json_transport(Path::new(required(values, "input")?))?;
+            return emit_json(
+                values,
+                &crate::runtime_restore::restore(
+                    Path::new(required(values, "workspace")?),
+                    Path::new(required(values, "destination")?),
+                    &input,
+                )?,
+            );
+        }
+    }
     if command == "runtime-prepare-r" {
         #[cfg(not(target_os = "linux"))]
         return Err("unsupported_runtime_provider".into());
@@ -698,6 +718,23 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
                         .get("restore-inventory-sha256")
                         .map(|v| v.to_str().ok_or("invalid_restore_digest"))
                         .transpose()?,
+                )?,
+            );
+        }
+    }
+    if command == "runtime-resolve-python" {
+        #[cfg(not(unix))]
+        return Err("unsupported_runtime_provider".into());
+        #[cfg(unix)]
+        {
+            let input = read_json_transport(Path::new(required(values, "input")?))?;
+            return emit_json(
+                values,
+                &crate::python_provider::resolve(
+                    &input,
+                    Path::new(required(values, "python")?),
+                    Path::new(required(values, "uv")?),
+                    Path::new(required(values, "wheelhouse")?),
                 )?,
             );
         }

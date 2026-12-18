@@ -1,4 +1,4 @@
-"""Explicit offline preparation of trusted local runtimes."""
+"""Explicit offline resolution and preparation of trusted local runtimes."""
 
 from __future__ import annotations
 
@@ -6,6 +6,30 @@ from pathlib import Path
 from typing import Any
 
 from ._workflow import _invoke
+
+
+def resolve_python_runtime(
+    requirements: dict[str, Any],
+    *,
+    python: str | Path,
+    uv: str | Path,
+    wheelhouse: str | Path,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve a POSIX Python wheel lock offline for review before preparation.
+
+    Core uses the approved Python and uv executables and local wheelhouse
+    with a ``nirs4all.python-requirements.v1`` request. Returns a
+    ``nirs4all.python-wheels.v2`` lock without importing the selected wheels.
+    """
+    return _invoke(
+        cli,
+        "runtime-resolve-python",
+        requirements,
+        python=python,
+        uv=uv,
+        wheelhouse=wheelhouse,
+    )
 
 
 def prepare_python_runtime(
@@ -21,7 +45,8 @@ def prepare_python_runtime(
     """Prepare a trusted POSIX Python environment under an existing cache directory.
 
     Core uses the supplied Python and uv executables, local wheels and
-    ``nirs4all.python-wheels.v1`` lock. Preparation executes the import probes.
+    ``nirs4all.python-wheels.v2`` or original v1 lock. Preparation executes the
+    import probes.
     For recovery, supply the previous response's ``inventory["lock_sha256"]``.
     Returns the resolution digest, installation, inventory and reuse flag.
     """
@@ -59,4 +84,24 @@ def prepare_r_runtime(
         destination=destination,
         bundle=bundle,
         restore_inventory_sha256=restore_inventory_sha256,
+    )
+
+
+def restore_runtimes(
+    workspace: str | Path,
+    request: dict[str, Any],
+    *,
+    destination: str | Path,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Restore one managed run from host-approved local tools and archives.
+
+    Inspect with the read-only workspace operation ``plan_installations``.
+    Supply a ``nirs4all.runtime-restore.v1`` request with independent approval
+    of both digests per installation. This explicit operation can run code.
+    Its ``prepared`` list contains private local paths. Verify installations
+    against the retained run before dispatch.
+    """
+    return _invoke(
+        cli, "runtime-restore", request, workspace=workspace, destination=destination
     )

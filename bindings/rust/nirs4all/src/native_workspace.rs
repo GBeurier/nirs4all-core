@@ -17,7 +17,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-const SCHEMA: &str = "nirs4all.native-workspace.v1";
+pub(crate) const SCHEMA: &str = "nirs4all.native-workspace.v1";
 const CATALOG: &str = "catalog.sqlite";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -84,6 +84,9 @@ enum Operation {
     },
     RuntimeInventory {
         installation: installation::Installation,
+    },
+    PlanInstallations {
+        run_id: String,
     },
     VerifyInstallations {
         run_id: String,
@@ -579,6 +582,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             | Query { .. }
             | QueryPredictions(_)
             | RuntimeInventory { .. }
+            | PlanInstallations { .. }
             | VerifyInstallations { .. }
             | Predict { .. }
             | Backup { .. }
@@ -748,6 +752,11 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         RuntimeInventory { installation } => {
             drop(db);
             installation.inventory()?
+        }
+        PlanInstallations { run_id } => {
+            let entry = lookup(&db, &run_id, "run")?;
+            drop(db);
+            installation::plan(&entry)?
         }
         VerifyInstallations {
             run_id,

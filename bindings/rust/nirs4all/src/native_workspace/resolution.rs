@@ -57,9 +57,22 @@ struct Wheel {
     sha256: String,
 }
 
+pub(crate) fn python_distribution(name: &str) -> bool {
+    !name.split('-').any(|part| {
+        part.is_empty()
+            || !part
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    })
+}
+
 impl PythonLock {
+    pub(crate) fn omit_installer_metadata(&self) -> bool {
+        self.schema == "nirs4all.python-wheels.v2"
+    }
+
     pub(crate) fn requirements(&self) -> Result<String> {
-        if self.schema != "nirs4all.python-wheels.v1" {
+        if self.schema != "nirs4all.python-wheels.v1" && !self.omit_installer_metadata() {
             return Err("unsupported_python_lock".into());
         }
         if self.packages.is_empty() || self.imports.is_empty() {
@@ -82,12 +95,8 @@ impl PythonLock {
         for (name, wheel) in &self.packages {
             // Strictly normalized distribution IDs and literal version pins.
             // No paths, indexes, environment markers or requirement options.
-            if name.split('-').any(|part| {
-                part.is_empty()
-                    || !part
-                        .bytes()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            }) || wheel.version.is_empty()
+            if !python_distribution(name)
+                || wheel.version.is_empty()
                 || !wheel
                     .version
                     .bytes()
