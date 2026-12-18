@@ -5,7 +5,7 @@
 After publication, run [Installed Linux workflow parity](../../../.github/workflows/installed-parity.yml)
 from the Core revision that contains the tests to qualify. Supply the five
 exact release versions without tag prefixes. For example, the first planned
-cohort uses Core `0.9.0`, SDK `1.8.0`, R `0.10.0`, DAG-ML `0.11.0` and IO
+cohort uses Core `0.9.0`, SDK `1.8.0`, R `0.10.0`, DAG-ML `0.12.0` and IO
 `0.6.1`. The workflow also selects Methods 1.10.0, DAG-ML Data 0.3.1 and
 Formats 0.5.0. It has read-only repository access and never publishes.
 

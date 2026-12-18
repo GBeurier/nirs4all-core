@@ -75,7 +75,7 @@
   "devDependencies": {
     "@nirs4all/io-wasm": "^0.6.0",
     "@tensorflow/tfjs": "^3.21.0",
-    "dag-ml-wasm": "^0.11.0",
+    "dag-ml-wasm": "^0.12.0",
     "ml": "^8.0.0",
     "ml-random-forest": "^2.1.0",
     "scikitjs": "^1.24.0",
@@ -88,7 +88,7 @@
     "@nirs4all/methods": "~1.10.0",
     "@tensorflow/tfjs": "^3.21.0",
     "dag-ml-data-wasm": "^0.3.0",
-    "dag-ml-wasm": "^0.11.0",
+    "dag-ml-wasm": "^0.12.0",
     "ml": "^8.0.0",
     "ml-random-forest": "^2.1.0",
     "scikitjs": "^1.24.0"

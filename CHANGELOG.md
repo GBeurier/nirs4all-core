@@ -21,7 +21,7 @@
   `test_size` values could previously select different training populations
   depending on the host. MATLAB and Octave now send the original YAML
   document to the native decoder for both planning and execution.
-- Adopt DAG-ML 0.11, Formats 0.5 and IO 0.6. Methods stays on 1.10
+- Adopt DAG-ML 0.12, Formats 0.5 and IO 0.6. Methods stays on 1.10
   (ABI 2.31) and DAG-ML Data stays on 0.3.
 - Browser pipeline retraining preserves the original campaign seed and
   automatic fold count unless explicitly overridden. Previously it reset

@@ -3,7 +3,7 @@
 A Core build reaches libn4m, the native Methods library, in exactly one way,
 chosen once per build. The choice is two exclusive Cargo features of the
 `nirs4all` crate. They forward to `n4m` 0.7. A build with neither or both
-stops in `n4m`. DAG-ML 0.11 has no Methods runtime features.
+stops in `n4m`. DAG-ML 0.12 has no Methods runtime features.
 
 | Feature | Reach | Default |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ identical bytes.
 
 ## Local checks
 
-The Rust crates require `n4m` 0.7 and DAG-ML 0.11.
+The Rust crates require `n4m` 0.7 and DAG-ML 0.12.
 The runtime requires Methods ABI 2.31 or later in the 2.x series.
 Dynamic tests that use the native library need a regular, non-symlink file:
 
@@ -143,7 +143,7 @@ predictive registry (105 eligible cases) and classification routes (8 cases),
 ## Release order
 
 1. Verify Methods 1.10 artifacts, including the Rust `n4m` 0.7 binding.
-2. Verify DAG-ML 0.11 against the declared DMD contract series and publish
+2. Verify DAG-ML 0.12 against the declared DMD contract series and publish
    its artifacts independently of Methods.
 3. Refresh Core's registry lock records, reconfirm the parity refs, and
    rerun the Core 0.9.0 gates. Publication needs maintainer authority.

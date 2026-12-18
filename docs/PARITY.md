@@ -6,7 +6,7 @@ core behind multiple host-language APIs.
 ## Cross-language results for Core 0.9
 
 These results cover installed Linux x86-64 candidates on WSL2. The cohort
-includes the Python SDK 1.8, R product 0.10, DAG-ML 0.11, IO 0.6.1 and Methods
+includes the Python SDK 1.8, R product 0.10, DAG-ML 0.12, IO 0.6.1 and Methods
 1.10. The clients used a native CPU runtime except where WASM is specified.
 Run the [installed workflow tests](https://github.com/GBeurier/nirs4all-core/blob/main/tests/parity/workflows/README.md)
 to check an installation. The workflow report includes the fixture hashes

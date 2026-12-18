@@ -217,7 +217,7 @@ See [`LICENSING.md`](LICENSING.md), [`LICENSES/`](LICENSES/), and [`THIRD_PARTY_
 
 ## Dependency cohort
 
-Core 0.9.0 targets Methods 1.10 (ABI 2.31, Rust `n4m` 0.7), DAG-ML 0.11,
+Core 0.9.0 targets Methods 1.10 (ABI 2.31, Rust `n4m` 0.7), DAG-ML 0.12,
 DAG-ML Data 0.3, Formats 0.5 and IO 0.6. IO's DAG bridge uses the DMD 0.3
 types and its Rust facade uses Formats 0.5. The owner parity refs and tested
 versions are recorded in `compat/upstreams.toml`. New PLS models
