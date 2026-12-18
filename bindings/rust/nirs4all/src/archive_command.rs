@@ -84,6 +84,7 @@ fn options(
             | "methods-manifest"
             | "stack-export-affine"
             | "workspace"
+            | "workspace-capabilities"
             | "runtime-inventory"
             | "runtime-restore"
             | "runtime-resolve-python"
@@ -140,7 +141,7 @@ fn options(
         "experiment-save" => &["input", "destination", "archive", "output"],
         "publish-directory" => &["input", "destination", "output"],
         "workflow-load" | "training-result-view" => &["archive", "output"],
-        "procedure-results-content-types" => &["output"],
+        "procedure-results-content-types" | "workspace-capabilities" => &["output"],
         "stack-export-affine"
         | "numerical-procedure-run"
         | "role-fit"
@@ -765,6 +766,10 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
     if command == "runtime-inventory" {
         let input = read_json_transport(Path::new(required(values, "input")?))?;
         return emit_json(values, &crate::native_workspace::runtime_inventory(&input)?);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if command == "workspace-capabilities" {
+        return emit_json(values, &crate::native_workspace::describe());
     }
     #[cfg(not(target_arch = "wasm32"))]
     if command == "workspace" {
@@ -2616,6 +2621,20 @@ mod tests {
             vec!["train"],
         ] {
             assert!(options(args.into_iter().map(OsString::from)).is_err());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_workspace_capabilities_need_no_workspace_or_runtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("capabilities.json");
+        let command = "workspace-capabilities";
+        execute_archive_command([command.into(), "--output".into(), path.clone().into()]).unwrap();
+        let reply: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(reply, crate::native_workspace::describe());
+        for flag in ["--workspace", "--input", "--methods-library"] {
+            assert!(options([command, flag, "unused"].map(OsString::from)).is_err());
         }
     }
 

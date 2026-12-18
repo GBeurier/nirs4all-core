@@ -38,7 +38,7 @@ from ._execution import PortableDataset, parse_execution_plan, run_portable_pipe
 from . import methods
 from ._native_pipeline import NativePipeline, run_pipeline
 from ._native_multimodal import NativeMultimodal, run_multimodal
-from ._native_workspace import native_workspace
+from ._native_workspace import native_workspace, native_workspace_capabilities
 from ._runtime_provider import (
     prepare_python_runtime,
     prepare_r_runtime,
@@ -161,6 +161,7 @@ __all__ = [
     "methods",
     "n4m_role_capabilities",
     "native_workspace",
+    "native_workspace_capabilities",
     "open_experiment",
     "open_n4a_container",
     "open_n4a_file",

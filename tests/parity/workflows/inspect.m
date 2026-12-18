@@ -1,6 +1,9 @@
 setenv('PATH', getenv('WORKSPACE_TEST_PATH'));
 addpath(getenv('NIRS4ALL_MATLAB'));
 assert(system('command -v python || command -v python3') ~= 0);
+[capabilities, raw] = nirs4all.nativeWorkspaceCapabilities();
+assert(capabilities.operations.query.read_only && ~capabilities.operations.append.read_only);
+file = fopen('octave-capabilities.json', 'w'); fprintf(file, '%s', raw); fclose(file);
 [view, raw] = nirs4all.nativeWorkspace('moved', 'list', struct(), 'readOnly', true);
 assert(view.revision == 4 && numel(view.result.runs) == 2);
 assert(numel(view.result.unavailable.missing) == 2);

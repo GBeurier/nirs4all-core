@@ -284,7 +284,18 @@ def verify_reader(root, reader, isolated):
 
 
 def verify(root):
-    from nirs4all_core import native_workspace
+    from nirs4all_core import native_workspace, native_workspace_capabilities
+
+    capabilities = native_workspace_capabilities()
+    assert capabilities["schema"] == "nirs4all.native-workspace-capabilities.v1"
+    assert capabilities["request_schema"] == SCHEMA
+    assert capabilities["operations"]["verify_sdk_v5"]["read_only"] is True
+    assert capabilities["operations"]["create"]["read_only"] is False
+    for host in ("octave", "r"):
+        assert (
+            json.loads((root / f"{host}-capabilities.json").read_bytes())
+            == capabilities
+        )
 
     path = root / "moved"
     view = json.loads((root / "list.json").read_text())

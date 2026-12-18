@@ -54,6 +54,20 @@ Keep the original JSON for lossless exchange. R exposes it as
 `attr(response, "native_json")`. Octave exposes the second output. Re-encoding
 decoded host arrays can change singleton dimensions and integer precision.
 
+## Discover workspace operations
+
+Run `nirs4all-core-archive workspace-capabilities` without any project,
+input file or Methods library. Python and R expose
+`native_workspace_capabilities()` and `nirs4all_native_workspace_capabilities()`.
+In Octave use `nirs4all.nativeWorkspaceCapabilities()`.
+
+The response schema is `nirs4all.native-workspace-capabilities.v1`.
+Check `request_schema` against the request version you implement. Look up
+the operation by name in `operations`. Its `read_only` flag means Core
+accepts the operation with a read-only catalog. An export may write a new
+file and prediction still needs a compatible runtime. Discovery describes
+the selected build without probing any workspace, environment or model.
+
 ## Command contract
 
 Run `nirs4all-core-archive workspace --workspace DIR --input request.json`.

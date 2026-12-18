@@ -43,82 +43,114 @@ fn expected_revision<'de, D: serde::Deserializer<'de>>(
     Ok(Some(revision))
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
-enum Operation {
-    Create {
+// Keep the wire name and catalog access mode with the request fields.
+// Both the parser and discovery use the same declaration for every operation.
+macro_rules! workspace_operations {
+    (read) => { true };
+    (write) => { false };
+    ($( $access:ident $name:literal => $variant:ident $fields:tt ),+ $(,)?) => {
+        #[derive(Deserialize)]
+        #[serde(tag = "name", deny_unknown_fields)]
+        enum Operation {
+            $(#[serde(rename = $name)] $variant $fields,)+
+        }
+
+        impl Operation {
+            fn read_only(&self) -> bool {
+                match self {
+                    $(Self::$variant { .. } => workspace_operations!($access),)+
+                }
+            }
+        }
+
+        /// Describe the native workspace protocol without opening a project.
+        /// Read-only operations can still write external files or run prediction.
+        pub fn describe() -> Value {
+            let mut operations = json!({});
+            $(operations[$name] = json!({"read_only":workspace_operations!($access)});)+
+            json!({
+                "schema": "nirs4all.native-workspace-capabilities.v1",
+                "request_schema": SCHEMA,
+                "operations": operations,
+            })
+        }
+    };
+}
+
+workspace_operations! {
+    write "create" => Create {
         project_id: String,
     },
-    CopySdkV5 {
+    write "copy_sdk_v5" => CopySdkV5 {
         project_id: String,
         source: PathBuf,
         #[serde(default)]
         metadata_only_ids: Vec<String>,
     },
-    VerifySdkV5 {
+    read "verify_sdk_v5" => VerifySdkV5 {
         source: PathBuf,
     },
-    RestoreSdkV5 {
+    read "restore_sdk_v5" => RestoreSdkV5 {
         destination: PathBuf,
     },
-    SaveRecipe {
+    write "save_recipe" => SaveRecipe {
         recipe_id: String,
         pipeline: NativePipelineRecipe,
         source_policies: Vec<SourcePolicy>,
     },
-    Register {
+    write "register" => Register {
         artifact_id: String,
         controller: String,
         requirements: Vec<Requirement>,
         state: Option<OpaqueState>,
     },
-    Backup {
+    read "backup" => Backup {
         destination: PathBuf,
     },
-    ImportExperiment {
+    write "import_experiment" => ImportExperiment {
         artifact: PathBuf,
         snapshot_origin: Option<experiment::SnapshotOrigin>,
     },
-    ImportTraining {
+    write "import_training" => ImportTraining {
         outcome: PathBuf,
         package: PathBuf,
         requirements: Vec<Requirement>,
         inventories: Option<Vec<installation::Inventory>>,
     },
-    RuntimeInventory {
+    read "runtime_inventory" => RuntimeInventory {
         installation: installation::Installation,
     },
-    PlanInstallations {
+    read "plan_installations" => PlanInstallations {
         run_id: String,
     },
-    VerifyInstallations {
+    read "verify_installations" => VerifyInstallations {
         run_id: String,
         installations: Vec<installation::Installation>,
     },
-    ExportRun {
+    read "export_run" => ExportRun {
         run_id: String,
         destination: PathBuf,
         experiment_sha256: Option<String>,
     },
-    ExportTraining {
+    read "export_training" => ExportTraining {
         run_id: String,
         destination: PathBuf,
     },
-    ExportState {
+    read "export_state" => ExportState {
         artifact_id: String,
         destination: PathBuf,
     },
-    Append {
+    write "append" => Append {
         run_id: String,
         recipe_id: String,
         artifact: PathBuf,
     },
-    List {},
-    Query {
+    read "list" => List {},
+    read "query" => Query {
         run_id: String,
     },
-    QueryPredictions(Box<predictions::Query>),
-    Predict {
+    read "query_predictions" => QueryPredictions(Box<predictions::Query>),
+    read "predict" => Predict {
         artifact_id: String,
         dataset: Value,
         prediction_id: String,
@@ -579,22 +611,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         return Err("unsupported_workspace_protocol".into());
     }
     use Operation::*;
-    let write = !matches!(
-        request.operation,
-        List {}
-            | Query { .. }
-            | QueryPredictions(_)
-            | RuntimeInventory { .. }
-            | PlanInstallations { .. }
-            | VerifyInstallations { .. }
-            | Predict { .. }
-            | Backup { .. }
-            | VerifySdkV5 { .. }
-            | RestoreSdkV5 { .. }
-            | ExportRun { .. }
-            | ExportTraining { .. }
-            | ExportState { .. }
-    );
+    let write = !request.operation.read_only();
     if write && request.read_only {
         return Err("read_only".into());
     }
@@ -834,6 +851,41 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_describes_catalog_access_for_wire_operations() {
+        let description = describe();
+        assert_eq!(
+            description["schema"],
+            "nirs4all.native-workspace-capabilities.v1"
+        );
+        assert_eq!(description["request_schema"], SCHEMA);
+        let operations = &description["operations"];
+        assert_eq!(operations.as_object().unwrap().len(), 20);
+        for (request, read_only) in [
+            (json!({"name":"create","project_id":"project"}), false),
+            (
+                json!({"name":"copy_sdk_v5","source":"store","project_id":"project"}),
+                false,
+            ),
+            (json!({"name":"verify_sdk_v5","source":"store"}), true),
+            (
+                json!({"name":"export_training","run_id":"run","destination":"pair"}),
+                true,
+            ),
+            (
+                json!({"name":"query_predictions","run_ids":["run"],"limit":1}),
+                true,
+            ),
+        ] {
+            let op: Operation = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(op.read_only(), read_only);
+            assert_eq!(
+                operations[request["name"].as_str().unwrap()]["read_only"],
+                read_only
+            );
+        }
+    }
 
     #[test]
     fn revision_precondition_guards_snapshots_and_retries() {
