@@ -105,6 +105,7 @@ workspace_operations! {
         requirements: Vec<Requirement>,
         state: Option<OpaqueState>,
     },
+    read "verify_objects" => VerifyObjects {},
     read "backup" => Backup {
         destination: PathBuf,
     },
@@ -312,14 +313,19 @@ fn publish_file(
         if !deduplicate || error.error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(error.into());
         }
-        let mut existing = Sha256::new();
-        std::io::copy(&mut fs::File::open(target)?, &mut existing)?;
-        if format!("{:x}", existing.finalize()) != expected {
-            return Err("object_integrity".into());
-        }
+        verified_size(target, expected)?;
     }
     crate::durability::sync_directory(parent_directory(target))?;
     Ok(())
+}
+
+fn verified_size(path: &Path, expected: &str) -> Result<u64> {
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err("object_integrity".into());
+    }
+    Ok(bytes)
 }
 
 fn outside_workspace(root: &Path, destination: &Path) -> Result<()> {
@@ -369,10 +375,33 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
     drop(saved);
     let objects = stage.path().join("objects");
     fs::create_dir(&objects)?;
+    visit_objects(root, &view, |source, hash| {
+        copy_verified(source, &objects.join(hash), hash, false)
+    })?;
+    crate::durability::sync_directory(stage.path())?;
+    crate::publication::publish_directory_noreplace(stage.path(), destination)?;
+    crate::durability::sync_directory(parent)?;
+    Ok(())
+}
+
+// Use only the committed references. Staged and abandoned files are outside
+// this revision, even if an append publishes them while the visitor runs.
+fn visit_objects(
+    root: &Path,
+    view: &Catalog,
+    mut visit: impl FnMut(&Path, &str) -> Result<()>,
+) -> Result<()> {
+    let objects = root.join("objects");
+    if !fs::symlink_metadata(&objects)?.is_dir() {
+        return Err("invalid_object_directory".into());
+    }
     let mut hashes = std::collections::BTreeSet::new();
     let files;
     if let Some(store) = &view.sdk_store {
-        hashes.insert(reference(store)?);
+        // The inventory itself must be opened to discover the SDK sidecars.
+        let hash = reference(store)?;
+        crate::results::regular_file(&objects.join(hash))?;
+        hashes.insert(hash);
         files = sdk_v5::inventory(root, store)?;
         hashes.extend(files.values().map(String::as_str));
     }
@@ -394,16 +423,10 @@ fn backup(root: &Path, db: Connection, destination: &Path) -> Result<()> {
         }
     }
     for hash in hashes {
-        copy_verified(
-            &root.join("objects").join(hash),
-            &objects.join(hash),
-            hash,
-            false,
-        )?;
+        let path = objects.join(hash);
+        crate::results::regular_file(&path)?;
+        visit(&path, hash)?;
     }
-    crate::durability::sync_directory(stage.path())?;
-    crate::publication::publish_directory_noreplace(stage.path(), destination)?;
-    crate::durability::sync_directory(parent)?;
     Ok(())
 }
 
@@ -700,6 +723,20 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             revision = insert(&mut db, &artifact_id, "external", metadata, expected)?;
             Value::Null
         }
+        VerifyObjects {} => {
+            let view = list(&db)?;
+            drop(db);
+            let mut count = 0usize;
+            let mut bytes = 0u64;
+            visit_objects(root, &view, |path, hash| {
+                bytes = bytes
+                    .checked_add(verified_size(path, hash)?)
+                    .ok_or("object_bytes_overflow")?;
+                count += 1;
+                Ok(())
+            })?;
+            json!({"object_count":count,"total_bytes":bytes})
+        }
         Backup { destination } => {
             backup(root, db, &destination)?;
             Value::Null
@@ -845,7 +882,7 @@ mod tests {
         );
         assert_eq!(description["request_schema"], SCHEMA);
         let operations = &description["operations"];
-        assert_eq!(operations.as_object().unwrap().len(), 21);
+        assert_eq!(operations.as_object().unwrap().len(), 22);
         for (request, read_only) in [
             (json!({"name":"identity"}), true),
             (json!({"name":"create","project_id":"project"}), false),
@@ -854,6 +891,7 @@ mod tests {
                 false,
             ),
             (json!({"name":"verify_sdk_v5","source":"store"}), true),
+            (json!({"name":"verify_objects"}), true),
             (
                 json!({"name":"export_training","run_id":"run","destination":"pair"}),
                 true,
@@ -900,6 +938,11 @@ mod tests {
             assert!(call(list.clone(), invalid).is_err());
         }
         assert_eq!(call(list.clone(), json!(0)).unwrap()["revision"], 0);
+        let verify = json!({"name":"verify_objects"});
+        assert_eq!(
+            call(verify.clone(), json!(0)).unwrap()["result"],
+            json!({"object_count":0,"total_bytes":0})
+        );
         let register = |id| {
             json!({"name":"register","artifact_id":id,"controller":"custom",
                 "requirements":[{"runtime":"r","node":"fit","lock_sha256":"a".repeat(64)}]})
@@ -909,6 +952,7 @@ mod tests {
         let backup = temp.path().join("stale");
         for op in [
             list,
+            verify,
             register("one"),
             json!({"name":"backup","destination":backup}),
         ] {

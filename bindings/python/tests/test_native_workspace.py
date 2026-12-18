@@ -314,6 +314,12 @@ def test_interrupted_publication(tmp_path):
             receipt = native_workspace(root, "backup", destination=str(saved))
             assert receipt["revision"] == before["revision"]
             assert not (saved / "objects" / digest).exists()
+            checked = native_workspace(root, "verify_objects", read_only=True)
+            assert checked["revision"] == receipt["revision"]
+            assert checked["result"] == {
+                "object_count": 1,
+                "total_bytes": (tmp_path / "previous").stat().st_size,
+            }
             assert native_workspace(saved, "query", run_id="previous") == before
         finally:
             if child.poll() is None and os.getpgid(child.pid) == child.pid:
@@ -347,6 +353,7 @@ def test_opaque_state_backup(tmp_path):
     assert native_workspace(root, "list")["revision"] == 0
     source.write_bytes(payload)
     assert native_workspace(root, "register", **request)["revision"] == 1
+    native_workspace(root, "register", **{**request, "artifact_id": "shared"})
     source.unlink()
     native_workspace(
         root, "register", **{**request, "artifact_id": "unavailable", "state": None}
@@ -357,9 +364,13 @@ def test_opaque_state_backup(tmp_path):
         )
     assert not source.exists()
     view = native_workspace(root, "list")
-    external, missing = view["result"]["unavailable"]
+    external, shared, missing = view["result"]["unavailable"]
     assert "state" not in missing
     assert external["state"] == {"codec": "future.v3", "sha256": digest}
+    assert shared["state"] == external["state"]
+    checked = native_workspace(root, "verify_objects", read_only=True)
+    assert checked["revision"] == view["revision"]
+    assert checked["result"] == {"object_count": 1, "total_bytes": len(payload)}
     assert str(tmp_path) not in json.dumps(view)
     backup = tmp_path / "saved"
     native_workspace(root, "backup", destination=str(backup), read_only=True)
@@ -367,11 +378,22 @@ def test_opaque_state_backup(tmp_path):
         native_workspace(root, "backup", destination=str(backup))
     with pytest.raises(RuntimeError, match="inside_workspace"):
         native_workspace(root, "backup", destination=str(root / "nested"))
-    (root / "objects" / digest).write_bytes(b"damaged")
+    retained = root / "objects" / digest
+    retained.write_bytes(b"!" * len(payload))
+    with pytest.raises(RuntimeError, match="object_integrity"):
+        native_workspace(root, "verify_objects", read_only=True)
     with pytest.raises(RuntimeError, match="object_integrity"):
         native_workspace(root, "backup", destination=str(tmp_path / "invalid"))
     assert not (tmp_path / "invalid").exists()
+    retained.unlink()
+    with pytest.raises(RuntimeError, match=digest):
+        native_workspace(root, "verify_objects", read_only=True)
+    if os.name == "posix":
+        retained.symlink_to(backup / "objects" / digest)
+        with pytest.raises(RuntimeError, match="regular file"):
+            native_workspace(root, "verify_objects", read_only=True)
     root.rename(tmp_path / "offline")
+    assert native_workspace(backup, "verify_objects", read_only=True) == checked
     assert native_workspace(backup, "list") == view
     output = tmp_path / "state.bin"
     native_workspace(
@@ -432,6 +454,11 @@ def test_import_experiment_keeps_model_optional_and_owner_bytes(tmp_path):
             native_workspace(root, "import_experiment", artifact=str(source))
         snapshot = base / "backup"
         native_workspace(root, "backup", destination=str(snapshot))
+        retained = list((snapshot / "objects").iterdir())
+        assert native_workspace(root, "verify_objects", read_only=True)["result"] == {
+            "object_count": len(retained),
+            "total_bytes": sum(path.stat().st_size for path in retained),
+        }
         assert (
             native_workspace(snapshot, "query", run_id=run_id)["result"]
             == original.view
@@ -469,6 +496,8 @@ def test_unknown_run_profile_never_exports_an_incomplete_backup(tmp_path):
         )
     db.close()
     assert native_workspace(root, "list")["result"]["runs"] == [future]
+    with pytest.raises(RuntimeError, match="unsupported_run_profile"):
+        native_workspace(root, "verify_objects", read_only=True)
     with pytest.raises(RuntimeError, match="unsupported_run_profile"):
         native_workspace(root, "backup", destination=str(tmp_path / "saved"))
     assert not (tmp_path / "saved").exists()

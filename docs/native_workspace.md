@@ -125,6 +125,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | query | `run_id`. Return the checked experiment view, the score set for an imported training pair, or the verified multimodal projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
 | query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
+| verify_objects | Check the SHA-256 of every referenced object at one revision. Return `object_count` and `total_bytes` by distinct digest. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
 | export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON or DAG predictor package to a new file, or the experiment to a new directory. Returns the run reference. |
 | export_training | `run_id`, `destination`. Export one imported DAG training pair, its score set and its retained receipt to a new directory. Returns the receipt. |
@@ -664,6 +665,15 @@ native writes. Existing destinations are refused. This pilot does not
 reconcile divergent histories or move the active SDK writer.
 
 ## Private backup and opaque state
+
+Use `native_workspace("fruit", "verify_objects", read_only=True)` to check
+the objects a backup would copy without creating a destination. Core reads
+the catalog at the returned revision and releases the SQLite transaction
+before checking the bytes. Each distinct digest contributes once to
+`result.object_count` and `result.total_bytes`. These totals exclude the
+catalog and unreferenced files. Verification and backup ignore staged
+objects and refuse missing, corrupt or symlinked members. Neither operation
+decodes opaque state or tests replay.
 
 Use a new local directory with an existing parent. The backup has the same
 workspace ID and revision. Open the copy directly to restore it. Keep one
