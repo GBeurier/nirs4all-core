@@ -5,7 +5,7 @@ assert(system('command -v python || command -v python3') ~= 0);
 assert(capabilities.operations.query.read_only && ~capabilities.operations.append.read_only);
 file = fopen('octave-capabilities.json', 'w'); fprintf(file, '%s', raw); fclose(file);
 [view, raw] = nirs4all.nativeWorkspace('moved', 'list', struct(), 'readOnly', true);
-assert(view.revision == 4 && numel(view.result.runs) == 2);
+assert(view.revision == 5 && numel(view.result.runs) == 2);
 assert(numel(view.result.unavailable.missing) == 2);
 try
     nirs4all.nativeWorkspace('moved', 'list', struct('expected_revision', view.revision - 1));
@@ -20,6 +20,9 @@ selected = nirs4all.nativeWorkspace('moved', 'export_run', ...
     struct('run_id','run:r','destination','selected.json'), 'readOnly', true);
 assert(strcmp(selected.result.sha256, view.result.runs(2).sha256));
 file = fopen('list.json', 'w'); fprintf(file, '%s', raw); fclose(file);
+dataset = nirs4all.nativeWorkspace('moved', 'export_dataset', ...
+    struct('dataset_id','train.1','destination','train.json'), 'readOnly', true);
+assert(strcmp(dataset.result.input_content_fingerprint, view.result.runs(1).input_content_fingerprint));
 training = jsondecode(fileread('train.json'));
 for host = {'python', 'r'}
     id = ['run:' host{1}];

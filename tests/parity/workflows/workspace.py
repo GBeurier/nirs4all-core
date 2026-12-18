@@ -86,6 +86,13 @@ def create(root, classifier):
         pipeline=pipeline,
         source_policies=policies,
     )
+    native_workspace(
+        path,
+        "register_dataset",
+        dataset_id="train.1",
+        artifact=str(root / "train.json"),
+        retain=True,
+    )
     state = root / "host.bin"
     state.write_bytes(OPAQUE)
     native_workspace(
@@ -103,10 +110,11 @@ def create(root, classifier):
         path,
         "append",
         recipe_id="recipe.1",
+        dataset_id="train.1",
         run_id="run:python",
         artifact=str(root / "model.json"),
     )
-    assert receipt["revision"] == 3
+    assert receipt["revision"] == 4
 
 
 def encode(data):
@@ -263,7 +271,11 @@ def consumers(root, include_go):
             hashlib.sha256(artifact.read_bytes()).hexdigest()
         )
         artifact.unlink()
+    source = (root / "train.json").read_bytes()
+    (root / "train.json").unlink()
     subprocess.run([octave, "-qf", HERE / "inspect.m"], cwd=root, check=True, env=env)
+
+    assert (root / "train.json").read_bytes() == source
 
     # A new language needs only the public command and contract. The reader
     # receives no SDK paths, interpreter selection or Methods library.
@@ -344,7 +356,12 @@ def append_and_check(path, host, operation, artifact, observations, *, producer=
         f"run:{host}" if producer is None else f"run:retrain:{host}:from:{producer}"
     )
     native_workspace(
-        path, "append", recipe_id="recipe.1", run_id=run_id, artifact=str(artifact)
+        path,
+        "append",
+        recipe_id="recipe.1",
+        dataset_id="train.1",
+        run_id=run_id,
+        artifact=str(artifact),
     )
     result = native_workspace(path, "query", run_id=run_id, read_only=True)["result"]
     observations.append(
@@ -523,6 +540,11 @@ def verify(root, readers, env):
     for host, receipt in zip(["python", "r"], view["result"]["runs"], strict=True):
         assert receipt["sha256"] == (root / (host + ".sha256")).read_text()
         assert receipt["recipe_id"] == "recipe.1"
+        assert receipt["dataset_id"] == "train.1"
+        (dataset,) = view["result"]["datasets"]
+        assert (
+            receipt["input_content_fingerprint"] == dataset["input_content_fingerprint"]
+        )
         query = json.loads((root / f"{host}-query.json").read_text())
         assert query == native_workspace(path, "query", run_id=receipt["run_id"])
         observations.append(

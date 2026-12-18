@@ -14,9 +14,11 @@ python -m pytest -q -rs bindings/python/tests/test_native_workspace.py
 ```
 
 The runner uses the synthetic two-target ragged fixture with distinct
-origin IDs for regression and classification. Python creates the project and registers opaque bytes. R appends and backs
-up the project. Octave reads the relocated backup and extracts the inert
-state without the original exports. Node and Octave then fit the same
+origin IDs for regression and classification. Python creates the project, retains the IO dataset and registers opaque
+bytes. R verifies the dataset, appends a second run and backs up the project.
+Octave restores the exact dataset bytes and the inert state from the relocated
+backup after removal of the source files. Each directed fit and retraining
+export must match the registered dataset fingerprint on append. Node and Octave then fit the same
 two-target recipe. All four hosts replay each exported model on both
 cohorts and explicitly retrain every export after prediction.
 Set `NIRS4ALL_RAGGED_NODE` to the installed package's absolute

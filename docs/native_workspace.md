@@ -117,8 +117,11 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | copy_sdk_v5 | `project_id`, `source`. Create a new project from a private, offline SDK Store v5 directory. |
 | verify_sdk_v5 | `source`. Check an offline original or restored directory against the retained snapshot. |
 | restore_sdk_v5 | `destination`. Extract the original SDK store snapshot to a new directory. |
+| register_dataset | `dataset_id`, `artifact` and optional boolean `retain`. Read an IO public dataset JSON file. By default only the IO content fingerprint is registered. |
+| verify_dataset | `dataset_id` and `artifact`. Match a supplied dataset to a registered identity, including after relocation. |
+| export_dataset | `dataset_id` and `destination`. Extract an explicitly retained original into a new file. |
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
-| append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
+| append | `run_id`, `recipe_id`, local `artifact` path and optional `dataset_id`. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
 | import_training | `outcome`, `package` and `requirements`, optional `inventories`, `binding` and `training_request`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
@@ -143,6 +146,35 @@ the original revision. A different entry at that ID fails with
 `identity_conflict`. Reusing a different run's export fails with
 `run_identity_mismatch`. Reads use a read-only SQLite connection.
 `read_only` additionally rejects mutation before opening a directory.
+
+### Register and relocate a dataset
+
+Use the IO public dataset document supplied to `run_multimodal`. Keep the
+file yourself or explicitly ask Core to retain the original. Registration
+does not persist its path or load any Methods library.
+
+```python
+native_workspace("fruit", "register_dataset", dataset_id="harvest.1",
+                 artifact="harvest.json")
+native_workspace("fruit", "verify_dataset", dataset_id="harvest.1",
+                 artifact="relocated/harvest.json", read_only=True)
+native_workspace("fruit", "append", recipe_id="ridge.1", dataset_id="harvest.1",
+                 run_id="batch.2", artifact="second.json")
+```
+
+The example assumes that `second.json` is the export of run `batch.2`
+trained on the registered data. The optional link is immutable. Core
+checks the IO content fingerprint against the run's projection provenance
+before publication. Changes to values, labels, masks or identities can
+invalidate this check. JSON indentation does not. Use a new dataset ID
+when the content changes. Historical runs without this link remain readable.
+
+With `retain=True`, `list` also reports the SHA-256 of the original file.
+Backups contain these verified bytes and `export_dataset` returns them
+unchanged. This choice may include private data. A reference-only entry
+refuses export with `dataset_not_retained`. The catalog does not locate
+files or authorize training. A successful `verify_dataset` checks the
+supplied bytes at the time of the request.
 
 ### Require a catalog revision
 

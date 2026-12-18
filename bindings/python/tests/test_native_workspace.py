@@ -633,7 +633,9 @@ def test_experiment_model_is_an_explicit_export_choice(tmp_path):
                 if revision == 1:
                     before = native_workspace(root, "list")
                     with pytest.raises(RuntimeError, match="identity_conflict"):
-                        native_workspace(root, "import_experiment", artifact=str(conflict))
+                        native_workspace(
+                            root, "import_experiment", artifact=str(conflict)
+                        )
                     assert native_workspace(root, "list") == before
         backup = tmp_path / f"backup{order}"
         native_workspace(root, "backup", destination=str(backup))
@@ -733,3 +735,93 @@ def test_experiment_model_is_an_explicit_export_choice(tmp_path):
         assert not list((compact / "objects").iterdir())
         assert native_workspace(backup, "list", read_only=True) == view
         assert native_workspace(backup, "query", run_id=run_id)["result"]["predictions"]
+
+
+def test_dataset_reference_and_opt_in_copy(tmp_path):
+    """Distinguish IO content from retained bytes and bind both to the same run."""
+    root = tmp_path / "source"
+    native_workspace(root, "create", project_id="fruit")
+    data, policies, pipeline, *_ = ragged_fixture()
+    artifact = tmp_path / "private samples.json"
+    original = json.dumps(data, allow_nan=False).encode()
+    artifact.write_bytes(original)
+    reference = native_workspace(
+        root, "register_dataset", dataset_id="spectra", artifact=str(artifact)
+    )
+    assert reference["revision"] == 1
+    assert set(reference["result"]) == {"dataset_id", "input_content_fingerprint"}
+    assert not list((root / "objects").iterdir())
+    with pytest.raises(RuntimeError, match="dataset_not_retained"):
+        native_workspace(
+            root,
+            "export_dataset",
+            dataset_id="spectra",
+            destination=str(tmp_path / "no"),
+        )
+    retained = native_workspace(
+        root,
+        "register_dataset",
+        dataset_id="copy",
+        artifact=str(artifact),
+        retain=True,
+        expected_revision=1,
+    )
+    assert retained["result"]["sha256"] == hashlib.sha256(original).hexdigest()
+    moved = tmp_path / "elsewhere"
+    artifact.unlink()
+    moved.write_text(json.dumps(data, indent=2, allow_nan=False))
+    verified = native_workspace(
+        root,
+        "verify_dataset",
+        dataset_id="spectra",
+        artifact=str(moved),
+        read_only=True,
+    )
+    assert verified["result"] == reference["result"]
+    assert (
+        native_workspace(
+            root, "register_dataset", dataset_id="spectra", artifact=str(moved)
+        )
+        == reference
+    )
+    model = run_multimodal(data, pipeline, policies, run_id="run:one")
+    native_workspace(
+        root,
+        "save_recipe",
+        recipe_id="one",
+        pipeline=pipeline,
+        source_policies=policies,
+    )
+    fields = {
+        "run_id": "run:one",
+        "recipe_id": "one",
+        "artifact": str(model.export(tmp_path / "one")),
+    }
+    data["dataset"]["y"]["values"][0][0] += 1
+    moved.write_text(json.dumps(data, allow_nan=False))
+    with pytest.raises(RuntimeError, match="dataset_mismatch"):
+        native_workspace(
+            root, "verify_dataset", dataset_id="spectra", artifact=str(moved)
+        )
+    native_workspace(root, "register_dataset", dataset_id="other", artifact=str(moved))
+    with pytest.raises(RuntimeError, match="dataset_mismatch"):
+        native_workspace(root, "append", dataset_id="other", **fields)
+    native_workspace(root, "append", dataset_id="spectra", **fields)
+    view = native_workspace(root, "list")["result"]
+    assert view["runs"][0]["dataset_id"] == "spectra"
+    assert (
+        view["runs"][0]["input_content_fingerprint"]
+        == reference["result"]["input_content_fingerprint"]
+    )
+    assert view["datasets"][:2] == [reference["result"], retained["result"]]
+    backup = tmp_path / "backup"
+    native_workspace(root, "backup", destination=str(backup))
+    assert native_workspace(backup, "verify_objects")["result"]["object_count"] == 2
+    output = tmp_path / "recovered"
+    native_workspace(
+        backup, "export_dataset", dataset_id="copy", destination=str(output)
+    )
+    assert output.read_bytes() == original
+    native_workspace(
+        backup, "verify_dataset", dataset_id="spectra", artifact=str(output)
+    )

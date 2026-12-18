@@ -94,6 +94,20 @@ workspace_operations! {
     read "restore_sdk_v5" => RestoreSdkV5 {
         destination: PathBuf,
     },
+    write "register_dataset" => RegisterDataset {
+        dataset_id: String,
+        artifact: PathBuf,
+        #[serde(default)]
+        retain: bool,
+    },
+    read "verify_dataset" => VerifyDataset {
+        dataset_id: String,
+        artifact: PathBuf,
+    },
+    read "export_dataset" => ExportDataset {
+        dataset_id: String,
+        destination: PathBuf,
+    },
     write "save_recipe" => SaveRecipe {
         recipe_id: String,
         pipeline: NativePipelineRecipe,
@@ -144,6 +158,7 @@ workspace_operations! {
     write "append" => Append {
         run_id: String,
         recipe_id: String,
+        dataset_id: Option<String>,
         artifact: PathBuf,
     },
     read "identity" => Identity {},
@@ -409,6 +424,11 @@ fn visit_objects(
         files = sdk_v5::inventory(root, store)?;
         hashes.extend(files.values().map(String::as_str));
     }
+    for dataset in &view.datasets {
+        if dataset.get("sha256").is_some() {
+            hashes.insert(reference(dataset)?);
+        }
+    }
     for run in view.runs.iter().chain(&view.experiment_variants) {
         hashes.insert(reference(run)?);
         if is_experiment(run)? || run["profile"] == training::PROFILE {
@@ -500,11 +520,21 @@ fn insert_entry(
     Ok(tx.last_insert_rowid())
 }
 
+// IO owns scientific content identity. The optional object digest protects
+// the exact source bytes independently of JSON layout and normalization.
+fn dataset_fingerprint(bytes: &[u8]) -> Result<String> {
+    let source = serde_json::from_slice(bytes)?;
+    let content = nirs4all_io_crate::core::public_dataset::dataset_content_bytes(&source)
+        .map_err(|error| format!("invalid_dataset: {error}"))?;
+    Ok(digest(&content))
+}
+
 fn append(
     db: &mut Connection,
     root: &Path,
     run_id: &str,
     recipe_id: &str,
+    dataset_id: Option<&str>,
     path: &Path,
     expected: Option<i64>,
 ) -> Result<i64> {
@@ -532,19 +562,22 @@ fn append(
         }
         native_ids.push(&outcome["run_id"]);
     }
+    let input = &model["training_projection_provenance"]["input_content_fingerprint"];
     let hash = digest(&bytes);
+    let mut entry = json!({
+        "run_id":run_id, "recipe_id":recipe_id, "sha256":hash, "native_run_ids":native_ids,
+        "profile":model["schema"], "target_names":config["target_names"],
+        "input_content_fingerprint":input
+    });
+    if let Some(id) = dataset_id {
+        let dataset = lookup(db, id, "dataset")?;
+        if dataset["input_content_fingerprint"] != *input {
+            return Err("dataset_mismatch".into());
+        }
+        entry["dataset_id"] = json!(id);
+    }
     publish(root, &bytes, &hash)?;
-    insert(
-        db,
-        run_id,
-        "run",
-        json!({
-            "run_id":run_id, "recipe_id":recipe_id, "sha256":hash, "native_run_ids":native_ids,
-            "profile":model["schema"], "target_names":config["target_names"],
-            "input_content_fingerprint":model["training_projection_provenance"]["input_content_fingerprint"]
-        }),
-        expected,
-    )
+    insert(db, run_id, "run", entry, expected)
 }
 
 fn read_json_object(root: &Path, entry: &Value) -> Result<Value> {
@@ -584,6 +617,8 @@ struct Catalog {
     sdk_store: Option<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sdk_attempts: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    datasets: Vec<Value>,
     recipes: Vec<Value>,
     runs: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -598,6 +633,7 @@ struct Catalog {
 fn list(db: &Connection) -> Result<Catalog> {
     let mut entries = db.prepare("SELECT kind,metadata FROM entries ORDER BY revision")?;
     let mut rows = entries.query([])?;
+    let mut datasets = Vec::new();
     let mut recipes = Vec::new();
     let mut runs = Vec::new();
     let mut removed_runs = Vec::new();
@@ -609,6 +645,7 @@ fn list(db: &Connection) -> Result<Catalog> {
     while let Some(row) = rows.next()? {
         let value = serde_json::from_str::<Value>(&row.get::<_, String>(1)?)?;
         match row.get::<_, String>(0)?.as_str() {
+            "dataset" => datasets.push(value),
             "recipe" => recipes.push(value),
             "run" => runs.push(value),
             "removed_run" => removed_runs.push(value),
@@ -623,6 +660,7 @@ fn list(db: &Connection) -> Result<Catalog> {
     Ok(Catalog {
         sdk_store,
         sdk_attempts,
+        datasets,
         recipes,
         runs,
         removed_runs,
@@ -754,6 +792,49 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             sdk_v5::restore(root, &entry, &destination)?;
             entry
         }
+        RegisterDataset {
+            dataset_id,
+            artifact,
+            retain,
+        } => {
+            identifier(&dataset_id)?;
+            crate::results::regular_file(&artifact)?;
+            let bytes = fs::read(artifact)?;
+            let mut entry = json!({
+                "dataset_id":dataset_id, "input_content_fingerprint":dataset_fingerprint(&bytes)?
+            });
+            if retain {
+                let hash = digest(&bytes);
+                publish(root, &bytes, &hash)?;
+                entry["sha256"] = json!(hash);
+            }
+            revision = insert(&mut db, &dataset_id, "dataset", entry.clone(), expected)?;
+            entry
+        }
+        VerifyDataset {
+            dataset_id,
+            artifact,
+        } => {
+            let entry = lookup(&db, &dataset_id, "dataset")?;
+            drop(db);
+            crate::results::regular_file(&artifact)?;
+            if entry["input_content_fingerprint"] != dataset_fingerprint(&fs::read(artifact)?)? {
+                return Err("dataset_mismatch".into());
+            }
+            entry
+        }
+        ExportDataset {
+            dataset_id,
+            destination,
+        } => {
+            let entry = lookup(&db, &dataset_id, "dataset")?;
+            drop(db);
+            if entry.get("sha256").is_none() {
+                return Err("dataset_not_retained".into());
+            }
+            export_object(root, &entry, &destination)?;
+            entry
+        }
         SaveRecipe {
             recipe_id,
             pipeline,
@@ -866,9 +947,18 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         Append {
             run_id,
             recipe_id,
+            dataset_id,
             artifact,
         } => {
-            revision = append(&mut db, root, &run_id, &recipe_id, &artifact, expected)?;
+            revision = append(
+                &mut db,
+                root,
+                &run_id,
+                &recipe_id,
+                dataset_id.as_deref(),
+                &artifact,
+                expected,
+            )?;
             Value::Null
         }
         List {} => serde_json::to_value(list(&db)?)?,
@@ -957,10 +1047,22 @@ mod tests {
         );
         assert_eq!(description["request_schema"], SCHEMA);
         let operations = &description["operations"];
-        assert_eq!(operations.as_object().unwrap().len(), 23);
+        assert_eq!(operations.as_object().unwrap().len(), 26);
         for (request, read_only) in [
             (json!({"name":"identity"}), true),
             (json!({"name":"create","project_id":"project"}), false),
+            (
+                json!({"name":"register_dataset","dataset_id":"data","artifact":"file"}),
+                false,
+            ),
+            (
+                json!({"name":"verify_dataset","dataset_id":"data","artifact":"file"}),
+                true,
+            ),
+            (
+                json!({"name":"export_dataset","dataset_id":"data","destination":"file"}),
+                true,
+            ),
             (
                 json!({"name":"copy_sdk_v5","source":"store","project_id":"project"}),
                 false,
