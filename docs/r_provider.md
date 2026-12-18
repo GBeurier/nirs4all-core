@@ -58,7 +58,7 @@ nirs4all-core-archive runtime-prepare-r \
   --bundle "$DISTRIBUTION" --output prepared.json
 ```
 
-Use a private existing cache. Core copies the distribution to a unique
+Use a private existing cache and a system temporary directory without spaces. Core copies the distribution to a unique
 generation, checks the entire copied inventory before starting R, then
 runs a probe with `--vanilla`. It checks R home, library order, the exact
 package set, versions and namespace origins. Only private packages and

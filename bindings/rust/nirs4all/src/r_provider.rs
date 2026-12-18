@@ -40,7 +40,9 @@ fn install(lock: &RLock, bundle: &Path, generation: &Path) -> Result<()> {
     if measured["lock_sha256"] != lock.inventory_sha256 {
         return Err("runtime_inventory_mismatch".into());
     }
-    let scratch = tempfile::tempdir_in(generation)?;
+    // R refuses a temporary directory containing spaces. Keep working
+    // files in the host temporary root, independent of the cache prefix.
+    let scratch = tempfile::tempdir()?;
     let home = dir.join("R");
     let libs = std::env::join_paths([home.join("lib"), dir.join("lib")])?;
     let probe = scratch.path().join("probe.R");
