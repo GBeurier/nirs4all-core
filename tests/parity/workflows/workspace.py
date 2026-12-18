@@ -12,6 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest import TestCase
 
+import classification
 import numpy as np
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
@@ -59,11 +60,13 @@ def fresh_record(data):
     return record
 
 
-def create(root):
+def create(root, classifier):
     from nirs4all_core import native_workspace, run_multimodal
 
     path = root / "history"
-    data, policies, pipeline, *_ = ragged_fixture()
+    data, policies, pipeline, _, _, masks = ragged_fixture()
+    if classifier:
+        classification.configure(data, pipeline, masks)
     data["origin_ids"] = ["origin-" + name for name in data["origin_ids"]]
     for name, value in [
         ("train", data),
@@ -79,7 +82,7 @@ def create(root):
     native_workspace(
         path,
         "save_recipe",
-        recipe_id="ridge.1",
+        recipe_id="recipe.1",
         pipeline=pipeline,
         source_policies=policies,
     )
@@ -99,7 +102,7 @@ def create(root):
     receipt = native_workspace(
         path,
         "append",
-        recipe_id="ridge.1",
+        recipe_id="recipe.1",
         run_id="run:python",
         artifact=str(root / "model.json"),
     )
@@ -335,10 +338,9 @@ def append_and_check(path, host, operation, artifact, observations):
 
     run_id = f"run:{host}" if operation == "fit" else f"run:retrain:{host}"
     native_workspace(
-        path, "append", recipe_id="ridge.1", run_id=run_id, artifact=str(artifact)
+        path, "append", recipe_id="recipe.1", run_id=run_id, artifact=str(artifact)
     )
     result = native_workspace(path, "query", run_id=run_id, read_only=True)["result"]
-    compare(result, run_id)
     observations.append(
         {
             "host": host,
@@ -425,6 +427,39 @@ def verify_reader(root, reader, isolated):
     return results
 
 
+def verify_fit(root, observation, dataset, classifier, x):
+    host = observation["host"]
+    fitted = observation["operation"] == "fit"
+    run_id = f"run:{host}" if fitted else f"run:retrain:{host}"
+    if classifier:
+        artifact = root / (
+            f"selected-{host}.json" if fitted else f"retrained-{host}.json"
+        )
+        model = json.loads(artifact.read_bytes())
+
+    def check(result):
+        assert [t["run_id"] for t in result["targets"]] == [
+            f"{run_id}:target:0",
+            f"{run_id}:target:1",
+        ]
+        if classifier:
+            classification.verify_model(model, result, dataset, x)
+        else:
+            compare(result, run_id)
+
+    evidence = observation["evidence"]
+    check(evidence)
+    if run_id == "run:r":
+        broken = deepcopy(evidence)
+        broken["targets"][0]["oof_averages"][0]["predictions"]["values"][0][0] += 1
+        with TestCase().assertRaises(AssertionError):
+            check(broken)
+        missing = deepcopy(evidence)
+        missing["targets"].pop()
+        with TestCase().assertRaises(AssertionError):
+            check(missing)
+
+
 def verify(root, readers, env):
     from nirs4all_core import native_workspace, native_workspace_capabilities
 
@@ -464,10 +499,9 @@ def verify(root, readers, env):
     assert [r["run_id"] for r in view["result"]["runs"]] == ["run:python", "run:r"]
     for host, receipt in zip(["python", "r"], view["result"]["runs"], strict=True):
         assert receipt["sha256"] == (root / (host + ".sha256")).read_text()
-        assert receipt["recipe_id"] == "ridge.1"
+        assert receipt["recipe_id"] == "recipe.1"
         query = json.loads((root / f"{host}-query.json").read_text())
         assert query == native_workspace(path, "query", run_id=receipt["run_id"])
-        compare(query["result"], receipt["run_id"])
         observations.append(
             {
                 "host": host,
@@ -499,18 +533,16 @@ def verify(root, readers, env):
                     "response_sha256": results[receipt["run_id"]],
                 }
             )
-    # Negative controls check that the comparator cannot pass by counting runs.
-    broken = deepcopy(query["result"])
-    broken["targets"][0]["oof_averages"][0]["predictions"]["values"][0][0] += 1
-    with TestCase().assertRaises(AssertionError):
-        compare(broken, "run:r")
-    missing = deepcopy(query["result"])
-    missing["targets"].pop()
-    with TestCase().assertRaises(AssertionError):
-        compare(missing, "run:r")
     # Cold prediction from the moved project, after deleting the original exports.
     sources = exercise_directions(root, env, observations)
-    training_ids = [f"s{i}" for i in range(12)]
+    train = json.loads((root / "train.json").read_bytes())
+    dataset = train["dataset"]
+    classifier = dataset.get("task_type") == "classification"
+    x = encode(train)
+    for observation in observations:
+        if observation["operation"] in ("fit", "retrain"):
+            verify_fit(root, observation, dataset, classifier, x)
+    training_ids = dataset["sample_ids"]
     for label, suffix in CASES:
         record = json.loads((root / f"predict{suffix}.json").read_text())
         ds = record["dataset"]
@@ -529,13 +561,19 @@ def verify(root, readers, env):
             dataset=record,
             methods_library_path=os.environ["N4M_LIBRARY_PATH"],
         )["result"]
-        expected = replay_oracle(record if suffix else None)
-        check_replay(prediction, ds, expected, sources["r"])
+        expected = (
+            classification.replay_oracle(dataset, x, encode(record))
+            if classifier
+            else replay_oracle(record if suffix else None)
+        )
+        check_replay(prediction, ds, dataset["target_names"], expected, sources["r"])
         results = [("workspace", "r", prediction)]
         for producer, host in itertools.product(HOSTS, repeat=2):
             raw = (root / f"{host}-from-{producer}-{label}.json").read_bytes()
             result = json.loads(raw)
-            check_replay(result, ds, expected, sources[producer])
+            check_replay(
+                result, ds, dataset["target_names"], expected, sources[producer]
+            )
             results.append((host, producer, result))
         for host, producer, result in results:
             observations.append(
@@ -557,15 +595,22 @@ def verify(root, readers, env):
 
         # The four fits yield equal predictions, yet they represent distinct runs.
         with TestCase().assertRaises(AssertionError):
-            check_replay(prediction, ds, expected, sources["python"])
-        # Reordering identities or predictions alone must break the replay.
+            check_replay(
+                prediction, ds, dataset["target_names"], expected, sources["python"]
+            )
+        # Reordered identities or a single changed prediction must break replay.
         for field in ("sample_ids", "values"):
             broken = deepcopy(prediction)
             replay = broken["target_results"][1]["replay"]
             block = replay["outputs"][0]["predictions"][0]
-            block[field].reverse()
+            if field == "sample_ids":
+                block[field].reverse()
+            else:
+                block[field][0][0] += 1
             with TestCase().assertRaises(AssertionError):
-                check_replay(broken, ds, expected, sources["r"])
+                check_replay(
+                    broken, ds, dataset["target_names"], expected, sources["r"]
+                )
     print("workspace-reopen passed for Python, R, Octave and Node")
     return observations
 
@@ -580,7 +625,7 @@ def replay_oracle(record):
     ]
 
 
-def check_replay(prediction, ds, expected, sources):
+def check_replay(prediction, ds, names, expected, sources):
     projection = prediction["prediction_projection_provenance"]
     assert projection["sample_ids"] == ds["sample_ids"]
     presence = projection["source_projections"][1]["input_presence_mask"]
@@ -591,18 +636,25 @@ def check_replay(prediction, ds, expected, sources):
         assert {r["phase"] for r in entry["replay"]["lineage"]} == {"PREDICT"}
         block = entry["replay"]["outputs"][0]["predictions"][0]
         assert block["sample_ids"] == ds["sample_ids"]
-        assert entry["target_name"] == ["protein", "moisture"][t]
+        assert entry["target_name"] == names[t]
         assert block["target_names"] == [entry["target_name"]]
-        np.testing.assert_allclose(
-            block["values"], expected[t][:, None], rtol=2e-8, atol=2e-8
-        )
+        if ds.get("task_type") == "classification":
+            np.testing.assert_array_equal(block["values"], expected[t][:, None])
+        else:
+            np.testing.assert_allclose(
+                block["values"], expected[t][:, None], rtol=2e-8, atol=2e-8
+            )
 
 
-def run(*, include_go):
+def run(*, include_go, classifier=False):
     with tempfile.TemporaryDirectory(prefix="workspace é ") as folder:
         root = Path(folder)
         subprocess.run(
-            [sys.executable, Path(__file__).resolve(), "create"],
+            [
+                sys.executable,
+                Path(__file__).resolve(),
+                "classify" if classifier else "create",
+            ],
             cwd=root,
             check=True,
         )
@@ -610,8 +662,8 @@ def run(*, include_go):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["create"]:
-        create(Path.cwd())
+    if sys.argv[1:] in (["create"], ["classify"]):
+        create(Path.cwd(), sys.argv[1] == "classify")
     elif sys.argv[1:] == ["reopen"]:
         reopen_python(Path.cwd())
     elif sys.argv[1:] not in ([], ["--go"]):

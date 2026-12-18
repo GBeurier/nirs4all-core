@@ -20,12 +20,13 @@ selected = nirs4all.nativeWorkspace('moved', 'export_run', ...
     struct('run_id','run:r','destination','selected.json'), 'readOnly', true);
 assert(strcmp(selected.result.sha256, view.result.runs(2).sha256));
 file = fopen('list.json', 'w'); fprintf(file, '%s', raw); fclose(file);
+training = jsondecode(fileread('train.json'));
 for host = {'python', 'r'}
     id = ['run:' host{1}];
     [response, raw] = nirs4all.nativeWorkspace('moved', 'query', struct('run_id', id), 'readOnly', true);
     assert(strcmp(response.workspace_id, view.workspace_id));
-    assert(strcmp(response.result.targets(1).target_name, 'protein'));
-    assert(strcmp(response.result.targets(2).target_name, 'moisture'));
+    assert(strcmp(response.result.targets(1).target_name, training.dataset.target_names{1}));
+    assert(strcmp(response.result.targets(2).target_name, training.dataset.target_names{2}));
     file = fopen([host{1} '-query.json'], 'w'); fprintf(file, '%s', raw); fclose(file);
 end
 try

@@ -32,19 +32,24 @@ def required_cells():
             yield "u07", host, "load", case, "invalid_predictor"
     for host in ("sdk", "core"):
         yield "u07", host, "select", "grid", "passed"
+    for profile in ("ragged", "classification"):
+        yield from multimodal_cells(profile)
+
+
+def multimodal_cells(profile):
     for producer in ("python", "r"):
-        yield "ragged", producer, "fit", producer, "passed"
+        yield profile, producer, "fit", producer, "passed"
         for host in ("octave", "node", "go"):
-            yield "ragged", host, "query", producer, "passed"
+            yield profile, host, "query", producer, "passed"
     for producer in ("octave", "node"):
-        yield "ragged", producer, "fit", producer, "passed"
+        yield profile, producer, "fit", producer, "passed"
     for host in ("python", "r", "octave", "node"):
-        yield "ragged", host, "retrain", "python", "passed"
+        yield profile, host, "retrain", "python", "passed"
         for producer in ("python", "r", "octave", "node"):
             for case in ("original", "fresh"):
-                yield "ragged", host, "predict", f"{producer}:{case}", "passed"
+                yield profile, host, "predict", f"{producer}:{case}", "passed"
     for case in ("original", "fresh"):
-        yield "ragged", "workspace", "predict", f"r:{case}", "passed"
+        yield profile, "workspace", "predict", f"r:{case}", "passed"
 
 
 def require_complete(observations):
@@ -95,6 +100,7 @@ def main():
         for key, path in files.items()
     }
     observations = {"ragged": workspace.run(include_go=True), "u07": raw_u07.main()}
+    observations["classification"] = workspace.run(include_go=True, classifier=True)
     observations["u07"].extend(u07_selection.run(root, files["u07_example"]))
     require_complete(observations)
     # A missing consumer result must fail even if another replaces it and

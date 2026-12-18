@@ -10,7 +10,7 @@ model <- nirs4all_run_multimodal(read_text("train.json"), read_text("pipeline.js
                                policies, run_id = "run:r")
 nirs4all_native_multimodal_export(model, "r.json")
 receipt <- nirs4all_native_workspace("history", "append",
-    list(run_id = "run:r", recipe_id = "ridge.1", artifact = "r.json"))
+    list(run_id = "run:r", recipe_id = "recipe.1", artifact = "r.json"))
 stopifnot(receipt$revision == 4L, receipt$project_id == "fruit")
 snapshot <- nirs4all_native_workspace("history", "backup", list(destination = "snapshot"),
                                       read_only = TRUE)

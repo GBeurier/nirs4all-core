@@ -13,8 +13,8 @@ python tests/parity/workflows/workspace.py
 python -m pytest -q -rs bindings/python/tests/test_native_workspace.py
 ```
 
-The runner uses the existing synthetic two-target ragged fixture with distinct
-origin IDs. Python creates the project and registers opaque bytes. R appends and backs
+The runner uses the synthetic two-target ragged fixture with distinct
+origin IDs for regression and classification. Python creates the project and registers opaque bytes. R appends and backs
 up the project. Octave reads the relocated backup and extracts the inert
 state without the original exports. Node and Octave then fit the same
 two-target recipe. All four hosts replay each exported model on both
@@ -33,6 +33,22 @@ masks and sample order. The independent StandardScaler and Ridge reference
 uses full precision and the original mixed tolerance of 2e-8. A separate
 assertion retains the rounded feature witness. This tests a local process
 boundary and CPU replay, without claiming isolation from the host filesystem.
+
+### Masked classification
+
+The combined check repeats the same directed cases with a binary target and
+a three-class target whose labels are 3, 7 and 11. Both have missing values
+with a sentinel outside the label vocabulary. Each of the four native CPU
+hosts fits and explicitly retrains a separate one-component PLS-LDA model
+per target. The oracle fits the scaler on each training population, then
+uses only observed training labels for the centered PLS direction and LDA.
+It checks exact votes, identities, target masks and refit predictions.
+The two validation folds have different balanced accuracies on the
+three-class target. The equal and weighted train votes differ. The oracle
+checks accuracy, balanced accuracy and weighted F1 on each report against
+sklearn with absolute tolerance 1e-14. This profile covers Core's native
+multimodal operations. The Python SDK's generic estimator has its own
+target policy.
 
 ## U07 four-source predictor
 
@@ -92,17 +108,18 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only these synthetic cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-94 observations, including the expected refusals. It checks that a missing
+142 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
 | --- | --- | --- |
 | U07 | Two target labels for prediction and nine malformed envelopes refused on load by Python, R, Octave and JS | 44 |
 | U07 | Grouped grid selection via the installed Python SDK and direct Core Python controller | 2 |
-| Ragged | Python, R, Octave and Node fit. Octave, Node and Go query the initial Python and R runs | 10 |
-| Ragged | Four hosts replay each of the four exports on the original rows and four unseen samples with irregular timing and an absent signal | 32 |
-| Ragged | Core workspace replay of the R run on both cohorts | 2 |
-| Ragged | Four hosts explicitly retrain the Python export | 4 |
+| Ragged regression | Python, R, Octave and Node fit. Octave, Node and Go query the initial Python and R runs | 10 |
+| Ragged regression | Four hosts replay each of the four exports on the original rows and four unseen samples with irregular timing and an absent signal | 32 |
+| Ragged regression | Core workspace replay of the R run on both cohorts | 2 |
+| Ragged regression | Four hosts explicitly retrain the Python export | 4 |
+| Masked classification | The same four fit, six query, 34 replay and four explicit retraining cases | 48 |
 
 The receipt includes input digests, fit evidence with scopes and masks,
 reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records
