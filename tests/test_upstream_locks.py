@@ -3,6 +3,7 @@
 import json
 import shutil
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,9 +27,12 @@ class UpstreamLockTests(unittest.TestCase):
         methods.pop("integrity", None)
         self.lock.write_text(json.dumps(lock))
         refs = root / "compat/upstreams.toml"
-        refs.write_text(refs.read_text().replace('status = "candidate"', 'status = "npm-pending"'))
-        if 'status = "npm-pending"' not in refs.read_text():
-            refs.write_text(refs.read_text().replace('key = "methods"', 'key = "methods"\\nstatus = "npm-pending"'))
+        # Another owner can already be waiting for npm independently of Methods.
+        text = refs.read_text().replace('status = "candidate"', 'status = "npm-pending"')
+        methods_ref = next(row for row in tomllib.loads(text)["upstream"] if row["key"] == "methods")
+        if "status" not in methods_ref:
+            text = text.replace('key = "methods"', 'key = "methods"\nstatus = "npm-pending"')
+        refs.write_text(text)
 
     def test_missing_npm_records_block_full_publication_only(self):
         self.assertFalse(locks.check(False, published_cargo=True))
