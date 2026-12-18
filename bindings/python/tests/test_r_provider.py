@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from nirs4all_core import resolve_r_runtime
 
 CLI = os.environ.get("NIRS4ALL_CORE_CLI")
 pytestmark = pytest.mark.skipif(
@@ -53,6 +54,17 @@ def test_wrong_distribution_never_starts_r(tmp_path: Path):
         "packages": {"test": "1.0"},
     }
     prepare(tmp_path, bundle, spec, refusal="runtime_inventory_mismatch")
+    bounds = {"min": "1.0", "before": "5.0"}
+    request = {
+        "schema": "nirs4all.r-requirements.v1",
+        "inventory_sha256": spec["inventory_sha256"],
+        "version": bounds,
+        "packages": {"test": bounds},
+    }
+    with pytest.raises(RuntimeError, match="runtime_inventory_mismatch"):
+        resolve_r_runtime(request, bundle=bundle)
+    with pytest.raises(RuntimeError, match="invalid_r_requirements"):
+        resolve_r_runtime({**request, "packages": {"../test": bounds}}, bundle=bundle)
     assert not marker.exists()
     prepare(
         tmp_path,
@@ -72,6 +84,24 @@ def test_wrong_distribution_never_starts_r(tmp_path: Path):
 def test_private_library_restore(tmp_path: Path):
     bundle = Path(os.environ["NIRS4ALL_R_BUNDLE"])
     spec = json.loads(Path(os.environ["NIRS4ALL_R_LOCK"]).read_text())
+    name, version = next(iter(spec["packages"].items()))
+    request = {
+        "schema": "nirs4all.r-requirements.v1",
+        "inventory_sha256": spec["inventory_sha256"],
+        "version": {"min": spec["version"], "before": "5.0"},
+        "packages": {name: {"min": version, "before": "9999.0"}},
+    }
+    assert resolve_r_runtime(request, bundle=bundle) == spec
+    for override, reason in [
+        ({"version": {"min": "1.0", "before": spec["version"]}}, "R .* outside"),
+        ({"packages": {name: {"min": "0.0", "before": version}}}, "outside"),
+        (
+            {"packages": {"MissingPackage": request["packages"][name]}},
+            "missing private package",
+        ),
+    ]:
+        with pytest.raises(RuntimeError, match=reason):
+            resolve_r_runtime({**request, **override}, bundle=bundle)
     first = prepare(tmp_path, bundle, spec)
     assert not first["reused"]
     saved = first["inventory"]["lock_sha256"]

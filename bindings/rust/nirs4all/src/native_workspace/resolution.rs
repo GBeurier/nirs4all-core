@@ -125,27 +125,31 @@ pub(crate) struct RLock {
     pub(crate) packages: BTreeMap<String, String>,
 }
 
+pub(crate) fn r_version(value: &str) -> bool {
+    value.contains(['.', '-'])
+        && value
+            .split(['.', '-'])
+            .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+}
+
+pub(crate) fn r_package(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !name.ends_with('.')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
+}
+
 impl RLock {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.schema != "nirs4all.r-library.v1" {
             return Err("unsupported_r_lock".into());
         }
-        let version = |s: &str| {
-            let parts: Vec<_> = s.split(['.', '-']).collect();
-            parts.len() >= 2
-                && parts
-                    .iter()
-                    .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
-        };
         if !is_digest(&self.inventory_sha256)
-            || !version(&self.version)
+            || !r_version(&self.version)
             || self.packages.is_empty()
-            || self.packages.iter().any(|(name, pin)| {
-                !name.starts_with(|c: char| c.is_ascii_alphabetic())
-                    || name.ends_with('.')
-                    || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
-                    || !version(pin)
-            })
+            || self
+                .packages
+                .iter()
+                .any(|(name, pin)| !r_package(name) || !r_version(pin))
         {
             return Err("invalid_r_resolution".into());
         }

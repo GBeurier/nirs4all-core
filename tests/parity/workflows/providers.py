@@ -44,8 +44,17 @@ def python_client():
             }
             Path("requirements.json").write_text(json.dumps(requirements))
             resolved = core.resolve_python_runtime(requirements, **options)
-            assert resolved == lock
-            lock = resolved
+        else:
+            requirements = {
+                "schema": "nirs4all.r-requirements.v1",
+                "inventory_sha256": lock["inventory_sha256"],
+                "version": {"min": lock["version"], "before": "5.0"},
+                "packages": {"jsonlite": {"min": "1.0", "before": "3.0"}},
+            }
+            Path("r-requirements.json").write_text(json.dumps(requirements))
+            resolved = core.resolve_r_runtime(requirements, **options)
+        assert resolved == lock
+        lock = resolved
         reply = provider(lock, destination=Path("first"), **options)
         assert not reply["reused"]
         inventories[name] = {

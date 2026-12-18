@@ -37,9 +37,41 @@ Replace both paths below with absolute local paths.
 }
 ```
 
-Record the resulting `lock_sha256` in the resolution alongside the exact
-R version and DESCRIPTION versions for every private package. For example,
-a library containing only jsonlite could use this resolution.
+## Resolve version ranges against one distribution
+
+Review the measured distribution before approving its digest. Supply the
+approved `lock_sha256` as `inventory_sha256` in `requirements.json`.
+This example accepts R 4.3 or 4.4 and requires a private copy of jsonlite.
+
+```json
+{
+  "schema": "nirs4all.r-requirements.v1",
+  "inventory_sha256": "<approved lock_sha256>",
+  "version": {"min": "4.3.0", "before": "4.5.0"},
+  "packages": {"jsonlite": {"min": "1.0", "before": "3.0"}}
+}
+```
+
+```sh
+nirs4all-core-archive runtime-resolve-r \
+  --input requirements.json --bundle "$DISTRIBUTION" --output resolution.json
+```
+
+Core verifies a temporary private copy before executing its Rscript with
+`--vanilla`. R checks its own version and reads the private DESCRIPTION
+files. Each range includes `min` and excludes `before`. R compares versions
+using `package_version`. Missing or incompatible packages fail resolution.
+The result pins the whole private library, including packages outside the
+request. No packages are installed or fetched. The preparation step checks
+that these packages can actually load.
+
+The same operation is available through `resolve_r_runtime` in Python,
+`nirs4all_resolve_r_runtime` in R and `nirs4all.resolveRRuntime` in Octave.
+Keep the original JSON in Octave to preserve dotted package names.
+
+Review the lock before preparation. You can also supply an exact lock
+from your build records. A library containing only jsonlite could use
+this resolution.
 
 ```json
 {

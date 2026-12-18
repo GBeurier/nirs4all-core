@@ -22,10 +22,13 @@ for (runtime in c("python", "r")) {
     requirements <- jsonlite::fromJSON("requirements.json", simplifyVector = FALSE)
     resolved <- do.call(nirs4all_resolve_python_runtime, c(list(requirements = requirements), args))
     approved <- jsonlite::fromJSON("approved.json", simplifyVector = FALSE)
-    stopifnot(identical(ordered(resolved), ordered(approved)))
-    lock <- attr(resolved, "native_json")
+  } else {
+    requirements <- jsonlite::fromJSON("r-requirements.json", simplifyVector = FALSE)
+    resolved <- do.call(nirs4all_resolve_r_runtime, c(list(requirements = requirements), args))
+    approved <- jsonlite::fromJSON(lock, simplifyVector = FALSE)
   }
-  args$lock <- lock
+  stopifnot(identical(ordered(resolved), ordered(approved)))
+  args$lock <- attr(resolved, "native_json")
   prepare <- function(folder, digest = NULL) {
     do.call(provider, c(args, list(destination = folder, restore_inventory_sha256 = digest)))
   }

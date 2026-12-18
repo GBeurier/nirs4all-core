@@ -200,7 +200,7 @@ fn identifier(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_digest(value: &str) -> bool {
+pub(crate) fn is_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

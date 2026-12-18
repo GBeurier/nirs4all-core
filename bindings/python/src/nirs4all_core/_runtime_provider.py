@@ -32,6 +32,21 @@ def resolve_python_runtime(
     )
 
 
+def resolve_r_runtime(
+    requirements: dict[str, Any],
+    *,
+    bundle: str | Path,
+    cli: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve an approved Linux R bundle to an exact private library lock.
+
+    Core verifies a private copy and starts its Rscript to check the ranges
+    in a nirs4all.r-requirements.v1 request. Review the complete resulting
+    nirs4all.r-library.v1 lock before calling prepare_r_runtime.
+    """
+    return _invoke(cli, "runtime-resolve-r", requirements, bundle=bundle)
+
+
 def prepare_python_runtime(
     lock: dict[str, Any],
     *,

@@ -126,8 +126,10 @@ Set absolute paths in the environment.
 | `NIRS4ALL_R_LOCK`, `NIRS4ALL_R_BUNDLE` | [R resolution](../../../docs/r_provider.md) and private distribution |
 | `NIRS4ALL_CORE_CLI`, `NIRS4ALL_MATLAB` | Native executable and unpacked Octave package directory |
 
-Run `python tests/parity/workflows/providers.py` with the installed wheel.
-Python uses the embedded library. R and Octave use the CLI. All three
+Use R 4.x with a private jsonlite version in `[1.0, 3.0)` for the
+distribution check. Run `python tests/parity/workflows/providers.py` with
+the installed wheel. Python uses the embedded library. R and Octave use
+the CLI. All three resolve the private R bundle and local Python wheels,
 prepare both runtimes in new caches and refuse a different restore digest.
 The runner compares exact path-free locks and resolution hashes across
 hosts. Allow space for three copies of each installation.

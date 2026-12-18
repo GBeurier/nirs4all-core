@@ -88,6 +88,7 @@ fn options(
             | "runtime-bind-training"
             | "runtime-inventory"
             | "runtime-restore"
+            | "runtime-resolve-r"
             | "runtime-resolve-python"
             | "runtime-prepare-python"
             | "runtime-prepare-r"
@@ -118,6 +119,7 @@ fn options(
         | "multimodal-predictor-check"
         | "dataset-compatible-schemas" => &["input", "output"],
         "multimodal-replay-inputs" => &["archive", "input", "output", "workdir"],
+        "runtime-resolve-r" => &["input", "output", "bundle"],
         "runtime-prepare-r" => &[
             "input",
             "output",
@@ -705,18 +707,22 @@ fn execute(command: &str, values: &BTreeMap<String, OsString>) -> Result<()> {
             );
         }
     }
-    if command == "runtime-prepare-r" {
+    if matches!(command, "runtime-prepare-r" | "runtime-resolve-r") {
         #[cfg(not(target_os = "linux"))]
         return Err("unsupported_runtime_provider".into());
         #[cfg(target_os = "linux")]
         {
             let input = read_json_transport(Path::new(required(values, "input")?))?;
+            let bundle = Path::new(required(values, "bundle")?);
+            if command == "runtime-resolve-r" {
+                return emit_json(values, &crate::r_provider::resolve(&input, bundle)?);
+            }
             return emit_json(
                 values,
                 &crate::r_provider::prepare(
                     &input,
                     Path::new(required(values, "destination")?),
-                    Path::new(required(values, "bundle")?),
+                    bundle,
                     values
                         .get("restore-inventory-sha256")
                         .map(|v| v.to_str().ok_or("invalid_restore_digest"))

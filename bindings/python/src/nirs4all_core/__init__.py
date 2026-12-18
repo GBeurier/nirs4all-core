@@ -2,6 +2,7 @@
 
 __version__ = "0.8.0"
 
+from . import methods
 from ._archive import (
     NativeArchiveUnavailableError,
     inspect_methods_archive_v2_predictors,
@@ -35,17 +36,6 @@ from ._conformal import (
 )
 from ._dataset import Dataset, dataset
 from ._execution import PortableDataset, parse_execution_plan, run_portable_pipeline
-from . import methods
-from ._native_pipeline import NativePipeline, run_pipeline
-from ._native_multimodal import NativeMultimodal, run_multimodal
-from ._native_workspace import native_workspace, native_workspace_capabilities
-from ._runtime_provider import (
-    bind_training_runtimes,
-    prepare_python_runtime,
-    prepare_r_runtime,
-    resolve_python_runtime,
-    restore_runtimes,
-)
 from ._multimodal import MultimodalPredictor
 from ._multimodal_archive import predict_multimodal_archive
 from ._n4a import (
@@ -67,6 +57,9 @@ from ._n4m_roles import (
     N4mRolePipeline,
     n4m_role_capabilities,
 )
+from ._native_multimodal import NativeMultimodal, run_multimodal
+from ._native_pipeline import NativePipeline, run_pipeline
+from ._native_workspace import native_workspace, native_workspace_capabilities
 from ._pipeline import (
     PipelineDefinition,
     load_pipeline_definition,
@@ -74,6 +67,14 @@ from ._pipeline import (
 )
 from ._results import Experiment, open_experiment, save_experiment
 from ._robustness import robustness
+from ._runtime_provider import (
+    bind_training_runtimes,
+    prepare_python_runtime,
+    prepare_r_runtime,
+    resolve_python_runtime,
+    resolve_r_runtime,
+    restore_runtimes,
+)
 from ._topology import (
     CORE_FACADE_EXPORTS,
     EXECUTION_ENGINE_EXPORTS,
@@ -107,10 +108,6 @@ io = LazyUpstream("io")
 __aggregate_import__ = __name__
 
 __all__ = [
-    "NativePipeline",
-    "NativeMultimodal",
-    "run_multimodal",
-    "run_pipeline",
     "CORE_FACADE_EXPORTS",
     "EXECUTION_ENGINE_EXPORTS",
     "N4M_ROLE_PREFIX",
@@ -122,8 +119,13 @@ __all__ = [
     "Experiment",
     "LazyUpstream",
     "MultimodalPredictor",
+    "N4aContainer",
+    "N4aFile",
+    "N4aMemberStream",
     "N4mRolePipeline",
     "NativeArchiveUnavailableError",
+    "NativeMultimodal",
+    "NativePipeline",
     "PipelineDefinition",
     "PortableDataset",
     "TuningResult",
@@ -135,13 +137,13 @@ __all__ = [
     "calibrate",
     "capability_manifest",
     "conformal_metrics",
-    "execution_profiles",
     "core_facade_exports",
     "dag_ml",
     "dag_ml_data",
     "dataset",
     "datasets",
     "execution_engine_exports",
+    "execution_profiles",
     "export",
     "export_calibrated",
     "formats",
@@ -149,9 +151,6 @@ __all__ = [
     "import_upstream",
     "import_workspace",
     "inspect_methods_archive_v2_predictors",
-    "N4aContainer",
-    "N4aFile",
-    "N4aMemberStream",
     "inspect_n4a_bytes",
     "io",
     "load",
@@ -167,6 +166,7 @@ __all__ = [
     "open_experiment",
     "open_n4a_container",
     "open_n4a_file",
+    "open_native_package",
     "open_workspace",
     "parse_execution_plan",
     "portable_class_names",
@@ -178,7 +178,6 @@ __all__ = [
     "prepare_python_runtime",
     "prepare_r_runtime",
     "produce_n4a_native",
-    "open_native_package",
     "read_archive_v2_payloads",
     "read_archive_v3_view",
     "read_native_package_view",
@@ -191,14 +190,15 @@ __all__ = [
     "replay_methods_archive_v3",
     "require_upstream",
     "resolve_python_runtime",
+    "resolve_r_runtime",
     "restore_runtimes",
     "resume_tuning",
     "retrain",
     "retrain_n4a_native",
-    "write_n4a_container",
-    "write_n4a_file",
     "robustness",
     "run",
+    "run_multimodal",
+    "run_pipeline",
     "run_portable_pipeline",
     "runtime_surfaces",
     "save_experiment",
@@ -207,6 +207,8 @@ __all__ = [
     "upstream_status",
     "upstreams",
     "validate_core_facade",
+    "write_n4a_container",
+    "write_n4a_file",
     "write_native_predictor_package",
     "write_native_refit_package",
 ]
