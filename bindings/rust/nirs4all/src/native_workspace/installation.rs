@@ -111,6 +111,18 @@ pub(super) fn retain(
         if let Some(resolution) = &inventory.resolution {
             resolution.validate(&lock.runtime, &inventory.lock_sha256)?;
         }
+        inventory.validate_lock()?;
+        if !wanted.remove(&(lock.runtime.clone(), inventory.lock_sha256.clone())) {
+            return Err("runtime_inventory_mismatch".into());
+        }
+    }
+    inventories.sort_by(|a, b| a.lock_sha256.cmp(&b.lock_sha256));
+    Ok(serde_json::to_value(inventories)?)
+}
+
+impl Inventory {
+    fn validate_lock(&self) -> Result<()> {
+        let lock = &self.lock;
         identifier(&lock.os)?;
         identifier(&lock.arch)?;
         if lock.schema != SCHEMA
@@ -120,25 +132,27 @@ pub(super) fn retain(
                 .components
                 .iter()
                 .any(|(id, hash)| identifier(id).is_err() || !is_digest(hash))
-            || inventory.lock_sha256 != lock_digest(lock)?
-            || !wanted.remove(&(lock.runtime.clone(), inventory.lock_sha256.clone()))
+            || self.lock_sha256 != lock_digest(lock)?
         {
             return Err("runtime_inventory_mismatch".into());
         }
+        Ok(())
     }
-    inventories.sort_by(|a, b| a.lock_sha256.cmp(&b.lock_sha256));
-    Ok(serde_json::to_value(inventories)?)
 }
 
 impl Installation {
     pub(super) fn inventory(self) -> Result<Value> {
+        Ok(serde_json::to_value(self.measure_inventory()?)?)
+    }
+
+    fn measure_inventory(self) -> Result<Inventory> {
         let lock = self.measure_lock()?;
         let lock_sha256 = lock_digest(&lock)?;
-        Ok(serde_json::to_value(Inventory {
+        Ok(Inventory {
             lock,
             lock_sha256,
             resolution: None,
-        })?)
+        })
     }
 
     fn measure_lock(self) -> Result<Lock> {
@@ -249,16 +263,19 @@ pub(super) fn plan(entry: &Value) -> Result<Value> {
     )
 }
 
-fn assign(mut wanted: Groups, installations: Vec<Installation>) -> Result<BTreeMap<String, usize>> {
-    if installations.len() != wanted.len() {
+type Indices = BTreeMap<String, usize>;
+
+fn assign(mut wanted: Groups, inventories: &[Inventory]) -> Result<Indices> {
+    if inventories.len() != wanted.len() {
         return Err("runtime_installation_coverage".into());
     }
     let mut installation_indices = BTreeMap::new();
-    for (index, installation) in installations.into_iter().enumerate() {
-        let lock = installation.measure_lock()?;
-        let hash = lock_digest(&lock)?;
+    for (index, inventory) in inventories.iter().enumerate() {
         let nodes = wanted
-            .remove(&(lock.runtime, hash))
+            .remove(&(
+                inventory.lock.runtime.clone(),
+                inventory.lock_sha256.clone(),
+            ))
             .ok_or("runtime_inventory_mismatch")?;
         for node in nodes {
             installation_indices.insert(node, index);
@@ -267,8 +284,22 @@ fn assign(mut wanted: Groups, installations: Vec<Installation>) -> Result<BTreeM
     Ok(installation_indices)
 }
 
+fn measure_candidates(
+    wanted: Groups,
+    installations: Vec<Installation>,
+) -> Result<(Indices, Vec<Inventory>)> {
+    if installations.len() != wanted.len() {
+        return Err("runtime_installation_coverage".into());
+    }
+    let inventories = installations
+        .into_iter()
+        .map(Installation::measure_inventory)
+        .collect::<Result<Vec<_>>>()?;
+    Ok((assign(wanted, &inventories)?, inventories))
+}
+
 pub(super) fn verify(entry: &Value, installations: Vec<Installation>) -> Result<Value> {
-    let installation_indices = assign(groups(entry)?, installations)?;
+    let (installation_indices, _) = measure_candidates(groups(entry)?, installations)?;
     Ok(
         json!({"run_id":entry["run_id"], "package_sha256":entry["sha256"],
               "requirements":entry["requirements"], "controllers":entry["controllers"],
@@ -282,6 +313,80 @@ struct TrainingBindings {
     schema: String,
     requirements: Vec<Requirement>,
     installations: Vec<Installation>,
+}
+
+const BINDING_SCHEMA: &str = "nirs4all.training-bindings.v1";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Controller {
+    controller_id: String,
+    controller_version: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TrainingBinding {
+    schema: String,
+    training_request_fingerprint: String,
+    controllers: BTreeMap<String, Controller>,
+    requirements: Vec<Requirement>,
+    predictor_node_ids: Vec<String>,
+    installation_indices: Indices,
+    inventories: Vec<Inventory>,
+}
+
+impl TrainingBinding {
+    /// Check host declarations against DAG identities. This neither authenticates
+    /// the host nor demonstrates that any installation executed the training.
+    pub(super) fn checked(
+        mut self,
+        outcome: &dag_ml_core::TrainingOutcome,
+        predictors: &[Requirement],
+    ) -> Result<Value> {
+        if self.schema != BINDING_SCHEMA {
+            return Err("unsupported_training_bindings".into());
+        }
+        let plan = &outcome.effective_plan;
+        let controllers = super::training::controllers(plan, plan.node_plans.keys());
+        if self.training_request_fingerprint != outcome.training_request_fingerprint
+            || serde_json::to_value(&self.controllers)? != controllers
+            || !self
+                .predictor_node_ids
+                .iter()
+                .eq(predictors.iter().map(|r| &r.node))
+        {
+            return Err("training_binding_mismatch".into());
+        }
+        self.requirements.sort_by(|a, b| a.node.cmp(&b.node));
+        let nodes = super::requirement_nodes(&self.requirements)?;
+        if !nodes
+            .iter()
+            .copied()
+            .eq(plan.node_plans.keys().map(|id| id.as_str()))
+        {
+            return Err("training_requirements_mismatch".into());
+        }
+        let bound = self
+            .requirements
+            .iter()
+            .filter(|r| self.predictor_node_ids.binary_search(&r.node).is_ok());
+        if !bound.eq(predictors) {
+            return Err("predictor_requirements_mismatch".into());
+        }
+        for inventory in &self.inventories {
+            // Pre-training measurements never contain provider instructions.
+            if inventory.resolution.is_some() {
+                return Err("training_binding_mismatch".into());
+            }
+            inventory.validate_lock()?;
+        }
+        let wanted = group_requirements(&self.requirements, &controllers)?;
+        if self.installation_indices != assign(wanted, &self.inventories)? {
+            return Err("training_binding_mismatch".into());
+        }
+        Ok(serde_json::to_value(self)?)
+    }
 }
 
 /// Bind every training node, including nodes absent from the fitted predictor.
@@ -305,19 +410,61 @@ pub(crate) fn bind_training(request: &str, input: &str) -> Result<Value> {
     }
     let controllers = super::training::controllers(&projection.plan, planned.keys());
     let groups = group_requirements(&bindings.requirements, &controllers)?;
-    let installation_indices = assign(groups, bindings.installations)?;
+    let (installation_indices, inventories) = measure_candidates(groups, bindings.installations)?;
     Ok(json!({
-        "schema":"nirs4all.training-bindings.v1",
+        "schema":BINDING_SCHEMA,
         "training_request_fingerprint":projection.request_fingerprint,
         "controllers":controllers, "requirements":bindings.requirements,
         "predictor_node_ids":projection.predictor_node_ids,
         "installation_indices":installation_indices,
+        "inventories":inventories,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_inventory_order_defines_training_indices() {
+        let temp = tempfile::tempdir().unwrap();
+        let candidates = ["transform:snv", "model:base"].map(|node| {
+            let file = temp.path().join(node.split_once(':').unwrap().1);
+            fs::write(&file, node).unwrap();
+            json!({"runtime":"fixture","executable":file,"components":[{"id":"lib","path":file}]})
+        });
+        let inventories = candidates
+            .each_ref()
+            .map(|spec| super::super::runtime_inventory(&spec.to_string()).unwrap());
+        let requirements = ["transform:snv", "model:base"].into_iter().zip(&inventories)
+            .map(|(node, item)| json!({"node":node,"runtime":"fixture","lock_sha256":item["lock_sha256"]}))
+            .collect::<Vec<_>>();
+        let request = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "tests/fixtures/methods/examples/fixtures/training/training_request_refit.v1.json",
+        );
+        let request = fs::read_to_string(request).unwrap();
+        let bind = |installations| {
+            let input = json!({"schema":"nirs4all.runtime-bind-training.v1",
+                "requirements":requirements, "installations":installations});
+            bind_training(&request, &input.to_string()).unwrap()
+        };
+        let first = bind(candidates.clone());
+        assert_eq!(
+            first["installation_indices"],
+            json!({"model:base":1,"transform:snv":0})
+        );
+        assert_eq!(first["inventories"], json!(inventories));
+        let [a, b] = candidates;
+        let second = bind([b, a]);
+        assert_eq!(
+            second["installation_indices"],
+            json!({"model:base":0,"transform:snv":1})
+        );
+        assert_eq!(
+            second["inventories"],
+            json!([inventories[1], inventories[0]])
+        );
+    }
 
     #[test]
     fn verify_local_components_without_running_them() {

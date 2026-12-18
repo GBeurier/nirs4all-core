@@ -7,9 +7,20 @@ use super::{
 use crate::results::regular_file;
 pub(super) use dag_ml_core::FACET_PREDICTOR_PACKAGE as PROFILE;
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Import {
+    outcome: PathBuf,
+    package: PathBuf,
+    requirements: Vec<Requirement>,
+    inventories: Option<Vec<super::installation::Inventory>>,
+    binding: Option<super::installation::TrainingBinding>,
+}
 
 pub(super) fn controllers<'a>(
     execution: &dag_ml_core::ExecutionPlan,
@@ -30,19 +41,23 @@ pub(super) fn controllers<'a>(
 pub(super) fn import(
     db: &mut Connection,
     root: &Path,
-    outcome: &Path,
-    package: &Path,
-    mut requirements: Vec<Requirement>,
-    inventories: Option<Vec<super::installation::Inventory>>,
+    input: Import,
     expected: Option<i64>,
 ) -> Result<(i64, Value)> {
+    let Import {
+        outcome,
+        package,
+        mut requirements,
+        inventories,
+        binding,
+    } = input;
     requirements.sort_by(|a, b| a.node.cmp(&b.node));
     let nodes = requirement_nodes(&requirements)?;
     let inventories = inventories
         .map(|items| super::installation::retain(&requirements, items))
         .transpose()?;
-    regular_file(outcome)?;
-    regular_file(package)?;
+    regular_file(&outcome)?;
+    regular_file(&package)?;
     let proofs = dag_ml_core::build_training_artifact_facets_from_bytes(
         &fs::read(outcome)?,
         &fs::read(package)?,
@@ -71,6 +86,9 @@ pub(super) fn import(
         return Err("predictor_requirements_mismatch".into());
     }
 
+    let binding = binding
+        .map(|receipt| receipt.checked(outcome, &requirements))
+        .transpose()?;
     let controllers = controllers(&package.effective_plan, &package.predictor_node_ids);
     let mut members = json!({});
     for (name, proof) in [
@@ -94,6 +112,9 @@ pub(super) fn import(
     });
     if let Some(items) = inventories {
         entry["inventories"] = items;
+    }
+    if let Some(receipt) = binding {
+        entry["binding"] = receipt;
     }
     let revision = insert(db, run_id, "run", entry.clone(), expected)?;
     Ok((revision, entry))
@@ -135,7 +156,95 @@ pub(super) fn export(root: &Path, entry: &Value, destination: &Path) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_workspace::{digest, execute, runtime_inventory, SCHEMA};
+    use crate::native_workspace::{bind_training, digest, execute, runtime_inventory, SCHEMA};
+
+    #[test]
+    fn checked_binding_precedes_publication_and_survives_export() {
+        let pair = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/methods/artifact_facets/native_role");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let call = |op: Value| {
+            execute(
+                &root,
+                &json!({"schema":SCHEMA,"operation":op}).to_string(),
+                None,
+            )
+        };
+        call(json!({"name":"create","project_id":"history"})).unwrap();
+        let local = temp.path().join("inert");
+        fs::write(&local, b"not executable").unwrap();
+        let installation = json!({"runtime":"fixture","executable":local,
+            "components":[{"id":"lib","path":local}]});
+        let measured = runtime_inventory(&installation.to_string()).unwrap();
+        let requirements = json!([{"node":"model:base", "runtime":"fixture",
+                                   "lock_sha256":measured["lock_sha256"]}]);
+        let binding = bind_training(
+            &fs::read_to_string(pair.join("source_training_request.json")).unwrap(),
+            &json!({"schema":"nirs4all.runtime-bind-training.v1",
+                    "requirements":requirements,"installations":[installation]})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(binding["inventories"], json!([measured]));
+        fs::remove_file(local).unwrap();
+        let op = json!({"name":"import_training","binding":binding,"requirements":requirements,
+            "outcome":pair.join("training_outcome.json"),"package":pair.join("predictor_package.json")});
+        for (field, changed, reason) in [
+            (
+                "/requirements/0/lock_sha256",
+                json!("a".repeat(64)),
+                "predictor_requirements_mismatch",
+            ),
+            (
+                "/binding/schema",
+                json!("unknown"),
+                "unsupported_training_bindings",
+            ),
+            (
+                "/binding/training_request_fingerprint",
+                json!("b".repeat(64)),
+                "training_binding_mismatch",
+            ),
+            (
+                "/binding/controllers/model:base/controller_version",
+                json!("changed"),
+                "training_binding_mismatch",
+            ),
+            (
+                "/binding/predictor_node_ids",
+                json!([]),
+                "training_binding_mismatch",
+            ),
+            (
+                "/binding/installation_indices/model:base",
+                json!(1),
+                "training_binding_mismatch",
+            ),
+            (
+                "/binding/inventories/0/lock/executable",
+                json!("/bin/program"),
+                "runtime_inventory_mismatch",
+            ),
+        ] {
+            let mut bad = op.clone();
+            *bad.pointer_mut(field).unwrap() = changed;
+            assert_eq!(call(bad).unwrap_err().to_string(), reason, "{field}");
+        }
+        let mut bad = op.clone();
+        bad["binding"]["installations"] = json!([installation]);
+        assert!(call(bad).is_err());
+        assert_eq!(fs::read_dir(root.join("objects")).unwrap().count(), 0);
+        let entry = call(op).unwrap()["result"].clone();
+        assert_eq!(entry["binding"], binding);
+        assert!(!entry.to_string().contains(temp.path().to_str().unwrap()));
+        let target = temp.path().join("exported");
+        call(json!({"name":"export_training","run_id":entry["run_id"],"destination":target}))
+            .unwrap();
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(target.join("receipt.json")).unwrap()).unwrap();
+        assert_eq!(receipt, entry);
+    }
 
     #[test]
     fn export_training_round_trips_one_run_with_its_path_free_inventory() {

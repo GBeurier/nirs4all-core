@@ -146,6 +146,7 @@ def test_bind_training_before_dispatch(tmp_path: Path) -> None:
     exe.write_bytes(b"must not execute")
     candidates = []
     requirements = []
+    inventories = []
     for node in ("transform:snv", "model:base"):
         package = tmp_path / node.split(":")[1]
         package.write_text(node)
@@ -158,6 +159,7 @@ def test_bind_training_before_dispatch(tmp_path: Path) -> None:
         inventory = native_workspace(
             project, "runtime_inventory", installation=spec, read_only=True
         )["result"]
+        inventories.append(inventory)
         requirements.append(
             {
                 "node": node,
@@ -178,12 +180,14 @@ def test_bind_training_before_dispatch(tmp_path: Path) -> None:
     assert result["schema"] == "nirs4all.training-bindings.v1"
     assert result["installation_indices"] == {"model:base": 1, "transform:snv": 0}
     assert result["requirements"] == requirements[::-1]
+    assert result["inventories"] == inventories
     assert (
         result["controllers"]["model:base"]["controller_id"] == "controller:model.mock"
     )
     assert str(tmp_path) not in json.dumps(result)
     assert bind(installations=candidates[::-1]) == {
         **result,
+        "inventories": inventories[::-1],
         "installation_indices": {"model:base": 0, "transform:snv": 1},
     }
     source = json.loads(training.read_bytes())

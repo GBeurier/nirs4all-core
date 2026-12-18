@@ -89,7 +89,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
-| import_training | `outcome`, `package` and `requirements`, optional `inventories`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
+| import_training | `outcome`, `package` and `requirements`, optional `inventories` and `binding`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
 | plan_installations | `run_id`. Group retained predictor requirements without inspecting or running local software. |
 | verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
@@ -283,12 +283,30 @@ The same operation is available as `runtime-bind-training --training-request
 training.json --input local.json`, `nirs4all_bind_training_runtimes` in R and
 `nirs4all.bindTrainingRuntimes` in Octave. The response schema is
 `nirs4all.training-bindings.v1`. Its indices are zero-based in every host.
-Use them only with the same candidate array and immutable installations.
-The receipt carries no executable paths. The host still approves launchers
-and must check controller versions, capabilities and codecs before use.
-For `import_training`, retain the requirements and inventories of the
-predictor nodes. Use `verify_installations` against that retained record
-for subsequent replay.
+The measured `inventories` follow candidate order. Use the indices only
+with that same array and immutable installations. The receipt carries no
+executable paths. The host still approves launchers and must check
+controller versions, capabilities and codecs before use.
+
+Pass the complete response as `binding` to `import_training` to retain
+the preflight alongside the outcome. Core checks the request fingerprint,
+controller identities and versions, training coverage, inventory digests,
+indices and predictor subset before publishing any objects. This records
+the host's declaration. It cannot attest which processes actually ran.
+Imports without a binding remain readable and make no preflight claim.
+
+```python
+entry = native_workspace(
+    "fruit", "import_training", outcome="outcome.json", package="package.json",
+    binding=binding, requirements=predictor_requirements,
+    inventories=predictor_inventories,
+)["result"]
+```
+
+The top-level requirements and optional inventories cover only predictor
+nodes. These inventories can include approved resolutions for restoration.
+Use `verify_installations` on this subset before replay. An exported
+`receipt.json` includes the full training binding when supplied.
 
 ### Inspect and restore a managed run
 

@@ -112,12 +112,7 @@ workspace_operations! {
         artifact: PathBuf,
         snapshot_origin: Option<experiment::SnapshotOrigin>,
     },
-    write "import_training" => ImportTraining {
-        outcome: PathBuf,
-        package: PathBuf,
-        requirements: Vec<Requirement>,
-        inventories: Option<Vec<installation::Inventory>>,
-    },
+    write "import_training" => ImportTraining(Box<training::Import>),
     read "runtime_inventory" => RuntimeInventory {
         installation: installation::Installation,
     },
@@ -166,7 +161,7 @@ struct OpaqueState {
     sha256: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Requirement {
     node: String,
@@ -717,21 +712,8 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             revision = committed;
             receipt
         }
-        ImportTraining {
-            outcome,
-            package,
-            requirements,
-            inventories,
-        } => {
-            let (committed, entry) = training::import(
-                &mut db,
-                root,
-                &outcome,
-                &package,
-                requirements,
-                inventories,
-                expected,
-            )?;
+        ImportTraining(input) => {
+            let (committed, entry) = training::import(&mut db, root, *input, expected)?;
             revision = committed;
             entry
         }
