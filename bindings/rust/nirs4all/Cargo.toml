@@ -17,6 +17,7 @@ include = [
     "LICENSES/CECILL-2.1.txt",
     "LICENSES/AGPL-3.0-or-later.txt",
     "src/**/*.rs",
+    "src/r_provider_probe.R",
     "tests/fixtures/methods/**",
     "tests/methods_*.rs",
     "tests/support/methods.rs",

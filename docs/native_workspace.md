@@ -187,6 +187,7 @@ identifier and lowercase digest rules apply. Declaration order is immaterial.
 Runtime names and lock digests are host assertions. Import never installs
 or authenticates those environments. On a trusted POSIX host you can
 [prepare an offline Python installation](python_provider.md) separately.
+On Linux you can also [restore a private R library](r_provider.md).
 
 `list` exposes the receipt in `runs` under `dagml.portable_predictor_package`.
 It includes the original run ID, selection scope, fingerprints, requirements

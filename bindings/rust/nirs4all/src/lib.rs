@@ -53,6 +53,10 @@ pub mod portable_execution;
 pub mod procedure_charts;
 #[cfg(unix)]
 mod python_provider;
+#[cfg(target_os = "linux")]
+mod r_provider;
+#[cfg(unix)]
+mod runtime_provider;
 pub use procedure_charts::{
     open_procedure_chart_results, replay_procedure_charts, reproduce_procedure_chart_results,
     run_procedure_charts, seal_procedure_chart_results, validate_procedure_chart_record,

@@ -72,8 +72,9 @@ ordinary reuse fails. To rebuild after drift or restore under a new cache
 root, supply the same approved inputs plus
 `--restore-inventory-sha256 "$EXPECTED_LOCK_SHA256"`. Core compares the
 new inventory with the saved digest before publishing the replacement.
-A missing wheel or different inventory leaves any active generation
-unchanged. Use a fresh output filename on each invocation.
+A matching active installation is reused even with the restore flag.
+If a rebuild is needed, a missing wheel or different inventory leaves
+the previous generation unchanged. Use a fresh output filename on each invocation.
 
 A SQLite writer transaction serializes preparation per resolution.
 Different resolutions can prepare concurrently. A successful switch

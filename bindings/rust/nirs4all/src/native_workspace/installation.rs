@@ -109,7 +109,7 @@ pub(super) fn retain(
     for inventory in &inventories {
         let lock = &inventory.lock;
         if let Some(resolution) = &inventory.resolution {
-            resolution.validate(&lock.runtime)?;
+            resolution.validate(&lock.runtime, &inventory.lock_sha256)?;
         }
         identifier(&lock.os)?;
         identifier(&lock.arch)?;

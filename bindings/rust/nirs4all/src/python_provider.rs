@@ -1,15 +1,11 @@
 //! Explicit, host-authorized POSIX preparation of a local wheel set.
 //! The workspace never invokes this provider or supplies executable paths.
-use crate::native_workspace::resolution::{resolution_digest, PythonLock};
-use crate::native_workspace::runtime_inventory;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use crate::native_workspace::resolution::PythonLock;
+use crate::runtime_provider::{self, command, run, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn sha256(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
@@ -20,27 +16,6 @@ fn sha256(path: &Path) -> Result<String> {
 fn check_tool(path: &Path, expected: &str) -> Result<()> {
     if !path.is_file() || sha256(path)? != expected {
         return Err("runtime_tool_mismatch".into());
-    }
-    Ok(())
-}
-
-fn command(program: &Path, scratch: &Path) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .env("HOME", scratch)
-        .env("TMPDIR", scratch)
-        .env("PATH", "/usr/bin:/bin")
-        .env("CUDA_VISIBLE_DEVICES", "")
-        .env("OPENBLAS_NUM_THREADS", "1")
-        .env("OMP_NUM_THREADS", "1")
-        .current_dir(scratch);
-    cmd
-}
-
-fn run(cmd: &mut Command, phase: &str) -> Result<()> {
-    let output = cmd.output()?;
-    if !output.status.success() {
-        return Err(format!("{phase}: {}", String::from_utf8_lossy(&output.stderr)).into());
     }
     Ok(())
 }
@@ -145,9 +120,6 @@ for name in sys.argv[2:]:
     )
 }
 
-/// A separate local database per resolution serializes concurrent preparations.
-/// Only a committed generation is discoverable. Worker environments stay at
-/// their original absolute path and are never updated in place.
 pub(crate) fn prepare(
     input: &str,
     root: &Path,
@@ -159,86 +131,31 @@ pub(crate) fn prepare(
     let spec: Value = serde_json::from_str(input)?;
     let lock: PythonLock = serde_json::from_value(spec.clone())?;
     let requirements = lock.requirements()?;
-    if restore.is_some_and(|s| {
-        s.len() != 64
-            || !s
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    }) {
-        return Err("invalid_restore_digest".into());
-    }
     let python = python.canonicalize()?;
     let uv = uv.canonicalize()?;
     check_tool(&python, &lock.python_sha256)?;
     check_tool(&uv, &lock.uv_sha256)?;
-    let key = resolution_digest(&spec)?;
-    let cache = root.canonicalize()?.join(&key);
-    fs::create_dir_all(&cache)?;
-    let mut db = Connection::open(cache.join("installation.sqlite"))?;
-    db.busy_timeout(std::time::Duration::from_secs(300))?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS active(id INTEGER PRIMARY KEY, generation TEXT, digest TEXT)",
-    )?;
-    let existing: Option<(String, String)> = tx
-        .query_row(
-            "SELECT generation,digest FROM active WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let (Some(expected), Some((_, saved))) = (restore, &existing) {
-        if saved != expected {
-            return Err("runtime_inventory_mismatch".into());
-        }
-    }
-    let staging;
-    let generation = match (&existing, restore) {
-        (Some((name, _)), None) => {
-            staging = None;
-            cache.join(name)
-        }
-        _ => {
-            let stage = tempfile::Builder::new()
-                .prefix("generation-")
-                .tempdir_in(&cache)?;
+    runtime_provider::prepare(
+        &spec,
+        root,
+        restore,
+        None,
+        |generation| {
             install(
                 &lock,
                 &requirements,
                 &python,
                 &uv,
                 &wheels.canonicalize()?,
-                stage.path(),
-            )?;
-            let path = stage.path().to_owned();
-            staging = Some(stage);
-            path
-        }
-    };
-    let venv = generation.join("venv");
-    let executable = venv.join("bin/python");
-    let installation = json!({"runtime":"python","executable":executable,
-        "components":[{"id":"site-packages","path":site(&venv)?}]});
-    let inventory = runtime_inventory(&installation.to_string())?;
-    let expected = restore.or_else(|| existing.as_ref().map(|(_, hash)| hash.as_str()));
-    if expected.is_some_and(|hash| inventory["lock_sha256"] != hash) {
-        return Err("runtime_inventory_mismatch".into());
-    }
-    let reused = staging.is_none();
-    if !reused {
-        let name = generation
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or("invalid_generation")?;
-        tx.execute(
-            "INSERT OR REPLACE INTO active VALUES(1,?1,?2)",
-            params![name, inventory["lock_sha256"].as_str()],
-        )?;
-    }
-    tx.commit()?;
-    if let Some(stage) = staging {
-        let _ = stage.keep();
-    }
-    Ok(json!({"resolution_sha256":key, "installation":installation,
-              "inventory":inventory, "reused":reused}))
+                generation,
+            )
+        },
+        |generation| {
+            let venv = generation.join("venv");
+            Ok(
+                json!({"runtime":"python","executable":venv.join("bin/python"),
+                "components":[{"id":"site-packages","path":site(&venv)?}]}),
+            )
+        },
+    )
 }

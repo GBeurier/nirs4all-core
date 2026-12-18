@@ -18,7 +18,7 @@ pub(super) struct Resolution {
 }
 
 impl Resolution {
-    pub(super) fn validate(&self, runtime: &str) -> Result<()> {
+    pub(super) fn validate(&self, runtime: &str, inventory: &str) -> Result<()> {
         if self.sha256 != resolution_digest(&self.spec)? {
             return Err("runtime_resolution_mismatch".into());
         }
@@ -26,6 +26,13 @@ impl Resolution {
             "python" => {
                 let lock: PythonLock = serde_json::from_value(self.spec.clone())?;
                 lock.requirements()?;
+            }
+            "r" => {
+                let lock: RLock = serde_json::from_value(self.spec.clone())?;
+                lock.validate()?;
+                if lock.inventory_sha256 != inventory {
+                    return Err("runtime_resolution_mismatch".into());
+                }
             }
             _ => return Err("unsupported_runtime_resolution".into()),
         }
@@ -95,5 +102,44 @@ impl PythonLock {
             ));
         }
         Ok(lines)
+    }
+}
+
+/// Prebuilt Linux library and private R home. The inventory includes both
+/// the executable and all files in the distribution directory.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RLock {
+    schema: String,
+    pub(crate) inventory_sha256: String,
+    pub(crate) version: String,
+    pub(crate) packages: BTreeMap<String, String>,
+}
+
+impl RLock {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.schema != "nirs4all.r-library.v1" {
+            return Err("unsupported_r_lock".into());
+        }
+        let version = |s: &str| {
+            let parts: Vec<_> = s.split(['.', '-']).collect();
+            parts.len() >= 2
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+        };
+        if !is_digest(&self.inventory_sha256)
+            || !version(&self.version)
+            || self.packages.is_empty()
+            || self.packages.iter().any(|(name, pin)| {
+                !name.starts_with(|c: char| c.is_ascii_alphabetic())
+                    || name.ends_with('.')
+                    || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
+                    || !version(pin)
+            })
+        {
+            return Err("invalid_r_resolution".into());
+        }
+        Ok(())
     }
 }

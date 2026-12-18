@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import zipfile
@@ -155,12 +156,33 @@ def test_offline_python_preparation(tmp_path: Path) -> None:
     site = Path(a["installation"]["components"][0]["path"])
     (site / "local_probe.py").write_text("raise AssertionError()")
     prepare(tmp_path, "runtime_inventory_mismatch")
-    repaired = prepare(tmp_path, restore=expected)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(lambda _: prepare(tmp_path, restore=expected), range(2))
+        )
+    assert results[0]["reused"] != results[1]["reused"]
+    assert results[0]["installation"] == results[1]["installation"]
+    repaired = next(result for result in results if not result["reused"])
     assert not repaired["reused"] and repaired["inventory"] == restored["inventory"]
     assert repaired["installation"] != a["installation"] and site.exists()
     assert prepare(tmp_path)["installation"] == repaired["installation"]
     wheel.rename(tmp_path / "offline.missing")
+    # Cold restarts must not acquire the writer slot or require the original wheel.
+    db = sqlite3.connect(tmp_path / a["resolution_sha256"] / "installation.sqlite")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            check = pool.submit(prepare, tmp_path, restore=expected)
+            try:
+                assert check.result(timeout=15)["reused"]
+            finally:
+                db.rollback()
+    finally:
+        db.close()
+    marker = Path(repaired["installation"]["components"][0]["path"]) / "extra"
+    marker.touch()
     prepare(tmp_path, "python_install_failed", restore=expected)
+    marker.unlink()
     assert prepare(tmp_path)["installation"] == repaired["installation"]
     (tmp_path / "offline.missing").rename(wheel)
     lock["packages"]["local-probe"]["sha256"] = "0" * 64
