@@ -166,6 +166,42 @@ pub(super) fn query(root: &Path, entry: &Value) -> Result<Value> {
     super::read_json_object(root, &entry["members"][VIEW])
 }
 
+/// Give the DAG reader its fixed filenames without writing to the workspace.
+/// Check the exact bytes staged for reading against the admitted index.
+pub(super) fn predictions(
+    root: &Path,
+    entry: &Value,
+) -> Result<Vec<dag_ml_results::NativePredictionRow>> {
+    let index = super::read_json_object(root, entry)?;
+    if index["schema"] != PROFILE
+        || index["run_id"] != entry["run_id"]
+        || index["winner_variant_id"] != entry["winner_variant_id"]
+    {
+        return Err("experiment_identity_mismatch".into());
+    }
+    let stage = tempfile::tempdir()?;
+    for name in RESULT_FILES {
+        let hash = reference(&entry["members"][format!("results/{name}")])?;
+        if index["results"][name] != hash {
+            return Err("experiment_inventory_mismatch".into());
+        }
+        let source = root.join("objects").join(hash);
+        regular_file(&source)?;
+        let (file, actual) = super::stage_file(&source, stage.path())?;
+        if actual != hash {
+            return Err(format!("object_integrity: {name}").into());
+        }
+        file.persist_noclobber(stage.path().join(name))?;
+    }
+    let native = dag_ml_results::read_native_results(stage.path())?;
+    if native.manifest["run_id"] != index["run_id"]
+        || native.manifest["selected_variant_id"] != index["winner_variant_id"]
+    {
+        return Err("experiment_identity_mismatch".into());
+    }
+    Ok(native.predictions)
+}
+
 pub(super) fn export(root: &Path, entry: &Value, destination: &Path) -> Result<()> {
     outside_workspace(root, destination)?;
     let parent = parent_directory(destination);

@@ -1,0 +1,202 @@
+//! Page entire native rows. Physical row numbers locate blocks within one
+//! immutable result file, never samples or targets across runs.
+use super::{digest, experiment, identifier, is_experiment, lookup, Result};
+use dag_ml_results::NativePredictionRow;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Query {
+    run_ids: Vec<String>,
+    #[serde(default)]
+    filters: Filters,
+    limit: usize,
+    cursor: Option<Cursor>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Filters {
+    variant_id: Option<String>,
+    model_name: Option<String>,
+    partition: Option<String>,
+    fold_id: Option<String>,
+    refit_context: Option<String>,
+    sample_id: Option<String>,
+    target_name: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    revision: i64,
+    run_index: usize,
+    row_index: usize,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct Page<'a> {
+    rows: Vec<Block<'a>>,
+    next_cursor: Option<Cursor>,
+}
+
+#[derive(Serialize)]
+struct Block<'a> {
+    run_id: &'a str,
+    row_index: usize,
+    prediction: NativePredictionRow,
+}
+
+fn check_block(row: &NativePredictionRow) -> Result<()> {
+    // DAG already validates ID uniqueness, shape products and target width.
+    // Require the explicit sample-by-target profile before any filtering.
+    let ids = row
+        .sample_ids
+        .as_ref()
+        .filter(|v| !v.is_empty())
+        .ok_or("prediction_sample_ids_required")?;
+    if row.variant_id.is_empty() || row.model_name.is_empty() || row.partition.is_empty() {
+        return Err("prediction_scope_required".into());
+    }
+    let mut names = BTreeSet::new();
+    if row
+        .target_names
+        .iter()
+        .any(|name| name.is_empty() || !names.insert(name))
+    {
+        return Err("ambiguous_prediction_targets".into());
+    }
+    if row.y_pred_shape != [ids.len() as i64, row.target_width]
+        || (!row.y_true.is_empty() && row.y_true_shape != row.y_pred_shape)
+        || (!row.weights.is_empty() && row.weights.len() != ids.len())
+        || !row.y_proba.is_empty()
+    {
+        return Err("unsupported_prediction_shape".into());
+    }
+    Ok(())
+}
+
+impl Filters {
+    fn matches(&self, row: &NativePredictionRow) -> bool {
+        self.variant_id
+            .as_ref()
+            .is_none_or(|v| v == &row.variant_id)
+            && self
+                .model_name
+                .as_ref()
+                .is_none_or(|v| v == &row.model_name)
+            && self.partition.as_ref().is_none_or(|v| v == &row.partition)
+            && self.fold_id.as_ref().is_none_or(|v| v == &row.fold_id)
+            && self
+                .refit_context
+                .as_ref()
+                .is_none_or(|v| v == &row.refit_context)
+            && self
+                .sample_id
+                .as_ref()
+                .is_none_or(|v| row.sample_ids.as_ref().is_some_and(|ids| ids.contains(v)))
+            && self
+                .target_name
+                .as_ref()
+                .is_none_or(|v| row.target_names.contains(v))
+    }
+}
+
+impl Query {
+    pub(super) fn page(
+        self,
+        db: Connection,
+        root: &Path,
+        workspace: &str,
+        revision: i64,
+    ) -> Result<Value> {
+        if self.limit == 0 {
+            return Err("invalid_prediction_limit".into());
+        }
+        if self.run_ids.is_empty() {
+            return Err("prediction_runs_required".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut entries = Vec::new();
+        for id in &self.run_ids {
+            identifier(id)?;
+            if !seen.insert(id) {
+                return Err("duplicate_prediction_run".into());
+            }
+            let entry = lookup(&db, id, "run")?;
+            if !is_experiment(&entry)? {
+                return Err(format!("unsupported_prediction_profile: {id}").into());
+            }
+            if entry["run_id"] != *id {
+                return Err("run_identity_mismatch".into());
+            }
+            entries.push(entry);
+        }
+        drop(db);
+
+        // Bind the continuation to the selection, including its order and
+        // immutable references. A caller may change the page size.
+        let checksum = |run: usize, row: usize| -> Result<String> {
+            Ok(digest(&serde_json::to_vec(&(
+                workspace,
+                revision,
+                &entries,
+                &self.filters,
+                run,
+                row,
+            ))?))
+        };
+        let (start_run, start_row) = match self.cursor {
+            None => (0, 0),
+            Some(c) => {
+                if c.revision != revision {
+                    return Err("stale_prediction_cursor".into());
+                }
+                if c.run_index >= entries.len() || c.sha256 != checksum(c.run_index, c.row_index)? {
+                    return Err("invalid_prediction_cursor".into());
+                }
+                (c.run_index, c.row_index)
+            }
+        };
+        let mut page = Page {
+            rows: Vec::new(),
+            next_cursor: None,
+        };
+        for (run_index, entry) in entries.iter().enumerate().skip(start_run) {
+            let run_id = &self.run_ids[run_index];
+            let rows =
+                experiment::predictions(root, entry).map_err(|e| format!("run {run_id}: {e}"))?;
+            // A short page must not hide an unsupported block later in this run.
+            for (row_index, row) in rows.iter().enumerate() {
+                check_block(row).map_err(|e| format!("run {run_id}, row {row_index}: {e}"))?;
+            }
+            let first = if run_index == start_run { start_row } else { 0 };
+            for (row_index, prediction) in rows.into_iter().enumerate().skip(first) {
+                if !self.filters.matches(&prediction) {
+                    continue;
+                }
+                // Look ahead one matching block so an exhausted page has no cursor.
+                if page.rows.len() == self.limit {
+                    page.next_cursor = Some(Cursor {
+                        revision,
+                        run_index,
+                        row_index,
+                        sha256: checksum(run_index, row_index)?,
+                    });
+                    return Ok(serde_json::to_value(page)?);
+                }
+                page.rows.push(Block {
+                    run_id,
+                    row_index,
+                    prediction,
+                });
+            }
+        }
+        Ok(serde_json::to_value(page)?)
+    }
+}

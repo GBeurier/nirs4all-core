@@ -32,6 +32,8 @@ def test_native_workspace_history(tmp_path):
         native_workspace(root, "append", read_only=True, **request)
     assert native_workspace(root, "append", **request)["revision"] == 2
     original = native_workspace(root, "query", run_id=run_id)["result"]
+    with pytest.raises(RuntimeError, match="unsupported_prediction_profile"):
+        native_workspace(root, "query_predictions", run_ids=[run_id], limit=1)
     with pytest.raises(RuntimeError, match="run_identity_mismatch"):
         native_workspace(root, "append", **(request | {"run_id": "wrong"}))
     altered = model.to_dict()

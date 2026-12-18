@@ -75,6 +75,7 @@ does not establish rollback. Retry the identical append or list the catalog.
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
 | list | Read a consistent catalog revision including recipes, run references and unavailable host requirements. Does not scan artifact bytes or certify their current availability. |
 | query | `run_id`. Return the checked experiment view or verify the stored multimodal digest and return source projection provenance and per-target DAG evidence including folds, training influence, OOF predictions, truth masks and score sets. |
+| query_predictions | Ordered `run_ids` and positive `limit`, optional `filters` and `cursor`. Read a page of complete dense prediction blocks from imported experiments. |
 | register | `artifact_id`, `controller`, `requirements`. Record an unavailable external prediction dependency. Each node has a unique `node`, a `runtime` identifier and a lowercase `lock_sha256` reference. Optionally retain opaque state as described below. |
 | backup | `destination`. Copy the committed revision to a new directory outside the project. |
 | export_run | `run_id`, `destination`. Extract the unchanged multimodal JSON to a new file or the experiment to a new directory. Returns the run reference. |
@@ -168,6 +169,64 @@ selected = next(item for item in choices
 native_workspace("fruit", "export_run", run_id=run_id, destination="results-only",
                  experiment_sha256=selected["sha256"], read_only=True)
 ```
+
+### Page prediction blocks across closed experiments
+
+Select one or more distinct native run IDs from `list`. Each must identify
+an imported `nirs4all.experiment.v1`. A pair of model retention choices
+contributes its common predictions once. The request order determines
+the run order. Within each run, the reader preserves DAG file order.
+
+```python
+request = dict(run_ids=["dense.2", "dense.1"], limit=2,
+               filters={"partition": "validation", "target_name": "y"})
+while True:
+    reply = native_workspace("fruit", "query_predictions", read_only=True, **request)
+    page = reply["result"]
+    for block in page["rows"]:
+        row = block["prediction"]
+        print(block["run_id"], block["row_index"], row["variant_id"],
+              row["model_name"], row["fold_id"], row["y_pred_shape"])
+    if page["next_cursor"] is None:
+        break
+    request["cursor"] = page["next_cursor"]
+```
+
+`limit` counts whole DAG V2 prediction blocks. Each `row_index` is the
+zero-based position in the original run before filtering. The optional
+`filters` object combines exact string matches on `variant_id`, `model_name`
+(the producer node for Core training), `partition`, `fold_id` and
+`refit_context`. An empty fold ID matches the stored empty string.
+`sample_id` and `target_name` select blocks containing the supplied ID
+or name. **All samples and targets in a matching block are returned.**
+An empty result has empty `rows` and a null `next_cursor`. A matching label
+or ID across runs establishes neither alignment nor score comparability.
+Core does no joining, aggregation, ranking or selection.
+
+Pass the cursor back unchanged with the same run order and filters.
+The page size may change. A different catalog revision returns
+`stale_prediction_cursor`. Restart from the first page to read one
+consistent revision. A different workspace, selection or altered
+position fails cursor validation.
+
+Core verifies the stored experiment index and stages the three
+digest-checked result files in a private temporary directory for
+`dag_ml_results::read_native_results`. It opens neither the fitted model
+nor the JSON view. The DAG reader loads one complete run at a time,
+including on continuation within a run. A page may scan ahead to find
+the next matching block. The block count imposes no bound on bytes,
+memory, or the number of files read. Core verifies the files of each
+run reached by the scan.
+
+This profile requires explicit nonempty sample IDs, distinct nonempty
+target names, variant, producer and partition. Predictions and any truth
+must have shape `[sample_count, target_width]`. Optional weights must
+align with the samples. When the scan reaches a run, Core checks every
+block before applying filters or pagination. One block with probabilities,
+missing identity or unsupported shapes refuses the entire run, even if
+the requested page would omit that block. Querying a multimodal append returns
+`unsupported_prediction_profile`. Use `query` for its masked evidence.
+Opaque SDK Store v5 attempts are outside the native run namespace.
 
 ### Preserve the source SDK run ID
 

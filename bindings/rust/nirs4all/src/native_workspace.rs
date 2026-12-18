@@ -1,6 +1,7 @@
 //! Append-only local project history. The catalog contains references, never
 //! executable paths. Only an explicit native prediction may load Methods.
 mod experiment;
+mod predictions;
 mod sdk_v5;
 
 use crate::multimodal_workflow::{predict_multimodal, validate_multimodal, SourcePolicy};
@@ -75,6 +76,7 @@ enum Operation {
     Query {
         run_id: String,
     },
+    QueryPredictions(Box<predictions::Query>),
     Predict {
         artifact_id: String,
         dataset: Value,
@@ -491,6 +493,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
         request.operation,
         List {}
             | Query { .. }
+            | QueryPredictions(_)
             | Predict { .. }
             | Backup { .. }
             | RestoreSdkV5 { .. }
@@ -631,6 +634,7 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             Value::Null
         }
         List {} => serde_json::to_value(list(&db)?)?,
+        QueryPredictions(query) => query.page(db, root, &id, revision)?,
         Query { run_id } => {
             let entry = lookup(&db, &run_id, "run")?;
             drop(db);
