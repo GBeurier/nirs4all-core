@@ -39,4 +39,17 @@ for idx = 1:numel(unsetCounts)
     assert(stoppedWithoutFit, 'Omission control must stop at missing Methods or the empty dataset.');
 end
 
+% The local omission convention must not rewrite JSON or other operators.
+wire = jsonencode(struct('pipeline', {{struct('class', 'n4m.KennardStone', ...
+    'params', struct('n_train', [])), model}}));
+for source = {wire, struct('steps', {{struct('class', 'n4m.SNV', ...
+        'params', struct('n_train', [])), model}})}
+    try
+        nirs4all.runPortablePipeline(source{1}, struct());
+        error('nirs4all:testFailed', 'Unexpected acceptance of an undeclared count.');
+    catch err
+        assert(strcmp(err.identifier, 'nirs4all:UnsupportedOperator'), err.message);
+    end
+end
+
 fprintf('portable_count_refusal: supplied counts refused and omissions accepted through parsing; no fits.\n');

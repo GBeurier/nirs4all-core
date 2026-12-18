@@ -45,6 +45,7 @@ end
 
 function text = documentJSON(definition)
 original = definition.source;
+localInput = ~ischar(original);
 if ischar(original)
     trimmed = strtrim(original);
     if ~isempty(trimmed) && any(trimmed(1) == '[{')
@@ -57,14 +58,36 @@ end
 % document sequence shape is adapted; the owner interprets all recipe keys.
 if isstruct(original) && isscalar(original)
     for key = {'pipeline', 'steps'}
-        if isfield(original, key{1}) && isstruct(original.(key{1}))
-            original.(key{1}) = num2cell(original.(key{1}));
+        if isfield(original, key{1})
+            original.(key{1}) = stepSequence(original.(key{1}), localInput);
         end
     end
-elseif isstruct(original)
-    original = num2cell(original);
+else
+    original = stepSequence(original, localInput);
 end
 text = jsonencode(original, 'ConvertInfAndNaN', false);
+end
+
+function steps = stepSequence(steps, localInput)
+if isstruct(steps), steps = num2cell(steps); end
+if ~localInput || ~iscell(steps), return; end
+% MATLAB uses [] and '' for an unset optional count. Preserve explicit
+% values, including zero and false, for the owner's admission check.
+for i = 1:numel(steps)
+    step = steps{i};
+    if ~isstruct(step) || ~isscalar(step) || ~isfield(step, 'class') || ...
+            ~isfield(step, 'params') || ~isstruct(step.params) || ...
+            ~isscalar(step.params) || ~isfield(step.params, 'n_train')
+        continue
+    end
+    count = step.params.n_train;
+    if isempty(count) && (isnumeric(count) || ischar(count)) && ...
+            any(strcmp(step.class, {'n4m.KennardStone', 'splitters.kennard_stone', ...
+            'nirs4all.operators.splitters.KennardStoneSplitter', ...
+            'nirs4all.operators.splitters.splitters.KennardStoneSplitter'}))
+        steps{i}.params = rmfield(step.params, 'n_train');
+    end
+end
 end
 
 function result = ownerCall(operation, request, flags, admission)
