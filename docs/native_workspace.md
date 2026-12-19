@@ -123,7 +123,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path and optional `dataset_id`. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
-| import_training | `outcome`, `package` and `requirements`, optional `inventories`, `binding` and `training_request`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
+| import_training | `outcome`, `package` and `requirements`, optional `workspace_id`, `inventories`, `binding` and `training_request`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
 | plan_installations | `run_id`. Group retained predictor requirements without inspecting or running local software. |
 | verify_installations | `run_id`, `installations`. Match explicit installations to a retained training pair. |
@@ -276,6 +276,13 @@ copy unrelated requirements or convert the export into an `.n4a` archive.
 ## Retain a DAG training outcome and predictor package
 
 Use the two original JSON files from a completed DAG training run.
+For training against an existing project, read its identity before training.
+Pass the returned `workspace_id` inside the `import_training` operation and
+`expected_revision` at the request root. Core checks the immutable ID of
+the opened catalog before staging any object and uses that same connection
+to commit. A different project at the same path and revision returns
+`workspace_identity_mismatch`. Keep the project directory in place while
+Core is using it.
 This operation also supports runs whose predictors require different
 hosts. For a Python and R graph with exactly two predictor nodes, supply
 the SHA-256 digests of the respective environment locks.

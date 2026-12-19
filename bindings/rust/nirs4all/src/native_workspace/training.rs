@@ -16,12 +16,21 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Import {
+    #[serde(default, deserialize_with = "workspace_id")]
+    pub(super) workspace_id: Option<String>,
     outcome: PathBuf,
     package: PathBuf,
     training_request: Option<PathBuf>,
     requirements: Vec<Requirement>,
     inventories: Option<Vec<super::installation::Inventory>>,
     binding: Option<super::installation::TrainingBinding>,
+}
+
+// Omission is unconditional. A supplied null must never disable the check.
+fn workspace_id<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 /// Match complete DAG observation blocks. Unit identity includes its aggregation level.
@@ -104,6 +113,7 @@ pub(super) fn import(
     expected: Option<i64>,
 ) -> Result<(i64, Value)> {
     let Import {
+        workspace_id: _,
         outcome,
         package,
         training_request,
@@ -475,7 +485,7 @@ mod tests {
                 None,
             )
         };
-        call(json!({"name":"create","project_id":"history"})).unwrap();
+        let project = call(json!({"name":"create","project_id":"history"})).unwrap();
         let requirement =
             |node| json!({"node":node,"runtime":"fixture","lock_sha256":"a".repeat(64)});
         let mut op = json!({
@@ -495,6 +505,13 @@ mod tests {
         bad["requirements"][2] = requirement("model:base");
         assert_eq!(refused(bad), "invalid_requirement");
 
+        let mut wrong = op.clone();
+        wrong["workspace_id"] = json!("another-project");
+        assert_eq!(refused(wrong.clone()), "workspace_identity_mismatch");
+        wrong["workspace_id"] = Value::Null;
+        assert!(call(wrong).is_err());
+        assert_eq!(call(json!({"name":"identity"})).unwrap()["revision"], 0);
+        op["workspace_id"] = project["workspace_id"].clone();
         let reply = call(op.clone()).unwrap();
         assert_eq!(reply["revision"], 1);
         let stale = json!({"schema":SCHEMA,"operation":op,"expected_revision":0});

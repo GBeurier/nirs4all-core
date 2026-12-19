@@ -912,6 +912,15 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             receipt
         }
         ImportTraining(input) => {
+            // The immutable workspace identity and the publication transaction
+            // use the same open catalog. Check before staging any object.
+            if input
+                .workspace_id
+                .as_ref()
+                .is_some_and(|expected| *expected != id)
+            {
+                return Err("workspace_identity_mismatch".into());
+            }
             let (committed, entry) = training::import(&mut db, root, *input, expected)?;
             revision = committed;
             entry
