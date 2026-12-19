@@ -319,6 +319,8 @@ pub struct ExecutionPlan {
 pub struct PortableSplitter {
     pub kind: String,
     pub test_size: f64,
+    /// Number of preprocessing steps used for split distances, zero for raw X.
+    pub distance_prefix_length: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -348,6 +350,7 @@ pub struct PortablePipelineResult {
     pub rows: usize,
     pub cols: usize,
     pub split: PortableSplitResult,
+    pub splitter: Option<PortableSplitter>,
     pub preprocessing: Vec<PortablePreprocessingResult>,
     pub variants: Vec<PortableVariant>,
     pub selected: PortableVariant,
@@ -1586,6 +1589,17 @@ mod tests {
             };
             let actual =
                 run_portable_pipeline_with_library(source, &dataset, &library_path).unwrap();
+            let plan = parse_execution_plan_str(source).unwrap();
+            assert_eq!(actual.splitter, plan.splitter);
+            assert_eq!(
+                actual.splitter,
+                (expected["split"]["kind"] == "KennardStone").then(|| PortableSplitter {
+                    kind: "KennardStone".into(),
+                    test_size: 0.3,
+                    distance_prefix_length: expected["prefix_length"].as_u64().unwrap_or(0)
+                        as usize,
+                })
+            );
             assert_eq!(
                 actual.evaluation_scope(),
                 if actual.split.kind == "all" {

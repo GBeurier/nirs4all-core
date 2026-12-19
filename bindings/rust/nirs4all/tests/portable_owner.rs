@@ -107,6 +107,10 @@ fn native_bank_keeps_frozen_ks_order_and_declared_identities() {
     );
     assert_eq!(result["mode"], "single_holdout");
     assert_eq!(result["split"], expected["split"]);
+    assert_eq!(
+        result["splitter"],
+        json!({"type":"KennardStone","params":{"test_size":0.3}})
+    );
     assert_eq!(result["identities"]["kind"], "declared");
     assert_eq!(result["identities"]["sample_ids"], json!(ids));
     assert_eq!(result["identities"]["metadata"], data["metadata"]);
@@ -143,6 +147,42 @@ fn native_bank_keeps_frozen_ks_order_and_declared_identities() {
 }
 
 #[test]
+fn split_geometry_keeps_ordered_scaled_spxy_before_feature_branches() {
+    let data = &oracle()["dataset"];
+    let result = nirs4all::portable_execution::run(
+        &json!({"schema_version":1,"dataset":data,"definition":[
+            {"class":"n4m:preprocessing.scaling.standard_scale"},
+            {"class":"n4m:splitters.spxy"},
+            {"branch":[
+                {"name":"z_snv","steps":[{"class":"n4m.SNV"}]},
+                {"name":"a_msc","steps":[{"class":"n4m.MSC"}]}
+            ]},
+            {"merge":"features"},
+            {"model":{"class":"n4m.PLS","params":{"n_components":2}}}
+        ]}),
+        &library(),
+    )
+    .unwrap();
+    assert_eq!(result["profile"], "portable_feature_regression.v1");
+    assert_eq!(
+        result["splitter"],
+        json!({"type":"SPXY","params":{"test_size":0.25},"distance_prefix_length":1})
+    );
+    // workflows/kennard_stone.py::spxy_reference on StandardScaler().fit_transform(X)
+    // with the oracle's original row order and targets. Raw X starts with [20, 39].
+    assert_eq!(
+        result["split"],
+        json!({"kind":"SPXY",
+            "trainIndices":[19,39,0,12,25,5,9,28,14,22,2,36,31,17,11,32,1,27,35,13,24,10,21,8,37,7,33,26,15,29],
+            "testIndices":[3,4,6,16,18,20,23,30,34,38]})
+    );
+    let blocks = result["selected"]["feature_blocks"].as_object().unwrap();
+    let order = blocks.values().next().unwrap();
+    assert_eq!(order[0]["branch_id"], "z_snv");
+    assert_eq!(order[1]["branch_id"], "a_msc");
+}
+
+#[test]
 fn training_scope_and_explicit_export_population_survive_session_replay() {
     let library = library();
     let oracle = oracle();
@@ -155,6 +195,7 @@ fn training_scope_and_explicit_export_population_survive_session_replay() {
     )
     .unwrap();
     assert_eq!(evaluated["owner"]["profile"], "training_bank.v1");
+    assert!(evaluated.get("splitter").is_none());
     assert_eq!(
         evaluated["evaluation"],
         json!({"scope":"training","independent_test":false})

@@ -350,6 +350,11 @@ export interface BrowserPortableEvaluation {
   rows: number;
   cols: number;
   split: { kind: 'all' | 'KennardStone' | 'SPXY'; trainIndices: number[]; testIndices: number[] };
+  splitter?: {
+    type: 'KennardStone' | 'SPXY';
+    params: { test_size: number };
+    distance_prefix_length?: number;
+  };
   identities: { sample_ids: string[]; training_sample_ids: string[]; evaluation_sample_ids: string[] };
   targets: number[];
   variants: BrowserPortableVariant[];

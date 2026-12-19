@@ -942,6 +942,9 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         "rows":matrices.x.rows,"cols":matrices.x.cols,"split":{"kind":split_kind,"trainIndices":train,"testIndices":test},
         "preprocessing":admission.preprocessing,"variants":variants,"selected":selected,"targets":targets,"evaluation":admission.evaluation,
         "identities":identities,"owner":owner});
+    if let Some(splitter) = &admission.splitter {
+        result["splitter"] = splitter.clone();
+    }
     if classification {
         // Projection of the owner evidence: the selected classifier's fitted
         // domain against all evaluated rows (validation fold, or all rows).
@@ -950,6 +953,17 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         object.insert("unseen_validation_classes".into(), json!(unseen));
     }
     Ok(result)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compact_splitter(value: &Value) -> crate::PortableSplitter {
+    crate::PortableSplitter {
+        kind: value["type"].as_str().expect("owner splitter type").into(),
+        test_size: value["params"]["test_size"]
+            .as_f64()
+            .expect("owner checked size"),
+        distance_prefix_length: value["distance_prefix_length"].as_u64().unwrap_or(0) as usize,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -969,6 +983,7 @@ pub(crate) fn legacy_result(value: &Value) -> Result<crate::PortablePipelineResu
         name: value["name"].as_str().unwrap_or("pipeline").into(),
         rows: value["rows"].as_u64().ok_or("missing rows")? as usize,
         cols: value["cols"].as_u64().ok_or("missing cols")? as usize,
+        splitter: value.get("splitter").map(compact_splitter),
         split: crate::PortableSplitResult {
             kind: value["split"]["kind"]
                 .as_str()
@@ -1069,17 +1084,8 @@ pub(crate) fn admission_plan(
             _=>return Err("compact Rust portable plan admits SNV/SG; generic regression uses portable-pipeline-run".into()),
         }
     }
-    let splitter = admission
-        .splitter
-        .as_ref()
-        .map(|v| crate::PortableSplitter {
-            kind: v["type"].as_str().expect("owner splitter type").into(),
-            test_size: v["params"]["test_size"]
-                .as_f64()
-                .expect("owner checked size"),
-        });
     Ok(crate::ExecutionPlan {
-        splitter,
+        splitter: admission.splitter.as_ref().map(compact_splitter),
         preprocessing,
         n_components: admission.n_components.clone(),
         owner_admission: admission,

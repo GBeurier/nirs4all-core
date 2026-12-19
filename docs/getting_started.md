@@ -123,6 +123,12 @@ result = n4core.run_portable_pipeline(definition, dataset)
 print(result["evaluation"])  # scope=selection_validation, independent_test=False
 ```
 
+For a holdout, `result["splitter"]` records the canonical `type` and
+`params.test_size`. Its optional `distance_prefix_length` counts the preprocessing
+steps before the splitter. An absent count means raw X. The separate `split`
+keeps the original `kind`, `trainIndices` and `testIndices` in owner order.
+Training without a holdout omits `splitter`.
+
 The reported RMSE is the score used to select a component count. It is not an
 independent test estimate after selection. With no splitter, the runner fits
 and scores the same rows and reports `scope="training"`. Use the full-library

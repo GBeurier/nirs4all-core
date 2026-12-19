@@ -129,6 +129,7 @@ def run_order(snv_first):
         sdk_expected,
         portable_expected,
         expected_hash,
+        prefix_length=int(snv_first),
     )
 
 
@@ -183,6 +184,7 @@ def run_scaler():
         valid,
         expected,
         expected,
+        prefix_length=1,
     )
 
 
@@ -269,6 +271,7 @@ def run_split_between():
                 expected,
                 expected,
                 "d8eae641a7e7f8a25b0a25cdb01a7fb64facf9158b379c136e86cfdc13514615",
+                prefix_length=1,
                 declared_ids=True,
             )
         )
@@ -374,6 +377,7 @@ def run_spxy():
             expected,
             expected,
             split_hash,
+            prefix_length=int(scaler_first),
             declared_ids=True,
             split_kind="SPXY",
         )
@@ -442,6 +446,7 @@ def check_clients(
     portable_expected,
     expected_hash=None,
     *,
+    prefix_length,
     declared_ids=False,
     split_kind="KennardStone",
 ):
@@ -541,7 +546,11 @@ def check_clients(
             (root / "record.json").write_bytes(record_payload)
         (root / "recipe.json").write_text(json.dumps(recipe))
         core = nirs4all_core.run_portable_pipeline(recipe, portable)
+        design = {"type": split_kind, "params": {"test_size": 0.3}}
+        if prefix_length:
+            design["distance_prefix_length"] = prefix_length
         for host, result in [("python", core), *clients(root)]:
+            assert result["splitter"] == design, (host, name, result.get("splitter"))
             assert result["split"] == {
                 "kind": split_kind,
                 "trainIndices": train.tolist(),
