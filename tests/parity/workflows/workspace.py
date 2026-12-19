@@ -14,8 +14,8 @@ from unittest import TestCase
 
 import classification
 import fit_scope
-import observations as observation_checks
 import numpy as np
+import observations as observation_checks
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 
@@ -592,8 +592,7 @@ def verify(root, readers, env):
     for observation in observations:
         if observation["operation"] in ("fit", "retrain"):
             verify_fit(root, observation, dataset, classifier, x)
-    if not classifier:
-        observations.extend(observation_checks.run(root, env))
+    observations.extend(observation_checks.run(root, env))
     training_ids = dataset["sample_ids"]
     for label, suffix in CASES:
         record = json.loads((root / f"predict{suffix}.json").read_text())

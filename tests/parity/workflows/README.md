@@ -28,7 +28,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 221 observations,
+`installed-workflow-evidence` artifact includes the 229 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -202,9 +202,13 @@ the reference changes the split in both cases. Independent sklearn fits
 check that the prediction scaler was fit on the training rows, including
 when a separate scaler operated on all calibration rows for SPXY.
 
-The regression workspace is also queried after removing model and score
-objects from a backup. Each reader checks the selected observation blocks
-and rejects invalid selectors. Masked-target interventions test both tasks.
+For both tasks, Python, R, Octave and Node query a backup after removal of
+the fitted packages, full outcomes and score sets. Each reader checks the
+selected observation blocks, including the target masks, against the verified
+Python export. For the three-class target, two selectors retrieve the equal
+and weighted train votes for the same sample where their labels differ.
+An unknown sample ID or wrong unit level must return no blocks.
+Masked-target interventions test both tasks.
 For regression, perturbing the held-out features and targets must preserve
 the fitted state, validation predictions and candidate ranking.
 
@@ -219,7 +223,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-221 observations, including the expected refusals. It checks that a missing
+229 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -232,6 +236,7 @@ observation fails even if another result replaces it.
 | Ragged regression | Each of the four hosts explicitly retrains all four exports | 16 |
 | Masked classification | The same four fit, six query, 34 replay and 16 explicit retraining cases | 60 |
 | Regression observations | Two targets queried by four readers | 8 |
+| Classification observations | Binary and three-class targets queried by four readers from a model-free backup | 8 |
 | Fit scope | Four hosts check masked labels on two tasks and held-out rows on regression | 12 |
 | Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
 | SPXY | Five clients verify split geometry and fitted predictions on both sides of standardization | 10 |

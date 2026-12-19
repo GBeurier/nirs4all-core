@@ -44,12 +44,14 @@ def required_cells():
             yield "kennard_stone", host, "validate", order, "passed"
         for order in ("spxy_scaler_pls3", "scaler_spxy_pls3"):
             yield "spxy", host, "validate", order, "passed"
-    for host in ("python", "r", "octave", "node"):
-        for target in ("protein", "moisture"):
-            yield "ragged", host, "query_observations", target, "passed"
-    for profile in ("ragged", "classification"):
+    for profile, targets in (
+        ("ragged", ("protein", "moisture")),
+        ("classification", ("binary", "grade")),
+    ):
         yield from multimodal_cells(profile)
         for host in ("python", "r", "octave", "node"):
+            for target in targets:
+                yield profile, host, "query_observations", target, "passed"
             yield profile, host, "fit_scope", "masked", "passed"
             if profile == "ragged":
                 yield profile, host, "fit_scope", "heldout", "passed"

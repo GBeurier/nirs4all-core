@@ -84,12 +84,36 @@ def cases(target, dataset, header):
         ("all", base, blocks),
         ("masked", selector, [average]),
         ("wrong-level", dict(selector, unit=dict(unit, level="group")), []),
+        ("wrong-id", dict(selector, unit=dict(unit, id="absent")), []),
     ):
         yield (
             f"{name}-{label}",
             fields,
             dict(header, result=dict(scope, blocks=expected)),
         )
+    if name == "grade":
+        # The independent classification oracle already verified both train
+        # votes. Select the same sample in each block where the labels differ.
+        train = {
+            b["predictions"]["fold_id"]: b
+            for b in blocks
+            if b["predictions"]["partition"] == "train"
+        }
+        equal = train["avg"]["predictions"]
+        weighted = train["w_avg"]["predictions"]
+        different = [
+            u
+            for u, label in zip(equal["unit_ids"], equal["values"], strict=True)
+            if label != weighted["values"][weighted["unit_ids"].index(u)]
+        ]
+        assert different, "grade must distinguish equal and weighted train votes"
+        for fold in ("avg", "w_avg"):
+            fields = dict(selector, partition="train", fold_id=fold, unit=different[0])
+            yield (
+                f"{name}-train-{fold}",
+                fields,
+                dict(header, result=dict(scope, blocks=[train[fold]])),
+            )
     for key, wrong in (
         ("producer_node", "model:other"),
         ("producer_port", "other"),
@@ -129,7 +153,7 @@ def snapshot(backup):
 
 
 def run(root, env):
-    """Reuse the fitted ragged targets and check each client against the exported DAG."""
+    """Read both targets of the verified Python export without the fitted models."""
     targets = json.loads((root / "selected-python.json").read_bytes())["target_models"]
     dataset = json.loads((root / "train.json").read_bytes())["dataset"]
     work = root / "observations"
