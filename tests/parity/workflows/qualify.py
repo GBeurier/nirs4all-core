@@ -42,7 +42,7 @@ def required_cells():
             "snv_ks_scaler_pls3_validation_labels",
         ):
             yield "kennard_stone", host, "validate", order, "passed"
-        for order in ("spxy_scaler_pls3", "scaler_spxy_pls3"):
+        for order in ("spxy_scaler_pls3", "scaler_spxy_pls3", "snv_spxy_scaler_pls3"):
             yield "spxy", host, "validate", order, "passed"
     for profile, targets in (
         ("ragged", ("protein", "moisture")),
@@ -55,6 +55,9 @@ def required_cells():
             yield profile, host, "fit_scope", "masked", "passed"
             if profile == "ragged":
                 yield profile, host, "fit_scope", "heldout", "passed"
+                yield profile, host, "fit_scope", "grouped", "passed"
+                for case in ("cross_fold", "cross_test"):
+                    yield profile, host, "fit_scope", case, "invalid_origin"
 
 
 def multimodal_cells(profile):

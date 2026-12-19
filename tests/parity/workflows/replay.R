@@ -30,3 +30,13 @@ for (name in jsonlite::read_json("scope-cases.json")) {
                                     run_id = paste0("run:scope:r:", name))
   nirs4all_native_multimodal_export(result, sprintf("scope-r-%s.json", name))
 }
+for (name in jsonlite::read_json("scope-refusals.json")) {
+  refusal <- tryCatch(
+    nirs4all_run_multimodal(read_text(sprintf("scope-%s.json", name)),
+                            read_text("scope-pipeline.json"), policies,
+                            run_id = paste0("run:scope:r:", name)),
+    error = identity
+  )
+  stopifnot(inherits(refusal, "error"))
+  writeLines(conditionMessage(refusal), sprintf("scope-r-%s.txt", name))
+}

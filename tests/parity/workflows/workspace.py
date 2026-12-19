@@ -414,7 +414,7 @@ def exercise_directions(root, env, observations):
         ]
     fit_scope.prepare(root)
     run_direction_clients(root, env, "reopen")
-    observations.extend(fit_scope.verify(root, HOSTS))
+    observations.extend(fit_scope.verify(root, HOSTS, features))
     for host, producer in itertools.product(HOSTS, repeat=2):
         append_and_check(
             path,

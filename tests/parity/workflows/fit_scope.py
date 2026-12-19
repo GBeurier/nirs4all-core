@@ -5,6 +5,10 @@ import json
 from copy import deepcopy
 from unittest import TestCase
 
+import numpy as np
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
+
 
 def read(root, name):
     return json.loads((root / f"{name}.json").read_bytes())
@@ -29,6 +33,7 @@ def prepare(root):
                 row[i] = 123456
     assert masked != train
     records = {"base": train, "masked": masked}
+    refusals = {}
     if regression:
         changed = deepcopy(train)
         ds = changed["dataset"]
@@ -36,10 +41,24 @@ def prepare(root):
         for spectrum in ds["sources"][0]["array"]["values"][-2:]:
             spectrum[1] += 1000
         records["heldout"] = changed
+        # Two nonadjacent visits per specimen. The explicit split differs
+        # from alternating rows, and neither visit may cross the boundary.
+        grouped = read(root, "train")
+        grouped["origin_ids"] = [f"specimen{i % 6}" for i in range(12)]
+        grouped["fold_ids"] = ["fold" + "011001"[i % 6] for i in range(12)]
+        records["grouped"] = grouped
+        refusals["cross_fold"] = deepcopy(grouped)
+        refusals["cross_fold"]["fold_ids"][6] = "fold1"
+        held = deepcopy(grouped)
+        held["dataset"]["partitions"]["values"][-2:] = ["test"] * 2
+        held["fold_ids"][-2:] = [None, None]
+        refusals["cross_test"] = held
     for name, value in [
         *records.items(),
+        *refusals.items(),
         ("pipeline", pipeline),
         ("cases", list(records)),
+        ("refusals", list(refusals)),
     ]:
         (root / f"scope-{name}.json").write_text(json.dumps(value, allow_nan=False))
 
@@ -55,6 +74,15 @@ def fit_python(root):
             run_id=f"run:scope:python:{case}",
         )
         model.export(root / f"scope-python-{case}.json")
+    for case in read(root, "scope-refusals"):
+        with TestCase().assertRaises(ValueError) as refusal:
+            run_multimodal(
+                read(root, f"scope-{case}"),
+                read(root, "scope-pipeline"),
+                read(root, "policies"),
+                run_id=f"run:scope:python:{case}",
+            )
+        (root / f"scope-python-{case}.txt").write_text(str(refusal.exception))
 
 
 def compare(before, after):
@@ -73,7 +101,74 @@ def compare(before, after):
     assert state == after["execution_bundle"]["raw_artifact_payloads"], "refit state"
 
 
-def verify(root, hosts):
+def check_grouped(root, targets, features):
+    """Independently reproduce both CV candidates with train-only scaling."""
+    data = read(root, "scope-grouped")
+    ids = data["dataset"]["sample_ids"]
+    groups = dict(zip(ids, data["origin_ids"], strict=True))
+    x, y, mask = features
+    for t, target in enumerate(targets):
+        folds = target["effective_plan"]["fold_set"]["folds"]
+        assert len(folds) == 2
+        predictions = np.empty((2, len(ids)))
+        for i, fold in enumerate(folds):
+            valid = np.array([0, 3, 4, 6, 9, 10] if i == 0 else [1, 2, 5, 7, 8, 11])
+            train = np.setdiff1d(np.arange(len(ids)), valid)
+            train_ids = [ids[j] for j in train]
+            assert fold["train_sample_ids"] == train_ids
+            assert fold["validation_sample_ids"] == [ids[j] for j in valid]
+            origins = {groups[k] for k in train_ids}
+            assert len(origins) == 3 and origins.isdisjoint(
+                groups[ids[j]] for j in valid
+            )
+            records = [
+                r
+                for r in target["training_influence"]["entries"]
+                if r["scope_id"] == "fit_cv:" + fold["fold_id"]
+                and r["kind"] in ("model_fit", "transform_fit")
+            ]
+            assert {r["kind"] for r in records} == {"model_fit", "transform_fit"}
+            for record in records:
+                assert record["physical_sample_ids"] == sorted(train_ids)
+                assert record["group_ids"] == sorted(origins)
+            z = StandardScaler().fit(x[train]).transform(x)
+            fit = train[mask[train, t]]
+            for candidate, alpha in enumerate((5.0, 0.1)):
+                estimator = Ridge(alpha).fit(z[fit], y[fit, t])
+                predictions[candidate, valid] = estimator.predict(z[valid])
+        observed = mask[:, t]
+        rmse = np.sqrt(
+            np.mean((predictions[:, observed] - y[observed, t]) ** 2, axis=1)
+        )
+        scores = {
+            r["variant_id"]: r["metrics"]["rmse"]
+            for r in target["score_set"]["reports"]
+            if r["partition"] == "validation" and r["fold_id"] == "avg"
+        }
+        assert len(scores) == len(set(scores.values())) == 2
+        np.testing.assert_allclose(
+            sorted(scores.values()), sorted(rmse), rtol=2e-8, atol=2e-8
+        )
+        assert min(scores, key=scores.get) == target["selected_variant_id"]
+        (avg,) = [
+            a for a in target["oof_averages"] if a["predictions"]["fold_id"] == "avg"
+        ]
+        block = avg["predictions"]
+        assert block["unit_ids"] == avg["y_true"]["unit_ids"]
+        order = [ids.index(u["id"]) for u in block["unit_ids"]]
+        assert sorted(order) == list(range(len(ids)))
+        np.testing.assert_array_equal(
+            np.array(avg["y_true"]["validity_masks"])[:, 0], observed[order]
+        )
+        np.testing.assert_allclose(
+            block["values"],
+            predictions[rmse.argmin(), order, None],
+            rtol=2e-8,
+            atol=2e-8,
+        )
+
+
+def verify(root, hosts, features):
     cases = read(root, "scope-cases")
     dataset = read(root, "scope-base")["dataset"]
     ids = dataset["sample_ids"]
@@ -88,7 +183,25 @@ def verify(root, hosts):
 
     for host in hosts:
         baseline = outcomes(host, "base")
+        for case in read(root, "scope-refusals"):
+            message = (root / f"scope-{host}-{case}.txt").read_text()
+            assert "origin cannot cross partitions or folds" in message, message
+            yield {
+                "host": host,
+                "operation": "fit_scope",
+                "case": case,
+                "outcome": "invalid_origin",
+            }
         for case in cases[1:]:
+            if case == "grouped":
+                check_grouped(root, outcomes(host, case), features())
+                yield {
+                    "host": host,
+                    "operation": "fit_scope",
+                    "case": case,
+                    "outcome": "passed",
+                }
+                continue
             for i, (before, after) in enumerate(
                 zip(baseline, outcomes(host, case), strict=True)
             ):

@@ -311,15 +311,17 @@ def spxy_reference(x, y, test_size):
 
 
 def run_spxy():
-    """Compare SPXY either side of the scaler with a fold-only learner."""
-    from n4m.roles import SPXY
+    """Compare SPXY before, after and between feature stages."""
+    from n4m.roles import SNV, SPXY
     from sklearn.cross_decomposition import PLSRegression
     from sklearn.preprocessing import StandardScaler
 
     x, y, ids = permuted_calibration()
     matrix, targets = x.astype(np.float64), y.astype(np.float64)
     test_size = 0.3
-    calibration_scaled = StandardScaler().fit_transform(matrix)
+    snv = (matrix - matrix.mean(axis=1, keepdims=True)) / matrix.std(
+        axis=1, keepdims=True
+    )
     scaler_step = {"class": "n4m:preprocessing.scaling.standard_scale"}
     split_step = {"class": "n4m.SPXY", "params": {"test_size": test_size}}
     model_step = {
@@ -331,19 +333,29 @@ def run_spxy():
 
     rows = []
     validation_sets = []
-    for scaler_first, name, split_hash in (
+    for snv_first, scaler_first, name, split_hash in (
         (
+            False,
             False,
             "spxy_scaler_pls3",
             "553c9526e2edd43590fd2b004af0680a5df452038a1a6c852be4def389d7e88d",
         ),
         (
+            False,
             True,
             "scaler_spxy_pls3",
             "996651df7bb8a4a7a5dbd5897347c5c57810c6b4cdc13b3c647189fa5b05e2bc",
         ),
+        (
+            True,
+            False,
+            "snv_spxy_scaler_pls3",
+            "6b778e3c90f1eab395ee0dda0fe3aab1ff7270b3ec16623e63a9e5b94a86828c",
+        ),
     ):
-        coordinates = calibration_scaled if scaler_first else matrix
+        features = snv if snv_first else matrix
+        calibration_scaled = StandardScaler().fit_transform(features)
+        coordinates = calibration_scaled if scaler_first else features
         train, valid = spxy_reference(coordinates, targets, test_size)
         _, misaligned = spxy_reference(coordinates, np.roll(targets, 1), test_size)
         alignment_delta = len(set(valid) ^ set(misaligned))
@@ -351,7 +363,7 @@ def run_spxy():
         validation_sets.append(set(valid))
 
         model = PLSRegression(n_components=3, scale=False)
-        transformed = StandardScaler().fit(matrix[train]).transform(matrix)
+        transformed = StandardScaler().fit(features[train]).transform(features)
         expected = model.fit(transformed[train], targets[train]).predict(
             transformed[valid]
         )
@@ -364,6 +376,20 @@ def run_spxy():
         sdk_scaler, sdk_split = StandardScaler(), SPXY(test_size=test_size)
         sdk_steps = [sdk_scaler, sdk_split] if scaler_first else [sdk_split, sdk_scaler]
         steps = [scaler_step, split_step] if scaler_first else [split_step, scaler_step]
+        geometry_controls = {}
+        if snv_first:
+            sdk_steps.insert(0, SNV())
+            steps.insert(0, {"class": "n4m.SNV"})
+            _, raw_valid = spxy_reference(matrix, targets, test_size)
+            _, scaled_valid = spxy_reference(calibration_scaled, targets, test_size)
+            geometry_controls = {
+                "missing_snv_membership_delta": len(set(valid) ^ set(raw_valid)),
+                "misplaced_scaler_membership_delta": len(
+                    set(valid) ^ set(scaled_valid)
+                ),
+            }
+            assert all(geometry_controls.values())
+            assert scaler_error > 0.01
         observations = check_clients(
             name,
             (x, y),
@@ -377,13 +403,14 @@ def run_spxy():
             expected,
             expected,
             split_hash,
-            prefix_length=int(scaler_first),
+            prefix_length=int(snv_first) + int(scaler_first),
             declared_ids=True,
             split_kind="SPXY",
         )
         for observation in observations:
             observation["misaligned_target_membership_delta"] = alignment_delta
             observation["global_scaler_max_prediction_error"] = scaler_error
+            observation.update(geometry_controls)
         rows.extend(observations)
     assert validation_sets[0] != validation_sets[1]
     return rows

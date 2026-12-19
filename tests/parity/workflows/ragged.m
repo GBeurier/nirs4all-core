@@ -41,6 +41,20 @@ switch getenv('NIRS4ALL_RAGGED_ACTION')
                 fileread('scope-pipeline.json'), policies, 'runId', ['run:scope:octave:' cases{k}]);
             model.export(['scope-octave-' cases{k} '.json']);
         end
+        refusals = jsondecode(fileread('scope-refusals.json'));
+        for k = 1:numel(refusals)
+            name = refusals{k};
+            try
+                nirs4all.runMultimodal(fileread(['scope-' name '.json']), ...
+                    fileread('scope-pipeline.json'), policies, 'runId', ['run:scope:octave:' name]);
+            catch err
+                file = fopen(['scope-octave-' name '.txt'], 'wb');
+                fwrite(file, err.message);
+                fclose(file);
+                continue;
+            end
+            error('Accepted invalid origin for %s', name);
+        end
     otherwise
         error('Expected NIRS4ALL_RAGGED_ACTION fit or reopen');
 end

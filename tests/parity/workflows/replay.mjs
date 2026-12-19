@@ -46,6 +46,17 @@ if (action === 'fit') {
       { io, runId: `run:scope:node:${name}` });
     await model.export(resolve(`scope-node-${name}.json`));
   }
+  for (const name of readJson('scope-refusals.json')) {
+    try {
+      await runMultimodal(readJson(`scope-${name}.json`),
+        readFileSync('scope-pipeline.json', 'utf8'), readJson('policies.json'),
+        { io, runId: `run:scope:node:${name}` });
+    } catch (error) {
+      writeFileSync(`scope-node-${name}.txt`, error.message, { flag: 'wx' });
+      continue;
+    }
+    assert.fail(`Accepted invalid origin for ${name}`);
+  }
 } else {
   throw new Error(`Unknown NIRS4ALL_RAGGED_ACTION: ${JSON.stringify(action)} (expected "fit" or "reopen")`);
 }

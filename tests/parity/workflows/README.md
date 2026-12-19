@@ -28,7 +28,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 229 observations,
+`installed-workflow-evidence` artifact includes the 246 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -202,6 +202,14 @@ the reference changes the split in both cases. Independent sklearn fits
 check that the prediction scaler was fit on the training rows, including
 when a separate scaler operated on all calibration rows for SPXY.
 
+The third SPXY case puts SNV before the split and standardization after it.
+The NumPy reference applies SNV row by row to the joint distance design.
+The holdout membership changes if the design omits SNV or sees the later
+scaler. An independent sklearn fit uses only the ordered training rows.
+Letting the prediction scaler see all calibration rows changes a held-out
+prediction by more than 0.01. The test records the sizes of these
+membership changes alongside the ordered identities, predictions and RMSE.
+
 For both tasks, Python, R, Octave and Node query a backup after removal of
 the fitted packages, full outcomes and score sets. Each reader checks the
 selected observation blocks, including the target masks, against the verified
@@ -223,7 +231,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-229 observations, including the expected refusals. It checks that a missing
+246 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -238,8 +246,15 @@ observation fails even if another result replaces it.
 | Regression observations | Two targets queried by four readers | 8 |
 | Classification observations | Binary and three-class targets queried by four readers from a model-free backup | 8 |
 | Fit scope | Four hosts check masked labels on two tasks and held-out rows on regression | 12 |
+| Repeated observations | Four hosts fit six pairs of visits and refuse a shared origin crossing a fold or the test boundary | 12 |
 | Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
-| SPXY | Five clients verify split geometry and fitted predictions on both sides of standardization | 10 |
+| SPXY | Five clients verify split geometry and fitted predictions before and after standardization and between SNV and standardization | 15 |
+
+For the grouped regression case, each specimen has two nonadjacent visits.
+The comparator checks declared folds, fitted origins, sample identities and target
+masks. It independently fits a scaler on each training fold, trains two Ridge
+candidates on observed targets and checks their scores and the selected OOF
+predictions. Only an explicit origin-boundary error counts as `invalid_origin`.
 
 The receipt includes input digests, fit evidence with scopes and masks,
 reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records
