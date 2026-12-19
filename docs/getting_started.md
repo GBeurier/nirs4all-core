@@ -58,7 +58,7 @@ local implementation.
 
 `nirs4all-core` accepts the same JSON/YAML pipeline-definition envelope as the
 full Python `nirs4all`, restricted to the portable operator subset
-(Kennard-Stone, SNV, Savitzky-Golay, and a PLS component sweep):
+(including Kennard–Stone, SPXY, SNV, Savitzky–Golay and PLS).
 
 ```python
 import nirs4all_core as n4core
@@ -86,6 +86,22 @@ print(definition.as_dict())   # canonical descriptor
 
 The loader also accepts a direct list of steps, a mapping with `pipeline` or
 `steps`, a JSON/YAML file path, or JSON/YAML text.
+
+## Choose where to split
+
+Order determines the coordinates for a distance-based holdout.
+In the recipe above, Kennard–Stone selects spectra using the original X.
+Move SNV before the splitter to use normalized spectra. A scaler after
+the splitter changes the model inputs but leaves the split unchanged.
+
+For regression, replace the splitter with
+`{"class": "n4m.SPXY", "params": {"test_size": 0.25}}` to include
+distances between calibration targets. Both designs accept a prefix
+of X-only preprocessing steps. The model learns its own transforms
+from the selected training rows. Temporary transforms for choosing
+the split are discarded. Place filters, selectors, training augmentation
+and branches after the split. Supply only calibration rows and reserve
+any independent test set for later evaluation.
 
 ## Run the portable subset
 

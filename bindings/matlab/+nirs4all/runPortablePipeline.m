@@ -1,7 +1,7 @@
 function result = runPortablePipeline(source, dataset)
 %RUNPORTABLEPIPELINE Delegate portable evaluation to the native Core owner.
 %   The owner admits the original document without fitting, then executes
-%   training or one KS holdout. Results retain owner order and score scope.
+%   training or one KS or SPXY holdout. Results retain owner order and score scope.
 
 if isstruct(source) && isscalar(source) && isfield(source, 'source') && ...
         isfield(source, 'original_root') && isfield(source, 'pipeline')
@@ -98,6 +98,7 @@ for i = 1:numel(steps)
     count = step.params.n_train;
     if isempty(count) && (isnumeric(count) || ischar(count)) && ...
             any(strcmp(step.class, {'n4m.KennardStone', 'splitters.kennard_stone', ...
+            'n4m:splitters.kennard_stone', 'n4m.SPXY', 'splitters.spxy', 'n4m:splitters.spxy', ...
             'nirs4all.operators.splitters.KennardStoneSplitter', ...
             'nirs4all.operators.splitters.splitters.KennardStoneSplitter'}))
         steps{i}.params = rmfield(step.params, 'n_train');

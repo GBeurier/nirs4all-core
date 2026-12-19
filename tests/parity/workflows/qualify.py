@@ -42,6 +42,8 @@ def required_cells():
             "snv_ks_scaler_pls3_validation_labels",
         ):
             yield "kennard_stone", host, "validate", order, "passed"
+        for order in ("spxy_scaler_pls3", "scaler_spxy_pls3"):
+            yield "spxy", host, "validate", order, "passed"
     for host in ("python", "r", "octave", "node"):
         for target in ("protein", "moisture"):
             yield "ragged", host, "query_observations", target, "passed"
@@ -129,6 +131,7 @@ def main():
     observations["classification"] = workspace.run(include_go=True, classifier=True)
     observations["u07"].extend(u07_selection.run(root, files["u07_example"]))
     observations["kennard_stone"] = kennard_stone.run()
+    observations["spxy"] = kennard_stone.run_spxy()
     require_complete(observations)
     # A missing consumer result must fail even if another replaces it and
     # the number of observations is unchanged.

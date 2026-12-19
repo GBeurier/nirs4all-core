@@ -26,17 +26,19 @@ end
 % Valid omissions must pass parsing, but the empty dataset can never reach a fit.
 % [] is the local empty/null count representation; explicit fractions are unchanged.
 unsetCounts = {struct(), struct('n_train', []), struct('n_train', '', 'test_size', 0.375)};
-for idx = 1:numel(unsetCounts)
-    ks = struct('class', 'n4m.KennardStone', 'params', unsetCounts{idx});
-    source = struct('pipeline', {{ks, snv, model}});
-    stoppedWithoutFit = false;
-    try
-        nirs4all.runPortablePipeline(source, struct());
-    catch err
-        assert(any(strcmp(err.identifier, {'nirs4all:MissingMethods', 'nirs4all:InvalidDataset'})));
-        stoppedWithoutFit = true;
+for splitter = {'n4m.KennardStone', 'n4m:splitters.kennard_stone', 'n4m.SPXY', 'splitters.spxy', 'n4m:splitters.spxy'}
+    for idx = 1:numel(unsetCounts)
+        design = struct('class', splitter{1}, 'params', unsetCounts{idx});
+        source = struct('pipeline', {{design, snv, model}});
+        stoppedWithoutFit = false;
+        try
+            nirs4all.runPortablePipeline(source, struct());
+        catch err
+            assert(any(strcmp(err.identifier, {'nirs4all:MissingMethods', 'nirs4all:InvalidDataset'})));
+            stoppedWithoutFit = true;
+        end
+        assert(stoppedWithoutFit, 'Omission control must stop at missing Methods or the empty dataset.');
     end
-    assert(stoppedWithoutFit, 'Omission control must stop at missing Methods or the empty dataset.');
 end
 
 % Preserve explicit wire values through the owner decoder.

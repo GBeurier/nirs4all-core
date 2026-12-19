@@ -169,9 +169,6 @@ pub const UPSTREAMS: &[Upstream] = &[
 // Private runner constant: the temporary portable runner/compiler still validates
 // against it until its callers migrate to owner APIs. It is not a capability claim.
 const PORTABLE_OPERATOR_CLASSES: &[&str] = &[
-    "nirs4all.operators.splitters.KennardStoneSplitter",
-    "nirs4all.operators.splitters.splitters.KennardStoneSplitter",
-    "n4m.KennardStone",
     "nirs4all.operators.transforms.SNV",
     "nirs4all.operators.transforms.StandardNormalVariate",
     "nirs4all.operators.transforms.scalers.StandardNormalVariate",
@@ -244,7 +241,9 @@ pub fn load_pipeline_definition_str(input: &str) -> Result<Value, String> {
     for name in &classes {
         if n4m_role_method_id(name).is_some() {
             resolve_n4m_role(name)?;
-        } else if !PORTABLE_OPERATOR_CLASSES.contains(&name.as_str()) {
+        } else if methods::distance_splitter(name).is_none()
+            && !PORTABLE_OPERATOR_CLASSES.contains(&name.as_str())
+        {
             unsupported.push(name.clone());
         }
     }

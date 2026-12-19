@@ -349,7 +349,7 @@ export interface BrowserPortableEvaluation {
   name: string;
   rows: number;
   cols: number;
-  split: { kind: 'all' | 'KennardStone'; trainIndices: number[]; testIndices: number[] };
+  split: { kind: 'all' | 'KennardStone' | 'SPXY'; trainIndices: number[]; testIndices: number[] };
   identities: { sample_ids: string[]; training_sample_ids: string[]; evaluation_sample_ids: string[] };
   targets: number[];
   variants: BrowserPortableVariant[];

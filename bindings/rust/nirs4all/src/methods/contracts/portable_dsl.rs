@@ -336,7 +336,8 @@ pub fn expand_portable_pipeline(value: &Value) -> Result<Vec<Value>> {
                 .position(|step| {
                     step.get("class")
                         .and_then(Value::as_str)
-                        .is_some_and(portable_ks)
+                        .and_then(distance_splitter)
+                        .is_some()
                 })
                 .expect("admitted portable splitter");
             return Err(refuse(
@@ -492,14 +493,14 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
         };
         params.remove("_comment");
         params.remove("comment");
-        if portable_ks(class) {
+        if let Some(kind) = distance_splitter(class) {
             if terminal || splitter.is_some() {
                 return Err(refuse(&path, "one optional splitter required"));
             }
             if params.contains_key("n_train") {
                 return Err(refuse(
                     &format!("{path}.params.n_train"),
-                    "unsupported portable KennardStone count, use test_size",
+                    format!("unsupported portable {kind} count, use test_size"),
                 ));
             }
             keys(&params, &["test_size"], &format!("{path}.params"))?;
@@ -512,18 +513,18 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             }
             // The prefix belongs to the design of the split. Its fitted
             // state never becomes part of the estimator trained on a fold.
-            let mut ks = json!({"type":"KennardStone","params":{"test_size":size}});
+            let mut design = json!({"type":kind,"params":{"test_size":size}});
             if !recipe.is_empty() {
                 if recipe.iter().any(|step: &Value| {
                     !step["methodId"]
                         .as_str()
                         .is_some_and(|id| id.starts_with("preprocessing."))
                 }) {
-                    return Err(refuse(&path, "only X preprocessing may precede KennardStone. Place selection and sample filtering after the splitter"));
+                    return Err(refuse(&path, format!("only X preprocessing may precede {kind}. Place selection and sample filtering after the splitter")));
                 }
-                ks["distance_prefix_length"] = json!(recipe.len());
+                design["distance_prefix_length"] = json!(recipe.len());
             }
-            splitter = Some(ks);
+            splitter = Some(design);
             continue;
         }
         if matches!(
@@ -545,6 +546,12 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
                     "n4m.SparsePLSDA" | "pls4all.sklearn.SparsePLSDAClassifier"
                 ))
         {
+            if splitter.as_ref().is_some_and(|s| s["type"] == "SPXY") {
+                return Err(refuse(
+                    &path,
+                    "SPXY requires one continuous regression target",
+                ));
+            }
             classification = true;
             SPARSE_PLS_DA.to_string()
         } else if class == "n4m.Selector" {
@@ -945,7 +952,7 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
     })
 }
 
-/// Compile into the existing DSL bank shape, with IO facts and optional Methods KS FoldSet.
+/// Compile into the existing DSL bank shape, with IO facts and optional Methods distance-based FoldSet.
 pub fn compile_portable_linear(
     admission: &PortableLinearAdmission,
     binding: DataBinding,
@@ -967,7 +974,7 @@ pub fn compile_portable_linear(
         json!({"id":"portable:linear","campaign_id":"portable:campaign","root_seed":admission.root_seed,
         "input":{"name":"x","representation":"tabular_numeric"},"generation_strategy":"cartesian","max_variants":admission.candidates.len(),"generation_dimensions":dimensions,
         "leakage_policy":policy,"data_bindings":[binding],
-        "split_invocation":fold_set.map(|fold|json!({"id":"portable:ks","controller_id":null,"params":{},"fold_set":fold,"leakage_policy":policy})),
+        "split_invocation":fold_set.map(|fold|json!({"id":fold.id,"controller_id":null,"params":{},"fold_set":fold,"leakage_policy":policy})),
         "steps":[{"kind":"model","id":target,"operator":{"type":"N4mRolePipeline"},"params":{"pipeline_steps_v1":admission.recipe}}]}),
     )?;
     compile_pipeline_dsl_with_generation_and_controller_registry(&spec, registry)
@@ -1157,14 +1164,16 @@ pub const PORTABLE_FEATURE_PROFILE: &str = "portable_feature_regression.v1";
 pub const PORTABLE_FEATURE_CLASSIFICATION_PROFILE: &str = "portable_feature_classification.v1";
 use dag_ml_core::GRAPH_BANK_RECIPE_METADATA_KEY;
 
-fn portable_ks(class: &str) -> bool {
-    matches!(
-        class,
+pub(crate) fn distance_splitter(class: &str) -> Option<&'static str> {
+    match class {
         "n4m.KennardStone"
-            | "splitters.kennard_stone"
-            | "nirs4all.operators.splitters.KennardStoneSplitter"
-            | "nirs4all.operators.splitters.splitters.KennardStoneSplitter"
-    )
+        | "splitters.kennard_stone"
+        | "n4m:splitters.kennard_stone"
+        | "nirs4all.operators.splitters.KennardStoneSplitter"
+        | "nirs4all.operators.splitters.splitters.KennardStoneSplitter" => Some("KennardStone"),
+        "n4m.SPXY" | "splitters.spxy" | "n4m:splitters.spxy" => Some("SPXY"),
+        _ => None,
+    }
 }
 
 fn feature_branch_name(name: &str, path: &str) -> Result<()> {
@@ -1357,7 +1366,7 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
         if let Some(node) = step.get("train_augmentation") {
             keys(&step, &["train_augmentation"], &path)?;
             let path = format!("{path}.train_augmentation");
-            // A preceding Kennard-Stone declaration is not a graph slot.
+            // A preceding split declaration is not a graph slot.
             if slots.iter().any(|slot| !matches!(slot, Slot::Augment(_))) {
                 return Err(refuse(
                     &path,
@@ -1439,7 +1448,7 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
                         .get("class")
                         .and_then(Value::as_str)
                         .ok_or_else(|| refuse(&path, "preprocessing class required"))?;
-                    if portable_ks(class)
+                    if distance_splitter(class).is_some()
                         || method(class).is_some_and(|id| {
                             id.starts_with("models.")
                                 || id.starts_with("splitters.")
@@ -1471,14 +1480,17 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
             fit_inputs = Some((format!("{path}.model.params"), carrier));
         }
         flat.push(value);
-        if class.is_some_and(portable_ks) && (branches_seen || !augmentation_paths.is_empty()) {
+        if let Some(kind) = class
+            .and_then(distance_splitter)
+            .filter(|_| branches_seen || !augmentation_paths.is_empty())
+        {
             return Err(refuse(
                 &path,
-                "KennardStone must precede branches and training augmentation",
+                format!("{kind} must precede branches and training augmentation"),
             ));
         }
         paths.push(path);
-        if !class.is_some_and(portable_ks) {
+        if class.and_then(distance_splitter).is_none() {
             slots.push(Slot::Native(native_count));
             native_count += 1;
         }
@@ -1499,10 +1511,10 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
         .iter()
         .zip(&paths)
         .filter(|(step, _)| {
-            !step
-                .get("class")
+            step.get("class")
                 .and_then(Value::as_str)
-                .is_some_and(portable_ks)
+                .and_then(distance_splitter)
+                .is_none()
         })
         .map(|(_, path)| path.clone())
         .collect::<Vec<_>>();
@@ -1724,7 +1736,7 @@ pub fn compile_portable_feature_graph(
         json!({"id":"portable:feature_graph","campaign_id":"portable:campaign","root_seed":admission.root_seed,
         "input":{"name":"x","representation":"tabular_numeric"},"generation_strategy":"cartesian","max_variants":admission.candidates.len(),"generation_dimensions":dimensions,
         "leakage_policy":policy,"data_bindings":bindings,"metadata":{(GRAPH_BANK_RECIPE_METADATA_KEY):canonical},
-        "split_invocation":fold_set.map(|fold|json!({"id":"portable:ks","controller_id":null,"params":{},"fold_set":fold,"leakage_policy":policy})),"steps":steps}),
+        "split_invocation":fold_set.map(|fold|json!({"id":fold.id,"controller_id":null,"params":{},"fold_set":fold,"leakage_policy":policy})),"steps":steps}),
     )?;
     let mut compiled =
         compile_pipeline_dsl_with_generation_and_controller_registry(&spec, registry)?;

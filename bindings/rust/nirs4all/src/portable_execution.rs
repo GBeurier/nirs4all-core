@@ -646,10 +646,18 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         }
         &admission
     };
+    let split_kind = admission
+        .splitter
+        .as_ref()
+        .map_or("all", |s| s["type"].as_str().expect("owner splitter type"));
     let (train, test) = if let Some(splitter) = &admission.splitter {
+        let method = match split_kind {
+            "KennardStone" => "splitters.kennard_stone",
+            "SPXY" => "splitters.spxy",
+            _ => return Err(format!("unsupported portable splitter {split_kind}")),
+        };
         let context = n4m::Context::new().map_err(|e| e.to_string())?;
-        let mut params = n4m::roles::Params::new(&context, "splitters.kennard_stone")
-            .map_err(|e| e.to_string())?;
+        let mut params = n4m::roles::Params::new(&context, method).map_err(|e| e.to_string())?;
         params
             .set_double(
                 "test_size",
@@ -666,24 +674,30 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
         let x = match &coordinates {
             Some(m) if m.rows != matrices.x.rows => {
-                return Err("KennardStone preprocessing changed the sample count".into());
+                return Err(format!(
+                    "{split_kind} preprocessing changed the sample count"
+                ));
             }
             Some(m) => {
                 n4m::MatrixRef::row_major(&m.data, m.rows, m.cols).map_err(|e| e.to_string())?
             }
             None => x,
         };
-        let folds = n4m::roles::run_procedure(
-            &context,
-            "splitters.kennard_stone",
-            Some(&params),
-            &n4m::roles::FitInputs::new(x),
-        )
-        .map_err(|e| e.to_string())?
-        .folds()
-        .map_err(|e| e.to_string())?;
+        let mut inputs = n4m::roles::FitInputs::new(x);
+        if split_kind == "SPXY" {
+            // Use IO's same ID-ordered calibration rows for X and y. SPXY uses
+            // y for design only. DAG still fits on the resulting train IDs.
+            let y = &matrices.y;
+            inputs = inputs
+                .y(n4m::MatrixRef::row_major(&y.values, y.rows, y.cols)
+                    .map_err(|e| e.to_string())?);
+        }
+        let folds = n4m::roles::run_procedure(&context, method, Some(&params), &inputs)
+            .map_err(|e| e.to_string())?
+            .folds()
+            .map_err(|e| e.to_string())?;
         let [fold] = folds.as_slice() else {
-            return Err("Methods KS must return exactly one split".into());
+            return Err("Methods distance splitter must return exactly one split".into());
         };
         let convert = |indexes: &[i64]| {
             indexes
@@ -692,7 +706,7 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
                     usize::try_from(*i)
                         .ok()
                         .filter(|i| *i < ids.len())
-                        .ok_or("Methods KS index outside cohort")
+                        .ok_or("Methods distance splitter index outside cohort")
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
@@ -710,7 +724,7 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
     let training_ids = select_ids(&train);
     let evaluation_ids = select_ids(&test);
     let fold_set = if admission.splitter.is_some() {
-        Some(serde_json::from_value::<dag::FoldSet>(json!({"id":"portable:ks","sample_ids":sample_ids,
+        Some(serde_json::from_value::<dag::FoldSet>(json!({"id":if split_kind == "SPXY" {"portable:spxy"} else {"portable:ks"},"sample_ids":sample_ids,
         "partition_mode":"resampled","sample_groups":{},"folds":[{"fold_id":"portable:holdout","train_sample_ids":training_ids,"validation_sample_ids":evaluation_ids,"metadata":{}}]})).map_err(|e|e.to_string())?)
     } else {
         None
@@ -925,7 +939,7 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
         .extend(scoped_provider.row_annotations);
     let targets = targets.ok_or("native target evidence absent")?;
     let mut result = json!({"schema_version":1,"profile":admission.profile,"owner_profile":admission.owner_profile,"mode":admission.mode,"name":admission.name,
-        "rows":matrices.x.rows,"cols":matrices.x.cols,"split":{"kind":if admission.splitter.is_some(){"KennardStone"}else{"all"},"trainIndices":train,"testIndices":test},
+        "rows":matrices.x.rows,"cols":matrices.x.cols,"split":{"kind":split_kind,"trainIndices":train,"testIndices":test},
         "preprocessing":admission.preprocessing,"variants":variants,"selected":selected,"targets":targets,"evaluation":admission.evaluation,
         "identities":identities,"owner":owner});
     if classification {
@@ -1059,7 +1073,7 @@ pub(crate) fn admission_plan(
         .splitter
         .as_ref()
         .map(|v| crate::PortableSplitter {
-            kind: "KennardStone".into(),
+            kind: v["type"].as_str().expect("owner splitter type").into(),
             test_size: v["params"]["test_size"]
                 .as_f64()
                 .expect("owner checked size"),
@@ -1199,36 +1213,58 @@ mod tests {
     }
     #[test]
     fn split_geometry_has_a_single_calibration_view() {
-        let ks = json!({"class":"n4m.KennardStone"});
-        let scale = json!({"class":"n4m:preprocessing.scaling.standard_scale"});
-        let model = json!({"model":{"class":"n4m.PLS"}});
-        let branch = json!({"branch":{"one":[{"class":"n4m.SNV"}],"two":[{"class":"n4m.MSC"}]}});
-        let merge = json!({"merge":"features"});
-        let inspect = |steps: Value| plan(&json!({"schema_version":1,"definition":steps}));
-        let graph = inspect(json!([scale, ks, branch, merge, model])).unwrap();
-        assert_eq!(graph["splitter"]["distance_prefix_length"], 1);
-        assert!(inspect(json!([scale, branch, merge, ks, model]))
-            .unwrap_err()
-            .contains("must precede branches"));
-        let selector = json!({"class":"selection.spa","params":{"preset":"auswahl_0_9","top_k":2}});
-        assert!(inspect(json!([selector, ks, model]))
-            .unwrap_err()
-            .contains("only X preprocessing"));
+        for (alias, expected) in [
+            ("n4m.KennardStone", "KennardStone"),
+            ("n4m:splitters.kennard_stone", "KennardStone"),
+            ("n4m.SPXY", "SPXY"),
+            ("splitters.spxy", "SPXY"),
+            ("n4m:splitters.spxy", "SPXY"),
+        ] {
+            let splitter = json!({"class":alias});
+            let scale = json!({"class":"n4m:preprocessing.scaling.standard_scale"});
+            let model = json!({"model":{"class":"n4m.PLS"}});
+            let branch =
+                json!({"branch":{"one":[{"class":"n4m.SNV"}],"two":[{"class":"n4m.MSC"}]}});
+            let merge = json!({"merge":"features"});
+            let inspect = |steps: Value| plan(&json!({"schema_version":1,"definition":steps}));
+            let graph = inspect(json!([scale, splitter, branch, merge, model])).unwrap();
+            assert_eq!(graph["splitter"]["type"], expected);
+            if expected == "SPXY" {
+                let classifier = json!({"model":{"class":"n4m.SparsePLSDA"}});
+                assert!(inspect(json!([splitter, classifier]))
+                    .unwrap_err()
+                    .contains("one continuous regression target"));
+                assert!(
+                    inspect(json!([splitter, {"class":"n4m.KennardStone"}, model]))
+                        .unwrap_err()
+                        .contains("one optional splitter")
+                );
+            }
+            assert_eq!(graph["splitter"]["distance_prefix_length"], 1);
+            assert!(inspect(json!([scale, branch, merge, splitter, model]))
+                .unwrap_err()
+                .contains("must precede branches"));
+            let selector =
+                json!({"class":"selection.spa","params":{"preset":"auswahl_0_9","top_k":2}});
+            assert!(inspect(json!([selector, splitter, model]))
+                .unwrap_err()
+                .contains("only X preprocessing"));
 
-        let (mut data, ..) = record(
-            &json!({"X":[[1.,2.],[3.,5.],[4.,6.]],"y":[1.,2.,3.]}),
-            "spectra",
-            false,
-        )
-        .unwrap();
-        data["dataset"]["partitions"]["values"][2] = json!("test");
-        let request = json!({"schema_version":1,"definition":[scale,ks,model],"dataset":data});
-        assert_eq!(
-            run(&request, Path::new("/no/native/library")).unwrap_err(),
-            "portable profile refuses non-train partitions"
-        );
+            let (mut data, ..) = record(
+                &json!({"X":[[1.,2.],[3.,5.],[4.,6.]],"y":[1.,2.,3.]}),
+                "spectra",
+                false,
+            )
+            .unwrap();
+            data["dataset"]["partitions"]["values"][2] = json!("test");
+            let request =
+                json!({"schema_version":1,"definition":[scale,splitter,model],"dataset":data});
+            assert_eq!(
+                run(&request, Path::new("/no/native/library")).unwrap_err(),
+                "portable profile refuses non-train partitions"
+            );
+        }
     }
-
     #[test]
     fn feature_graph_explicit_profile_is_admitted_without_fit_and_stays_strict() {
         let request = json!({

@@ -222,7 +222,7 @@ fn typed_params(context: &Context, step: &Value, info: &MethodInfo) -> Result<Pa
     Ok(params)
 }
 
-/// Compute Kennard-Stone distances from a separate X-only preprocessing chain.
+/// Prepare distance coordinates with a separate X-only preprocessing chain.
 /// These temporary Methods states never enter a fold or its persisted model.
 pub(crate) fn split_coordinates(
     context: &Context,
@@ -240,7 +240,7 @@ pub(crate) fn split_coordinates(
             && info.inputs.get("y").is_none_or(|usage| usage != "required");
         if !x_only {
             return Err(failure(format!(
-                "{}: KennardStone requires an X-only preprocessing prefix",
+                "{}: distance splitters require an X-only preprocessing prefix",
                 info.method_id
             )));
         }

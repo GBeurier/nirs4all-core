@@ -1,4 +1,4 @@
-"""Compare portable Kennard–Stone split geometry and fitted predictions across hosts."""
+"""Compare portable distance-based split geometry and fitted predictions across hosts."""
 
 import hashlib
 import json
@@ -186,12 +186,8 @@ def run_scaler():
     )
 
 
-def run_split_between():
-    """Keep the scaler after KS and intervene on validation labels only."""
-    from n4m.roles import SNV, KennardStone
-    from sklearn.cross_decomposition import PLSRegression
-    from sklearn.preprocessing import StandardScaler
-
+def permuted_calibration():
+    """Keep each spectrum and target paired with its declared identity."""
     data = json.loads(
         (HERE.parent / "expected/portable_python_oracle.json").read_bytes()
     )["dataset"]
@@ -201,6 +197,16 @@ def run_split_between():
     y = np.asarray(data["y"], dtype=np.float32)[order]
     ids = np.array([f"spectrum-{i:02}" for i in order])
     assert len(set(ids)) == len(x) and ids.tolist() != sorted(ids)
+    return x, y, ids
+
+
+def run_split_between():
+    """Keep the scaler after KS and intervene on validation labels only."""
+    from n4m.roles import SNV, KennardStone
+    from sklearn.cross_decomposition import PLSRegression
+    from sklearn.preprocessing import StandardScaler
+
+    x, y, ids = permuted_calibration()
     splitter = KennardStone(test_size=0.3)
     matrix = x.astype(np.float64)
     coordinates = (matrix - matrix.mean(axis=1, keepdims=True)) / matrix.std(
@@ -283,8 +289,106 @@ def run_split_between():
     return rows[0] + rows[1]
 
 
-def portable_record(x, y, ids):
+def spxy_reference(x, y, test_size):
+    """Select by maximin distance in independently normalized X and y spaces."""
+    dx = np.linalg.norm(x[:, None] - x[None, :], axis=2)
+    dy = np.abs(y[:, None] - y[None, :])
+    assert dx.max() > 0 and dy.max() > 0
+    distance = dx / dx.max() + dy / dy.max()
+    # Row-major first maximum and ascending candidate order match tie semantics.
+    train = list(np.unravel_index(distance.argmax(), distance.shape))
+    available = np.ones(len(x), dtype=bool)
+    available[train] = False
+    while len(train) < len(x) - int(np.ceil(test_size * len(x))):
+        remaining = np.flatnonzero(available)
+        next_row = remaining[distance[np.ix_(train, remaining)].min(axis=0).argmax()]
+        train.append(next_row)
+        available[next_row] = False
+    return np.asarray(train), np.flatnonzero(available)
+
+
+def run_spxy():
+    """Compare SPXY either side of the scaler with a fold-only learner."""
+    from n4m.roles import SPXY
+    from sklearn.cross_decomposition import PLSRegression
+    from sklearn.preprocessing import StandardScaler
+
+    x, y, ids = permuted_calibration()
+    matrix, targets = x.astype(np.float64), y.astype(np.float64)
+    test_size = 0.3
+    calibration_scaled = StandardScaler().fit_transform(matrix)
+    scaler_step = {"class": "n4m:preprocessing.scaling.standard_scale"}
+    split_step = {"class": "n4m.SPXY", "params": {"test_size": test_size}}
+    model_step = {
+        "model": {
+            "class": "n4m.PLS",
+            "params": {"n_components": 3, "scale_x": False, "scale_y": False},
+        },
+    }
+
+    rows = []
+    validation_sets = []
+    for scaler_first, name, split_hash in (
+        (
+            False,
+            "spxy_scaler_pls3",
+            "553c9526e2edd43590fd2b004af0680a5df452038a1a6c852be4def389d7e88d",
+        ),
+        (
+            True,
+            "scaler_spxy_pls3",
+            "996651df7bb8a4a7a5dbd5897347c5c57810c6b4cdc13b3c647189fa5b05e2bc",
+        ),
+    ):
+        coordinates = calibration_scaled if scaler_first else matrix
+        train, valid = spxy_reference(coordinates, targets, test_size)
+        _, misaligned = spxy_reference(coordinates, np.roll(targets, 1), test_size)
+        alignment_delta = len(set(valid) ^ set(misaligned))
+        assert alignment_delta > 0
+        validation_sets.append(set(valid))
+
+        model = PLSRegression(n_components=3, scale=False)
+        transformed = StandardScaler().fit(matrix[train]).transform(matrix)
+        expected = model.fit(transformed[train], targets[train]).predict(
+            transformed[valid]
+        )
+        global_fitted = model.fit(calibration_scaled[train], targets[train])
+        scaler_error = float(
+            np.max(np.abs(global_fitted.predict(calibration_scaled[valid]) - expected))
+        )
+        assert scaler_error > 0.002
+
+        sdk_scaler, sdk_split = StandardScaler(), SPXY(test_size=test_size)
+        sdk_steps = [sdk_scaler, sdk_split] if scaler_first else [sdk_split, sdk_scaler]
+        steps = [scaler_step, split_step] if scaler_first else [split_step, scaler_step]
+        observations = check_clients(
+            name,
+            (x, y),
+            [*sdk_steps, {"model": PLSRegression(n_components=3, scale=False)}],
+            {"pipeline": [*steps, model_step]},
+            x,
+            y,
+            ids,
+            train,
+            valid,
+            expected,
+            expected,
+            split_hash,
+            declared_ids=True,
+            split_kind="SPXY",
+        )
+        for observation in observations:
+            observation["misaligned_target_membership_delta"] = alignment_delta
+            observation["global_scaler_max_prediction_error"] = scaler_error
+        rows.extend(observations)
+    assert validation_sets[0] != validation_sets[1]
+    return rows
+
+
+def portable_record(x, y, ids, *, reverse_source=False):
     """Use the declared-ID IO dataset format accepted by the portable clients."""
+    # The reversed source leaves the dataset and target order untouched.
+    source_ids, values = (ids[::-1], x[::-1]) if reverse_source else (ids, x)
     return {
         "schema": "nirs4all.dataset.v1",
         "schema_version": 1,
@@ -298,7 +402,7 @@ def portable_record(x, y, ids):
             "sources": [
                 {
                     "name": "spectra",
-                    "sample_ids": ids,
+                    "sample_ids": source_ids,
                     "representation_id": "tabular_numeric",
                     "axes": ["sample", "feature"],
                     "feature_names": None,
@@ -307,7 +411,7 @@ def portable_record(x, y, ids):
                     "array": {
                         "dtype": "float64",
                         "shape": list(x.shape),
-                        "values": x.tolist(),
+                        "values": values.tolist(),
                     },
                 }
             ],
@@ -339,6 +443,7 @@ def check_clients(
     expected_hash=None,
     *,
     declared_ids=False,
+    split_kind="KennardStone",
 ):
     import nirs4all
     import nirs4all_core
@@ -355,7 +460,8 @@ def check_clients(
         portable["sample_ids"] = portable_ids
         # R carries declared identities through its public IO dataset constructor.
         record_payload = json.dumps(
-            portable_record(x, y, portable_ids), allow_nan=False
+            portable_record(x, y, portable_ids, reverse_source=split_kind == "SPXY"),
+            allow_nan=False,
         ).encode()
     else:
         # Dense portable bindings assign position_i in input order.
@@ -437,7 +543,7 @@ def check_clients(
         core = nirs4all_core.run_portable_pipeline(recipe, portable)
         for host, result in [("python", core), *clients(root)]:
             assert result["split"] == {
-                "kind": "KennardStone",
+                "kind": split_kind,
                 "trainIndices": train.tolist(),
                 "testIndices": valid.tolist(),
             }

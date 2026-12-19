@@ -21,7 +21,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 211 observations,
+`installed-workflow-evidence` artifact includes the 221 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -185,6 +185,16 @@ split and predictions exactly on each host. Returned targets and RMSE
 match the changed labels. The receipt includes prediction and target
 digests and the measured changes in the controls.
 
+The same five clients run SPXY before and after the scaler on the 40-row
+fixture. A NumPy reference normalizes the spectra and target distance
+matrices separately and selects calibration rows by joint maximin
+distance. Both split orders verify ordered IDs, aligned targets,
+predictions and RMSE. The R input declares source rows in reverse order
+while retaining dataset and target order. Rolling the target vector in
+the reference changes the split in both cases. Independent sklearn fits
+check that the prediction scaler was fit on the training rows, including
+when a separate scaler operated on all calibration rows for SPXY.
+
 The regression workspace is also queried after removing model and score
 objects from a backup. Each reader checks the selected observation blocks
 and rejects invalid selectors. Masked-target interventions test both tasks.
@@ -202,7 +212,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-211 observations, including the expected refusals. It checks that a missing
+221 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -217,6 +227,7 @@ observation fails even if another result replaces it.
 | Regression observations | Two targets queried by four readers | 8 |
 | Fit scope | Four hosts check masked labels on two tasks and held-out rows on regression | 12 |
 | Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
+| SPXY | Five clients verify split geometry and fitted predictions on both sides of standardization | 10 |
 
 The receipt includes input digests, fit evidence with scopes and masks,
 reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records
