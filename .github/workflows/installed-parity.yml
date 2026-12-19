@@ -73,7 +73,7 @@ jobs:
       - name: Install Linux tools and record sources
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends octave liboctave-dev r-base-dev r-cran-digest r-cran-jsonlite r-cran-yaml golang-go time
+          sudo apt-get install -y --no-install-recommends octave octave-dev r-base-dev r-cran-digest r-cran-jsonlite r-cran-yaml golang-go time
           mkdir evidence
           for checkout in . clients/sdk clients/r; do
             git -C "$checkout" log -1 --format="$checkout %H" >> evidence/sources.txt
