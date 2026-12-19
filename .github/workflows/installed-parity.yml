@@ -44,7 +44,7 @@ jobs:
       - name: Require exact released versions in the qualified series
         run: |
           [[ $CORE_VERSION =~ ^0\.10\.[0-9]+$ ]]
-          [[ $SDK_VERSION =~ ^1\.9\.[0-9]+$ ]]
+          [[ $SDK_VERSION =~ ^1\.10\.[0-9]+$ ]]
           [[ $R_VERSION =~ ^0\.11\.[0-9]+$ ]]
           [[ $DAG_VERSION =~ ^0\.12\.[1-9][0-9]*$ ]]
           [[ $IO_VERSION =~ ^0\.6\.[1-9][0-9]*$ ]]

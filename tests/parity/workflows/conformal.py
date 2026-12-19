@@ -106,8 +106,6 @@ def verify_native(result, ids, points):
 
 
 def check_sdk(calibration, ids, points, truth):
-    # The SDK accepts replayed point arrays and positional truth. Only
-    # native clients below expose a separate truth-ID argument.
     result = nirs4all.calibrate(
         calibration_data=calibration,
         y_pred=points,
@@ -115,9 +113,13 @@ def check_sdk(calibration, ids, points, truth):
         coverage=COVERAGES,
     )
     assert list(result.sample_ids) == ids
-    measured = nirs4all.conformal_metrics(result, y_true=truth)
+    positional = nirs4all.conformal_metrics(result, y_true=truth)
+    measured = nirs4all.conformal_metrics(result, y_true=truth, sample_ids=ids)
+    with TestCase().assertRaisesRegex(ValueError, "sample_ids must match"):
+        nirs4all.conformal_metrics(result, y_true=truth, sample_ids=ids[::-1])
     for level in COVERAGES:
         row = measured[level]
+        assert row.to_dict() == positional[level].to_dict()
         q = check_metrics(
             level,
             [
@@ -178,15 +180,15 @@ def run():
             points = original[order]
             truth = (original + TEST_ERRORS)[order].tolist()
             rows = x[order].tolist()
+            base_record = {"host": "sdk", "operation": "metrics", "case": case}
             observations.append(
                 {
-                    "host": "sdk",
-                    "operation": "metrics",
-                    "case": case,
+                    **base_record,
                     "outcome": "passed",
                     "interval_scores": check_sdk(sdk_data, ids, points, truth),
                 }
             )
+            observations.append({**base_record, "outcome": "invalid_truth_ids"})
             features["origin_ids"] = test["sample_ids"] = ids
             test["sources"][0]["sample_ids"] = ids
             test["sources"][0]["array"]["values"] = rows

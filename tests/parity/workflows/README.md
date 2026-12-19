@@ -12,9 +12,11 @@ the Python model.
 After publication, run [Installed Linux workflow parity](../../../.github/workflows/installed-parity.yml)
 from the Core revision that contains the tests to qualify. Supply the five
 exact release versions without tag prefixes. The expanded tests require
-the corrected Core, SDK and R split-order implementations. The SDK must
-also resolve the Core recipe ID
-`nirs4all.operators.splitters.KennardStoneSplitter`. To reproduce
+the corrected Core, SDK and R split-order implementations. Use SDK 1.10
+for the ordered truth checks and the Core recipe ID
+`nirs4all.operators.splitters.KennardStoneSplitter`. For the earlier
+274 observations with SDK 1.9, use [the previous runner](https://github.com/GBeurier/nirs4all-core/tree/e9bb4c34a13dac13afeab82c6d783b3b576f2d52/tests/parity/workflows).
+To reproduce
 the 166 historical checks for Core 0.9.0, SDK 1.8.0 and R 0.10.0, use
 the workflow at the Core 0.9.0 tag. The workflow also selects Methods 1.10.0, DAG-ML Data 0.3.1 and
 Formats 0.5.0. It has read-only repository access and never publishes.
@@ -30,7 +32,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 274 observations,
+`installed-workflow-evidence` artifact includes the 276 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -250,8 +252,9 @@ the same permutation of spectra, identities and truth.
 Core Python, R, Octave and Node with WASM reopen the calibrated archive
 and receive only spectra and IDs for prediction. Scoring must reject a
 reversal of the truth IDs alone. The Python SDK calibrates the same
-replayed point arrays and scores positional truth. Its check covers
-neither native archive replay nor a separate truth-ID parameter.
+replayed point arrays, checks the truth IDs and rejects the same reversal.
+It also verifies that positional scoring agrees when the order is correct.
+This SDK check does not reopen the native archive.
 The synthetic errors test the calculation, not statistical coverage
 on future populations.
 
@@ -266,7 +269,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-274 observations, including the expected refusals. It checks that a missing
+276 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -285,7 +288,7 @@ observation fails even if another result replaces it.
 | Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
 | SPXY | Five clients verify split geometry and fitted predictions before and after standardization and between SNV and standardization | 15 |
 | Portable sweep | Five clients each select and score the same candidate bank from JSON and YAML inputs | 10 |
-| Split conformal | Five clients verify metrics in two orders and four reject reversed truth IDs in both orders | 18 |
+| Split conformal | Five clients verify metrics in two orders and reject reversed truth IDs in both orders | 20 |
 
 For the grouped regression case, each specimen has two nonadjacent visits.
 The comparator checks declared folds, fitted origins, sample identities and target

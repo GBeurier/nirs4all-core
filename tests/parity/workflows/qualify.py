@@ -55,8 +55,7 @@ def required_cells():
             )
         for case in ("ordered", "permuted"):
             yield "conformal", host, "metrics", case, "passed"
-            if host != "sdk":
-                yield "conformal", host, "metrics", case, "invalid_truth_ids"
+            yield "conformal", host, "metrics", case, "invalid_truth_ids"
     for profile, targets in (
         ("ragged", ("protein", "moisture")),
         ("classification", ("binary", "grade")),
