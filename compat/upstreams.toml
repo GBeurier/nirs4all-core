@@ -42,7 +42,6 @@ key = "io"
 repo = "GBeurier/nirs4all-io"
 ref = "5e65d9886caa5703506d5b7238c415c9ed58b8b5"
 version = "0.6.1"
-status = "npm-pending"
 role = "Dataset assembly bridge"
 bindings = ["rust", "python", "r", "wasm", "c"]
 python_imports = ["nirs4all_io", "nirs4all.io"]

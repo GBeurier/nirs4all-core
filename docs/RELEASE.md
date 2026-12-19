@@ -134,19 +134,17 @@ in lockstep through `scripts/bump_version.sh`.
 
 Core 0.10.0 locks the published DAG-ML 0.12.1 and IO 0.6.1 crates.
 Run `python3.11 scripts/check_upstream_locks.py --published-cargo` without
-local Cargo overrides. The npm lock includes the public DAG tarball.
-The IO record marked `npm-pending` keeps the npm publication job on hold
-until `@nirs4all/io-wasm@0.6.1` is available. Tests against an IO tarball
-from release CI qualify only that artifact.
+local Cargo overrides. The npm lock includes the public DAG and IO 0.6.1
+tarballs with their registry integrity.
 
-Once IO is available on npm, run
-`python3.11 scripts/check_upstream_locks.py --published --resolve-npm`.
-Verify the tarball integrity and source, remove the pending marker and
-run the `--published` check, `npm ci` and the installed package tests.
-Commit the refreshed lock. If the Core tag already exists, dispatch
-`release-npm.yml` at that tag with `expected_version=0.10.0` and
-`publish=true`. The workflow resolves the pending record in its own
-checkout before installation and publication.
+When an owner is released on crates.io before npm, mark its record
+`status = "npm-pending"` in `compat/upstreams.toml`. Once the package is on
+npm, run `python3.11 scripts/check_upstream_locks.py --published --resolve-npm`,
+verify the tarball integrity and source, remove the pending marker and run
+the `--published` check, `npm ci` and the installed package tests. Commit the
+refreshed lock. If the Core tag already exists, dispatch `release-npm.yml` at
+that tag with `expected_version` and `publish=true`. The workflow resolves a
+pending record in its own checkout before installation and publication.
 
 Native Methods libraries negotiate the required ABI. The Rust binding
 `n4m` 0.7 needs Methods ABI 2.31 or later in the 2.x series. The full policy is
