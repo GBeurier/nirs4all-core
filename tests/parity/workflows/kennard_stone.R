@@ -5,5 +5,7 @@ dataset <- if (file.exists("record.json")) {
 } else {
   jsonlite::read_json("dataset.json", simplifyVector = TRUE)
 }
-result <- nirs4all_run_portable_pipeline("recipe.json", dataset)
+arguments <- commandArgs(trailingOnly = TRUE)
+recipe_path <- if (length(arguments)) arguments[[1L]] else "recipe.json"
+result <- nirs4all_run_portable_pipeline(recipe_path, dataset)
 jsonlite::write_json(result, "r.json", digits = 17, auto_unbox = TRUE)

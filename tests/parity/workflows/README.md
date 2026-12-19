@@ -12,7 +12,9 @@ the Python model.
 After publication, run [Installed Linux workflow parity](../../../.github/workflows/installed-parity.yml)
 from the Core revision that contains the tests to qualify. Supply the five
 exact release versions without tag prefixes. The expanded tests require
-the corrected Core, SDK and R split-order implementations. To reproduce
+the corrected Core, SDK and R split-order implementations. The SDK must
+also resolve the Core recipe ID
+`nirs4all.operators.splitters.KennardStoneSplitter`. To reproduce
 the 166 historical checks for Core 0.9.0, SDK 1.8.0 and R 0.10.0, use
 the workflow at the Core 0.9.0 tag. The workflow also selects Methods 1.10.0, DAG-ML Data 0.3.1 and
 Formats 0.5.0. It has read-only repository access and never publishes.
@@ -28,7 +30,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 246 observations,
+`installed-workflow-evidence` artifact includes the 256 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -220,6 +222,20 @@ Masked-target interventions test both tasks.
 For regression, perturbing the held-out features and targets must preserve
 the fitted state, validation predictions and candidate ranking.
 
+## Selection from JSON and YAML
+
+The same five clients run the historical
+`portable_methods_pipeline.json` and `portable_methods_pipeline.yaml` files
+unchanged. Both representations declare a Kennard–Stone holdout, row SNV,
+Savitzky–Golay smoothing and a PLS component sweep from 2 through 10 in
+steps of 2. Compare the ordered train and validation IDs, the target values,
+each candidate's predictions and RMSE, and the DAG selection. NumPy,
+SciPy and sklearn independently calculate the predictions on the frozen
+split. The validation winner has six components. Ranking by in-sample RMSE
+would select ten. JSON and YAML each contribute one observation per host
+for this single scientific scenario. This check covers validation and
+selection with no archive replay claim.
+
 ## Combined check
 
 With the U07 fixture and environment above, run
@@ -231,7 +247,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-246 observations, including the expected refusals. It checks that a missing
+256 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -249,6 +265,7 @@ observation fails even if another result replaces it.
 | Repeated observations | Four hosts fit six pairs of visits and refuse a shared origin crossing a fold or the test boundary | 12 |
 | Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
 | SPXY | Five clients verify split geometry and fitted predictions before and after standardization and between SNV and standardization | 15 |
+| Portable sweep | Five clients each select and score the same candidate bank from JSON and YAML inputs | 10 |
 
 For the grouped regression case, each specimen has two nonadjacent visits.
 The comparator checks declared folds, fitted origins, sample identities and target

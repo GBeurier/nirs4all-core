@@ -44,6 +44,14 @@ def required_cells():
             yield "kennard_stone", host, "validate", order, "passed"
         for order in ("spxy_scaler_pls3", "scaler_spxy_pls3", "snv_spxy_scaler_pls3"):
             yield "spxy", host, "validate", order, "passed"
+        for representation in ("json", "yaml"):
+            yield (
+                "portable_selection",
+                host,
+                "select",
+                f"portable_methods_pipeline_{representation}",
+                "passed",
+            )
     for profile, targets in (
         ("ragged", ("protein", "moisture")),
         ("classification", ("binary", "grade")),
@@ -117,6 +125,13 @@ def main():
         Path(os.environ["NIRS4ALL_SDK_SOURCE"])
         / "tests/integration/parity/cases_baseline.py"
     )
+    parity = Path(__file__).resolve().parents[1]
+    for extension in ("json", "yaml"):
+        name = f"portable_methods_pipeline.{extension}"
+        files[name] = parity / "fixtures" / name
+    files["portable_python_oracle.json"] = (
+        parity / "expected/portable_python_oracle.json"
+    )
     files.update(
         {
             key: Path(os.environ[key])
@@ -137,6 +152,7 @@ def main():
     observations["u07"].extend(u07_selection.run(root, files["u07_example"]))
     observations["kennard_stone"] = kennard_stone.run()
     observations["spxy"] = kennard_stone.run_spxy()
+    observations["portable_selection"] = kennard_stone.run_portable_selection()
     require_complete(observations)
     # A missing consumer result must fail even if another replaces it and
     # the number of observations is unchanged.

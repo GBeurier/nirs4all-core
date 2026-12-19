@@ -32,7 +32,7 @@ def sdk_case():
         sys.path.pop(0)
 
 
-def clients(root):
+def clients(root, recipe_name=None):
     env = workspace.client_environment(root)
     lib = os.environ["N4M_LIBRARY_PATH"]
     for host, exe, args in (
@@ -54,12 +54,209 @@ def clients(root):
         if host == "js":
             for key in ("NIRS4ALL_RAGGED_NODE", "NIRS4ALL_METHODS_JS"):
                 paths[key] = os.environ[key]
+        if recipe_name is not None:
+            args.append(recipe_name)
         subprocess.run([executable, *args], cwd=root, env=paths, check=True)
         yield host, json.loads((root / f"{host}.json").read_bytes())
 
 
 def run():
     return run_order(True) + run_order(False) + run_scaler() + run_split_between()
+
+
+def sdk_selection(recipe, matrix, targets, train, validation, scores, tolerances):
+    """Read the actual SDK's positional prediction rows and DAG selection."""
+    import nirs4all
+
+    rank = np.argsort(scores)
+    with nirs4all.run(
+        pipeline=recipe,
+        dataset=(matrix, targets),
+        engine="dag-ml",
+        refit=False,
+        save_artifacts=False,
+        save_charts=False,
+        workspace_path=recipe.parent / "sdk",
+        verbose=0,
+    ) as result:
+        rows = result.predictions.filter_predictions(partition="val", load_arrays=True)
+        fitted = result.predictions.filter_predictions(
+            partition="train", load_arrays=True
+        )
+        assert len(rows) == len(fitted) == len(scores)
+        assert not result._dagml_refit_artifacts
+        by_variant = {
+            row["result_metadata"]["dagml_projection"]["variant_id"]: row
+            for row in fitted
+        }
+        assert len(by_variant) == len(scores)
+        decision = result._dagml_selection_decision
+        assert decision["metric_name"] == "rmse" and decision["objective"] == "minimize"
+        assert decision["evaluation_scope"] == "oof"
+        ranked = decision["ranked_candidates"]
+        assert [int(item["candidate_id"]) for item in ranked] == rank.tolist()
+        assert int(decision["selected_candidate_id"]) == rank[0]
+        np.testing.assert_allclose(
+            [item["score"] for item in ranked],
+            np.asarray(scores)[rank],
+            rtol=0,
+            atol=tolerances["rmse_abs"],
+        )
+        assert (
+            abs(decision["selected_score"] - result.cv_best_score)
+            <= tolerances["rmse_abs"]
+        )
+        validation_by_variant = {
+            row["result_metadata"]["dagml_projection"]["variant_id"]: row
+            for row in rows
+        }
+        assert len(validation_by_variant) == len(scores)
+        variants = []
+        for index in range(len(scores)):
+            # DAG-ML projects the selected variant onto the base pipeline.
+            # Resolve identities before comparing scores, even for near ties.
+            variant = "variant:base" if index == rank[0] else f"variant:v{index}"
+            row = validation_by_variant[variant]
+            np.testing.assert_array_equal(by_variant[variant]["sample_indices"], train)
+            np.testing.assert_array_equal(row["sample_indices"], validation)
+            np.testing.assert_allclose(
+                row["y_true"],
+                targets[validation],
+                rtol=0,
+                atol=1e-6,
+            )
+            predicted = np.asarray(row["y_pred"])
+            rmse = float(np.sqrt(np.mean((predicted - targets[validation]) ** 2)))
+            assert abs(rmse - row["val_score"]) <= tolerances["rmse_abs"]
+            variants.append(
+                {"predictions": predicted.tolist(), "rmse": row["val_score"]}
+            )
+    return variants
+
+
+def run_portable_selection():
+    """Evaluate the same fixed PLS sweep from the two original recipe files."""
+    import nirs4all_core
+    from scipy.signal import savgol_filter
+    from sklearn.cross_decomposition import PLSRegression
+
+    name = "portable_methods_pipeline"
+    oracle = json.loads(
+        (HERE.parent / "expected/portable_python_oracle.json").read_bytes()
+    )
+    (reference,) = [case for case in oracle["cases"] if case["name"] == name]
+    tolerances = oracle["metadata"]["tolerances"]
+    dataset = oracle["dataset"]
+    matrix = np.asarray(dataset["X"]).reshape(dataset["rows"], dataset["cols"])
+    targets = np.asarray(dataset["y"])
+    train = reference["split"]["trainIndices"]
+    validation = reference["split"]["testIndices"]
+    ids = [f"position_{i}" for i in range(len(matrix))]
+    assert sorted(train + validation) == list(range(len(matrix)))
+
+    snv = (matrix - matrix.mean(axis=1, keepdims=True)) / matrix.std(
+        axis=1, keepdims=True
+    )
+    features = savgol_filter(snv, 11, 2, axis=1)
+    components = [2, 4, 6, 8, 10]
+    expected = []
+    train_scores = []
+    for count, frozen in zip(components, reference["variants"], strict=True):
+        assert frozen["n_components"] == count
+        model = PLSRegression(n_components=count).fit(features[train], targets[train])
+        predicted = model.predict(features[validation]).ravel()
+        rmse = float(np.sqrt(np.mean((predicted - targets[validation]) ** 2)))
+        np.testing.assert_allclose(
+            predicted, frozen["predictions"], rtol=0, atol=tolerances["predictions_abs"]
+        )
+        assert abs(rmse - frozen["rmse"]) <= tolerances["rmse_abs"]
+        train_residual = model.predict(features[train]).ravel() - targets[train]
+        train_scores.append(np.sqrt(np.mean(train_residual**2)))
+        expected.append((predicted, rmse))
+
+    scores = [score for _, score in expected]
+    winner = int(np.argmin(scores))
+    assert components[winner] == reference["selected"]["n_components"] == 6
+    assert components[int(np.argmin(train_scores))] == 10
+    score_gap = sorted(scores)[1] - scores[winner]
+    assert score_gap > 100 * tolerances["rmse_abs"]
+
+    observations = []
+    by_host = {}
+
+    def observe(host, representation, recipe, variants, semantic):
+        errors = []
+        for variant, (predicted, rmse) in zip(variants, expected, strict=True):
+            observed = np.asarray(variant["predictions"])
+            np.testing.assert_allclose(
+                observed, predicted, rtol=0, atol=tolerances["predictions_abs"]
+            )
+            errors.append(float(np.max(np.abs(observed - predicted))))
+            assert abs(variant["rmse"] - rmse) <= tolerances["rmse_abs"]
+        if representation == "json":
+            by_host[host] = semantic
+        else:
+            assert semantic == by_host[host], host
+        observations.append(
+            {
+                "host": host,
+                "operation": "select",
+                "case": f"{name}_{representation}",
+                "outcome": "passed",
+                "recipe_sha256": hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                "candidate_order": components,
+                "selected_components": components[winner],
+                "validation_scores": [v["rmse"] for v in variants],
+                "max_abs_reference": max(errors),
+                "reference_selection_gap": score_gap,
+                "in_sample_winner": 10,
+            }
+        )
+
+    with tempfile.TemporaryDirectory() as folder:
+        for representation in ("json", "yaml"):
+            root = Path(folder) / representation
+            root.mkdir()
+            recipe_name = f"{name}.{representation}"
+            recipe = root / recipe_name
+            shutil.copyfile(HERE.parent / "fixtures" / recipe_name, recipe)
+            (root / "dataset.json").write_text(json.dumps(dataset, allow_nan=False))
+            sdk = sdk_selection(
+                recipe, matrix, targets, train, validation, scores, tolerances
+            )
+            observe("sdk", representation, recipe, sdk, sdk)
+            core = nirs4all_core.run_portable_pipeline(recipe, dataset)
+            for host, result in [("python", core), *clients(root, recipe_name)]:
+                assert result["split"] == reference["split"]
+                assert result["evaluation"] == {
+                    "scope": "selection_validation",
+                    "independent_test": False,
+                }
+                identity = result["identities"]
+                assert identity["sample_ids"] == ids
+                assert identity["training_sample_ids"] == [ids[i] for i in train]
+                assert identity["evaluation_sample_ids"] == [ids[i] for i in validation]
+                np.testing.assert_allclose(
+                    result["targets"],
+                    targets[validation],
+                    rtol=0,
+                    atol=tolerances["targets_abs"],
+                )
+                variants = result["variants"]
+                assert [v["n_components"] for v in variants] == components
+                assert all(type(v["n_components"]) is int for v in variants)
+                assert len({v["variant_id"] for v in variants}) == len(components)
+                assert result["selected"] == variants[winner]
+                decision = result["owner"]["decision"]
+                assert (
+                    decision["metric_name"] == "rmse"
+                    and decision["objective"] == "minimize"
+                )
+                assert decision["selected_candidate_id"] == variants[winner]["ordinal"]
+                assert decision["selected_score"] == variants[winner]["rmse"]
+                semantic = (result["split"], result["targets"], variants, decision)
+                observe(host, representation, recipe, variants, semantic)
+    return observations
 
 
 def run_order(snv_first):
