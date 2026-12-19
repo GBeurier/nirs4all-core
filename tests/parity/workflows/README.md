@@ -2,6 +2,13 @@
 
 ## Installed Linux release check
 
+The installed gate also runs [a Python host experiment](host_experiment.py).
+R reads the results and takes a backup. Octave opens the moved backup and
+exports the original members. Both readers run without Python on their
+search path. The test compares the full result and verifies the exported
+bytes. This separate check does not imply that either reader can execute
+the Python model.
+
 After publication, run [Installed Linux workflow parity](../../../.github/workflows/installed-parity.yml)
 from the Core revision that contains the tests to qualify. Supply the five
 exact release versions without tag prefixes. The expanded tests require

@@ -69,6 +69,7 @@ measure() {
 fixtures=bindings/python/tests/qualification
 measure fixture "$py" -I "$fixtures/make_multimodal_fixture.py" --sdk-source "$NIRS4ALL_SDK_SOURCE" --output "$NIRS4ALL_MULTIMODAL_FIXTURE"
 measure oracle "$py" -I "$fixtures/check_multimodal_oracle.py" --sdk-source "$NIRS4ALL_SDK_SOURCE" --directory "$NIRS4ALL_MULTIMODAL_FIXTURE"
+measure host-experiment env -u PYTHONPATH "$py" -s tests/parity/workflows/host_experiment.py > "$out/host-experiment.log"
 export WORKFLOW_EVIDENCE="$out/workflows.json"
 for target in test-workflow-parity test-sdk-store-parity; do
     export PYTEST_ADDOPTS="--junitxml=$out/$target.xml"
