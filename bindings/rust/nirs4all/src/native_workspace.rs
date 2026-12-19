@@ -131,6 +131,10 @@ workspace_operations! {
         artifact: PathBuf,
         snapshot_origin: Option<experiment::SnapshotOrigin>,
     },
+    write "import_host_experiment" => ImportHostExperiment {
+        artifact: PathBuf,
+        workspace_id: String,
+    },
     write "import_training" => ImportTraining(Box<training::Import>),
     read "runtime_inventory" => RuntimeInventory {
         installation: installation::Installation,
@@ -907,7 +911,22 @@ pub fn execute(root: &Path, request: &str, library: Option<&Path>) -> Result<Val
             snapshot_origin,
         } => {
             let (committed, receipt) =
-                experiment::import(&mut db, root, &artifact, snapshot_origin, expected)?;
+                experiment::import(&mut db, root, &artifact, snapshot_origin, false, expected)?;
+            revision = committed;
+            receipt
+        }
+        ImportHostExperiment {
+            artifact,
+            workspace_id,
+        } => {
+            if workspace_id != id {
+                return Err("workspace_identity_mismatch".into());
+            }
+            if expected.is_none() {
+                return Err("revision_required".into());
+            }
+            let (committed, receipt) =
+                experiment::import(&mut db, root, &artifact, None, true, expected)?;
             revision = committed;
             receipt
         }
@@ -1066,9 +1085,13 @@ mod tests {
         );
         assert_eq!(description["request_schema"], SCHEMA);
         let operations = &description["operations"];
-        assert_eq!(operations.as_object().unwrap().len(), 27);
+        assert_eq!(operations.as_object().unwrap().len(), 28);
         for (request, read_only) in [
             (json!({"name":"identity"}), true),
+            (
+                json!({"name":"import_host_experiment","artifact":"experiment","workspace_id":"id"}),
+                false,
+            ),
             (json!({"name":"create","project_id":"project"}), false),
             (
                 json!({"name":"register_dataset","dataset_id":"data","artifact":"file"}),

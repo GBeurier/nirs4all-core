@@ -15,6 +15,7 @@ pub(super) const PROFILE: &str = "nirs4all.experiment.v1";
 const INDEX: &str = "experiment.json";
 const VIEW: &str = "result_view.json";
 const MODEL: &str = "model.n4a";
+const HOST_STATE: &str = "host_state";
 const VARIANT: &str = "experiment_variant";
 
 pub(super) fn variant_key(run_id: &str) -> String {
@@ -64,11 +65,59 @@ pub(super) struct SnapshotOrigin {
     experiment_sha256: String,
 }
 
+/// A host alone interprets the fitted state. Core binds its bytes to the
+/// manifest and checks the declared producer against the selected ScoreSet.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HostRefit {
+    codec: String,
+    sha256: String,
+    controller_id: String,
+    controller_version: String,
+    requirement: super::Requirement,
+}
+
+impl HostRefit {
+    fn retain(
+        source: &Path,
+        objects: &Path,
+        verified: &crate::results::ExperimentResults,
+    ) -> Result<Self> {
+        if verified.model_archive.is_some() {
+            return Err("ambiguous_experiment_model".into());
+        }
+        let state: Self = serde_json::from_value(verified.native.manifest["host_refit"].clone())?;
+        identifier(&state.codec)?;
+        identifier(&state.controller_id)?;
+        identifier(&state.controller_version)?;
+        super::requirement_nodes(std::slice::from_ref(&state.requirement))?;
+        let reports = verified.native.score_set["reports"]
+            .as_array()
+            .ok_or("missing_score_reports")?;
+        if !reports.iter().any(|r| {
+            r["variant_id"] == verified.winner_variant_id
+                && r["producer_node"] == state.requirement.node
+                && r["partition"] == "final"
+                && r["fold_id"].is_null()
+        }) {
+            return Err("host_refit_producer_mismatch".into());
+        }
+        if !is_digest(&state.sha256) {
+            return Err("invalid_reference".into());
+        }
+        let file = source.join(HOST_STATE);
+        regular_file(&file)?;
+        super::copy_verified(&file, &objects.join(&state.sha256), &state.sha256, true)?;
+        Ok(state)
+    }
+}
+
 pub(super) fn import(
     db: &mut Connection,
     root: &Path,
     source: &Path,
     origin: Option<SnapshotOrigin>,
+    host: bool,
     expected: Option<i64>,
 ) -> Result<(i64, Value)> {
     regular_file(&source.join(INDEX))?;
@@ -105,7 +154,17 @@ pub(super) fn import(
             return Err("snapshot_origin_mismatch".into());
         }
     }
+    if host != verified.native.manifest.get("host_refit").is_some() {
+        return Err("host_refit_profile_mismatch".into());
+    }
     let mut inventory = json!({});
+    let refit = if host {
+        let state = HostRefit::retain(source, &objects, &verified)?;
+        inventory[HOST_STATE] = json!({"sha256": state.sha256});
+        Some(state)
+    } else {
+        None
+    };
     for (name, file) in files {
         let hash = match name.as_str() {
             INDEX => &index_hash,
@@ -123,10 +182,12 @@ pub(super) fn import(
     let tx = super::publication(db, expected)?;
     // Both indexes have passed the owner reader. Admit exactly one complementary
     // retention choice, only for the same byte-identical result triple and view.
-    let with_model = verified.model_archive.is_some();
+    let with_model = verified.model_archive.is_some() || host;
     let complementary =
         super::lookup_optional(&tx, &verified.run_id, "run")?.is_some_and(|first| {
             first["profile"] == PROFILE
+                && !host
+                && first.get("host_refit").is_none()
                 && first["model_retained"] == !with_model
                 && members(false)
                     .filter(|name| name != INDEX)
@@ -137,20 +198,24 @@ pub(super) fn import(
     } else {
         (verified.run_id.clone(), "run")
     };
-    let mut revision = insert_entry(
-        &tx,
-        &key,
-        kind,
-        json!({
-            "run_id": verified.run_id, "profile": PROFILE, "sha256": index_hash,
-            "winner_variant_id": verified.winner_variant_id, "members": inventory,
-            "model_retained": with_model,
-            "validation_level": if with_model {
-                "native_results_and_model_prediction_closure"
-            } else { "native_results" },
-            "unattested_display_fields": ["dataset", "task_type"]
-        }),
-    )?;
+    let mut entry = json!({
+        "run_id": verified.run_id, "profile": PROFILE, "sha256": index_hash,
+        "winner_variant_id": verified.winner_variant_id, "members": inventory,
+        "model_retained": with_model,
+        "validation_level": if with_model {
+            "native_results_and_model_prediction_closure"
+        } else { "native_results" },
+        "unattested_display_fields": ["dataset", "task_type"]
+    });
+    if let Some(state) = refit {
+        entry["host_refit"] = json!(state);
+        entry["controllers"] = json!({(state.requirement.node.clone()): {
+            "controller_id":state.controller_id, "controller_version":state.controller_version
+        }});
+        entry["requirements"] = json!([state.requirement]);
+        entry["validation_level"] = json!("native_results_and_opaque_host_bytes");
+    }
+    let mut revision = insert_entry(&tx, &key, kind, entry)?;
     let mut receipt = Value::Null;
     if let Some(origin) = origin {
         // Slashes are excluded from user IDs. One source key always resolves
@@ -208,11 +273,23 @@ pub(super) fn export(root: &Path, entry: &Value, destination: &Path) -> Result<(
     let parent = parent_directory(destination);
     let stage = tempfile::tempdir_in(parent)?;
     fs::create_dir(stage.path().join("results"))?;
-    for name in members(entry["model_retained"] == true) {
+    for name in members(entry["model_retained"] == true && entry.get("host_refit").is_none()) {
         let hash = reference(&entry["members"][&name])?;
         super::copy_verified(
             &root.join("objects").join(hash),
             &stage.path().join(name),
+            hash,
+            false,
+        )?;
+    }
+    if let Some(state) = entry.get("host_refit") {
+        let hash = reference(state)?;
+        if hash != reference(&entry["members"][HOST_STATE])? {
+            return Err("experiment_inventory_mismatch".into());
+        }
+        super::copy_verified(
+            &root.join("objects").join(hash),
+            &stage.path().join(HOST_STATE),
             hash,
             false,
         )?;

@@ -123,6 +123,7 @@ does not establish rollback. List the catalog before deciding whether to retry.
 | save_recipe | `recipe_id`, `pipeline`, `source_policies`. Save an immutable typed draft. A new revision needs a new ID. Scientific admission happens in the native run. |
 | append | `run_id`, `recipe_id`, local `artifact` path and optional `dataset_id`. Core checks the package, DAG outcomes, ordered per-target run IDs and recipe. The original bytes are copied by SHA-256. |
 | import_experiment | `artifact`, a closed experiment directory. Core validates the DAG results and optional model before retaining the original members. The SDK bridge can supply a `snapshot_origin` mapping. |
+| import_host_experiment | `artifact`, `workspace_id` and the current `expected_revision`. Publish a closed experiment and its opaque host REFIT in one revision. |
 | import_training | `outcome`, `package` and `requirements`, optional `workspace_id`, `inventories`, `binding` and `training_request`. Retain a linked DAG training outcome and predictor package under the run ID supplied by DAG. |
 | runtime_inventory | `installation`. Measure host-supplied local components without launching them. |
 | plan_installations | `run_id`. Group retained predictor requirements without inspecting or running local software. |
@@ -629,6 +630,35 @@ selected = next(item for item in choices
 native_workspace("fruit", "export_run", run_id=run_id, destination="results-only",
                  experiment_sha256=selected["sha256"], read_only=True)
 ```
+
+### Retain a fitted host model with its scores
+
+A host publishing a single fitted predictor can put a `host_refit` object
+in the DAG results manifest. It contains `codec`, `sha256`, `controller_id`,
+`controller_version` and a single `requirement` with `node`, `runtime` and
+`lock_sha256`. The requirement identifies a producer of the selected
+variant with a `final` report and a null fold ID in the original ScoreSet.
+The host writes the exact bytes beside
+`experiment.json` as `host_state`. This form excludes a second native model.
+
+```python
+project = native_workspace("fruit", "identity", read_only=True)
+native_workspace("fruit", "import_host_experiment", artifact="host-run",
+                 workspace_id=project["workspace_id"],
+                 expected_revision=project["revision"])
+```
+
+Core verifies the result files and the digest of the opaque state before
+committing one run. The catalog reports `model_retained=true` and
+`validation_level=native_results_and_opaque_host_bytes`. Both backup and
+`export_run` include the fitted bytes. Treat these exports as private.
+`import_experiment` refuses this profile to prevent losing the state.
+
+Queries require no controller. Use `plan_installations` and
+`verify_installations` before explicit replay in a trusted host.
+Core does not deserialize the state or attest that it implements the
+reported model. A matching file digest alone cannot establish trust in
+the publisher or grant permission to execute the model.
 
 ### Page prediction blocks across closed experiments
 

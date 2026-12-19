@@ -185,7 +185,9 @@ impl Installation {
 type Groups = BTreeMap<(String, String), Vec<String>>;
 
 fn groups(entry: &Value) -> Result<Groups> {
-    if entry["profile"] != super::training::PROFILE {
+    if entry["profile"] != super::training::PROFILE
+        && !(entry["profile"] == super::experiment::PROFILE && entry.get("host_refit").is_some())
+    {
         return Err("unsupported_runtime_profile".into());
     }
     let requirements: Vec<Requirement> = serde_json::from_value(entry["requirements"].clone())?;
