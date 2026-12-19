@@ -30,7 +30,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 256 observations,
+`installed-workflow-evidence` artifact includes the 274 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -236,6 +236,25 @@ would select ten. JSON and YAML each contribute one observation per host
 for this single scientific scenario. This check covers validation and
 selection with no archive replay claim.
 
+## Split conformal prediction
+
+[The shared test](conformal.py) fits a native PLS model on the synthetic
+dense fixture. It changes spectral shape and specimen IDs for calibration
+and again for evaluation. Targets are constructed from frozen predictions
+with known signed errors. The test checks finite-sample quantiles, both
+interval endpoints, empirical coverage, signed coverage gap, mean and median
+width and the Winkler interval score. The errors include misses on both
+sides at each coverage level. All five clients repeat the checks after
+the same permutation of spectra, identities and truth.
+
+Core Python, R, Octave and Node with WASM reopen the calibrated archive
+and receive only spectra and IDs for prediction. Scoring must reject a
+reversal of the truth IDs alone. The Python SDK calibrates the same
+replayed point arrays and scores positional truth. Its check covers
+neither native archive replay nor a separate truth-ID parameter.
+The synthetic errors test the calculation, not statistical coverage
+on future populations.
+
 ## Combined check
 
 With the U07 fixture and environment above, run
@@ -247,7 +266,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-256 observations, including the expected refusals. It checks that a missing
+274 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -266,6 +285,7 @@ observation fails even if another result replaces it.
 | Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
 | SPXY | Five clients verify split geometry and fitted predictions before and after standardization and between SNV and standardization | 15 |
 | Portable sweep | Five clients each select and score the same candidate bank from JSON and YAML inputs | 10 |
+| Split conformal | Five clients verify metrics in two orders and four reject reversed truth IDs in both orders | 18 |
 
 For the grouped regression case, each specimen has two nonadjacent visits.
 The comparator checks declared folds, fitted origins, sample identities and target

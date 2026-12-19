@@ -252,6 +252,38 @@ def client_environment(root):
     return env
 
 
+def portable_clients(root, script, recipe_name=None):
+    """Run matching R, Octave and Node adapters with Python absent from PATH."""
+    env = client_environment(root)
+    lib = os.environ["N4M_LIBRARY_PATH"]
+    for host, exe, args in (
+        (
+            "r",
+            os.environ.get("RSCRIPT", "Rscript"),
+            ["--vanilla", HERE / f"{script}.R"],
+        ),
+        (
+            "octave",
+            os.environ.get("OCTAVE", "octave-cli"),
+            ["-qf", HERE / f"{script}.m"],
+        ),
+        ("js", "node", [HERE / f"{script}.mjs"]),
+    ):
+        executable = shutil.which(exe)
+        assert executable, exe
+        paths = dict(env, N4M_LIBRARY_PATH=lib, N4M_LIB_PATH=lib)
+        if host == "js":
+            for key in (
+                "NIRS4ALL_RAGGED_NODE",
+                "NIRS4ALL_METHODS_JS",
+            ):
+                paths[key] = os.environ[key]
+        if recipe_name is not None:
+            args.append(recipe_name)
+        subprocess.run([executable, *args], cwd=root, env=paths, check=True)
+        yield host, json.loads((root / f"{host}.json").read_bytes())
+
+
 def consumers(root, include_go):
     env = client_environment(root)
     rscript = shutil.which(os.environ.get("RSCRIPT", "Rscript"))

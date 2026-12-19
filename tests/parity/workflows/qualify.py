@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import TestCase
 
+import conformal
 import kennard_stone
 import raw_u07
 import u07_selection
@@ -52,6 +53,10 @@ def required_cells():
                 f"portable_methods_pipeline_{representation}",
                 "passed",
             )
+        for case in ("ordered", "permuted"):
+            yield "conformal", host, "metrics", case, "passed"
+            if host != "sdk":
+                yield "conformal", host, "metrics", case, "invalid_truth_ids"
     for profile, targets in (
         ("ragged", ("protein", "moisture")),
         ("classification", ("binary", "grade")),
@@ -118,6 +123,7 @@ def main():
             "oracle-evidence.json",
         )
     }
+    files["workflow_dense.json"] = conformal.FIXTURE
     files["u07_example"] = (
         Path(os.environ["NIRS4ALL_SDK_SOURCE"]) / u07_selection.EXAMPLE
     )
@@ -153,6 +159,7 @@ def main():
     observations["kennard_stone"] = kennard_stone.run()
     observations["spxy"] = kennard_stone.run_spxy()
     observations["portable_selection"] = kennard_stone.run_portable_selection()
+    observations["conformal"] = conformal.run()
     require_complete(observations)
     # A missing consumer result must fail even if another replaces it and
     # the number of observations is unchanged.

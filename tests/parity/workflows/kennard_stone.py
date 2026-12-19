@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -30,34 +29,6 @@ def sdk_case():
         return case, dataset_path(case.dataset_key)
     finally:
         sys.path.pop(0)
-
-
-def clients(root, recipe_name=None):
-    env = workspace.client_environment(root)
-    lib = os.environ["N4M_LIBRARY_PATH"]
-    for host, exe, args in (
-        (
-            "r",
-            os.environ.get("RSCRIPT", "Rscript"),
-            ["--vanilla", HERE / "kennard_stone.R"],
-        ),
-        (
-            "octave",
-            os.environ.get("OCTAVE", "octave-cli"),
-            ["-qf", HERE / "kennard_stone.m"],
-        ),
-        ("js", "node", [HERE / "kennard_stone.mjs"]),
-    ):
-        executable = shutil.which(exe)
-        assert executable, exe
-        paths = dict(env, N4M_LIBRARY_PATH=lib, N4M_LIB_PATH=lib)
-        if host == "js":
-            for key in ("NIRS4ALL_RAGGED_NODE", "NIRS4ALL_METHODS_JS"):
-                paths[key] = os.environ[key]
-        if recipe_name is not None:
-            args.append(recipe_name)
-        subprocess.run([executable, *args], cwd=root, env=paths, check=True)
-        yield host, json.loads((root / f"{host}.json").read_bytes())
 
 
 def run():
@@ -226,7 +197,10 @@ def run_portable_selection():
             )
             observe("sdk", representation, recipe, sdk, sdk)
             core = nirs4all_core.run_portable_pipeline(recipe, dataset)
-            for host, result in [("python", core), *clients(root, recipe_name)]:
+            for host, result in [
+                ("python", core),
+                *workspace.portable_clients(root, "kennard_stone", recipe_name),
+            ]:
                 assert result["split"] == reference["split"]
                 assert result["evaluation"] == {
                     "scope": "selection_validation",
@@ -773,7 +747,10 @@ def check_clients(
         design = {"type": split_kind, "params": {"test_size": 0.3}}
         if prefix_length:
             design["distance_prefix_length"] = prefix_length
-        for host, result in [("python", core), *clients(root)]:
+        for host, result in [
+            ("python", core),
+            *workspace.portable_clients(root, "kennard_stone"),
+        ]:
             assert result["splitter"] == design, (host, name, result.get("splitter"))
             assert result["split"] == {
                 "kind": split_kind,
