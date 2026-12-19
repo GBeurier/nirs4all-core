@@ -1,4 +1,4 @@
-"""Run the SDK's registered SNV/KS/PLS case and compare its validation fold across hosts."""
+"""Compare portable Kennard–Stone split geometry and fitted predictions across hosts."""
 
 import hashlib
 import json
@@ -10,7 +10,6 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-
 import workspace
 
 HERE = Path(__file__).resolve().parent
@@ -60,7 +59,7 @@ def clients(root):
 
 
 def run():
-    return run_order(True) + run_order(False) + run_scaler()
+    return run_order(True) + run_order(False) + run_scaler() + run_split_between()
 
 
 def run_order(snv_first):
@@ -187,6 +186,144 @@ def run_scaler():
     )
 
 
+def run_split_between():
+    """Keep the scaler after KS and intervene on validation labels only."""
+    from n4m.roles import SNV, KennardStone
+    from sklearn.cross_decomposition import PLSRegression
+    from sklearn.preprocessing import StandardScaler
+
+    data = json.loads(
+        (HERE.parent / "expected/portable_python_oracle.json").read_bytes()
+    )["dataset"]
+    order = (np.arange(data["rows"]) * 17 + 13) % data["rows"]
+    x = np.asarray(data["X"], dtype=np.float32).reshape(data["rows"], data["cols"])
+    x = x[order]
+    y = np.asarray(data["y"], dtype=np.float32)[order]
+    ids = np.array([f"spectrum-{i:02}" for i in order])
+    assert len(set(ids)) == len(x) and ids.tolist() != sorted(ids)
+    splitter = KennardStone(test_size=0.3)
+    matrix = x.astype(np.float64)
+    coordinates = (matrix - matrix.mean(axis=1, keepdims=True)) / matrix.std(
+        axis=1, keepdims=True
+    )
+    ((train, valid),) = splitter.split(coordinates)
+    calibration_scaled = StandardScaler().fit_transform(coordinates)
+    ((_, wrong_valid),) = splitter.split(calibration_scaled)
+    assert set(wrong_valid) != set(valid)
+
+    def learner(features, labels):
+        model = PLSRegression(n_components=3, scale=False)
+        return model.fit(features[train], labels[train]).predict(features[valid])
+
+    fold_scaled = StandardScaler().fit(coordinates[train]).transform(coordinates)
+    expected = learner(fold_scaled, y)
+    scaler_error = float(np.max(np.abs(learner(calibration_scaled, y) - expected)))
+    assert scaler_error > 0.01
+
+    recipe = {
+        "pipeline": [
+            {"class": "n4m.SNV"},
+            {"class": "n4m.KennardStone", "params": {"test_size": 0.3}},
+            {"class": "n4m:preprocessing.scaling.standard_scale"},
+            {
+                "model": {
+                    "class": "n4m.PLS",
+                    "params": {"n_components": 3, "scale_x": False, "scale_y": False},
+                }
+            },
+        ]
+    }
+    changed = y.copy()
+    changed[valid] += np.linspace(-2, 3, len(valid), dtype=y.dtype)
+    assert np.array_equal(y[train], changed[train]) and np.all(
+        y[valid] != changed[valid]
+    )
+    assert np.array_equal(learner(fold_scaled, changed), expected)
+    rows = []
+    for name, labels in (
+        ("snv_ks_scaler_pls3", y),
+        ("snv_ks_scaler_pls3_validation_labels", changed),
+    ):
+        rows.append(
+            check_clients(
+                name,
+                (x, labels),
+                [
+                    SNV(),
+                    splitter,
+                    StandardScaler(),
+                    {"model": PLSRegression(n_components=3, scale=False)},
+                ],
+                recipe,
+                x,
+                labels,
+                ids,
+                train,
+                valid,
+                expected,
+                expected,
+                "d8eae641a7e7f8a25b0a25cdb01a7fb64facf9158b379c136e86cfdc13514615",
+                declared_ids=True,
+            )
+        )
+    for before, after in zip(*rows, strict=True):
+        assert before["host"] == after["host"]
+        for field in ("split_sha256", "validation_prediction_sha256"):
+            assert before[field] == after[field], field
+        assert before["validation_target_sha256"] != after["validation_target_sha256"]
+        score_delta = after["rmse"] - before["rmse"]
+        assert score_delta > 0.5
+        after["validation_label_intervention"] = {
+            "baseline_rmse": before["rmse"],
+            "rmse_delta": score_delta,
+            "changed_targets": len(valid),
+            "misplaced_scaler_membership_delta": len(set(wrong_valid) ^ set(valid)),
+            "global_scaler_max_prediction_error": scaler_error,
+        }
+    return rows[0] + rows[1]
+
+
+def portable_record(x, y, ids):
+    """Use the declared-ID IO dataset format accepted by the portable clients."""
+    return {
+        "schema": "nirs4all.dataset.v1",
+        "schema_version": 1,
+        "origin_ids": ids,
+        "fold_ids": [None] * len(ids),
+        "dataset": {
+            "schema": "nirs4all.multimodal-dataset",
+            "schema_version": 1,
+            "name": "portable-split",
+            "sample_ids": ids,
+            "sources": [
+                {
+                    "name": "spectra",
+                    "sample_ids": ids,
+                    "representation_id": "tabular_numeric",
+                    "axes": ["sample", "feature"],
+                    "feature_names": None,
+                    "axis_units": {},
+                    "axis_coordinates": {},
+                    "array": {
+                        "dtype": "float64",
+                        "shape": list(x.shape),
+                        "values": x.tolist(),
+                    },
+                }
+            ],
+            "y": {"dtype": "float64", "shape": [len(ids)], "values": y.tolist()},
+            "groups": None,
+            "partitions": {
+                "dtype": "<U5",
+                "shape": [len(ids)],
+                "values": ["train"] * len(ids),
+            },
+            "target_names": ["y"],
+            "task_type": "regression",
+        },
+    }
+
+
 def check_clients(
     name,
     dataset,
@@ -200,21 +337,35 @@ def check_clients(
     sdk_expected,
     portable_expected,
     expected_hash=None,
+    *,
+    declared_ids=False,
 ):
     import nirs4all
     import nirs4all_core
 
-    # The dense portable bindings assign position_i. Keep the bijection with
-    # SDK IDs in input order and verify both ordered sides of the actual split.
-    dense = {
+    portable = {
         "X": x.ravel().tolist(),
         "y": y.tolist(),
         "rows": len(x),
         "cols": x.shape[1],
     }
-    positions = [f"position_{i}" for i in range(len(x))]
-    payload = json.dumps(dense, allow_nan=False).encode()
+    record_payload = None
+    if declared_ids:
+        identity_kind, portable_ids = "declared", ids.tolist()
+        portable["sample_ids"] = portable_ids
+        # R carries declared identities through its public IO dataset constructor.
+        record_payload = json.dumps(
+            portable_record(x, y, portable_ids), allow_nan=False
+        ).encode()
+    else:
+        # Dense portable bindings assign position_i in input order.
+        identity_kind = "positional"
+        portable_ids = [f"position_{i}" for i in range(len(x))]
+    payload = json.dumps(portable, allow_nan=False).encode()
     cohort_hash = hashlib.sha256(payload).hexdigest()
+    r_input_hash = (
+        hashlib.sha256(record_payload).hexdigest() if record_payload else cohort_hash
+    )
     split_hash = hashlib.sha256(
         json.dumps([ids[train].tolist(), ids[valid].tolist()]).encode()
     ).hexdigest()
@@ -240,12 +391,21 @@ def check_clients(
                 "operation": "validate",
                 "case": name,
                 "outcome": "passed",
-                "input_json_sha256": cohort_hash,
+                "input_json_sha256": r_input_hash if host == "r" else cohort_hash,
                 "split_sha256": split_hash,
                 "max_abs_reference": error,
                 "max_abs_sdk": sdk_error,
                 "rmse": rmse,
                 "rmse_abs_reference": abs(score - reference_rmse),
+                "identity_kind": "positional"
+                if declared_ids and host == "sdk"
+                else identity_kind,
+                "validation_prediction_sha256": hashlib.sha256(
+                    np.asarray(predictions, dtype="<f8").tobytes()
+                ).hexdigest(),
+                "validation_target_sha256": hashlib.sha256(
+                    np.asarray(targets, dtype="<f8").tobytes()
+                ).hexdigest(),
             }
         )
 
@@ -264,14 +424,17 @@ def check_clients(
             for v in sdk.predictions.filter_predictions(partition="train")
             if v["fold_id"] == validation["fold_id"]
         ]
-        assert np.array_equal(training["sample_indices"], ids[train])
-        assert np.array_equal(validation["sample_indices"], ids[valid])
+        sdk_ids = np.arange(len(ids)) if declared_ids else ids
+        np.testing.assert_array_equal(training["sample_indices"], sdk_ids[train])
+        np.testing.assert_array_equal(validation["sample_indices"], sdk_ids[valid])
         assert abs(validation["val_score"] - sdk.cv_best_score) <= 1e-6
         observe("sdk", validation["y_true"], validation["y_pred"], sdk.cv_best_score)
 
         (root / "dataset.json").write_bytes(payload)
+        if record_payload is not None:
+            (root / "record.json").write_bytes(record_payload)
         (root / "recipe.json").write_text(json.dumps(recipe))
-        core = nirs4all_core.run_portable_pipeline(recipe, dense)
+        core = nirs4all_core.run_portable_pipeline(recipe, portable)
         for host, result in [("python", core), *clients(root)]:
             assert result["split"] == {
                 "kind": "KennardStone",
@@ -280,10 +443,11 @@ def check_clients(
             }
             identity = result["identities"]
             assert (
-                identity["kind"] == "positional" and identity["sample_ids"] == positions
+                identity["kind"] == identity_kind
+                and identity["sample_ids"] == portable_ids
             )
-            assert identity["training_sample_ids"] == [positions[i] for i in train]
-            assert identity["evaluation_sample_ids"] == [positions[i] for i in valid]
+            assert identity["training_sample_ids"] == [portable_ids[i] for i in train]
+            assert identity["evaluation_sample_ids"] == [portable_ids[i] for i in valid]
             assert result["evaluation"] == {
                 "scope": "selection_validation",
                 "independent_test": False,

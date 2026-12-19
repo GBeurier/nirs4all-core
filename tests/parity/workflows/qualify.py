@@ -34,7 +34,13 @@ def required_cells():
     for host in ("sdk", "core"):
         yield "u07", host, "select", "grid", "passed"
     for host in ("sdk", "python", "r", "octave", "js"):
-        for order in ("ks_snv_pls10", "snv_ks_pls10", "scaler_ks_pls3"):
+        for order in (
+            "ks_snv_pls10",
+            "snv_ks_pls10",
+            "scaler_ks_pls3",
+            "snv_ks_scaler_pls3",
+            "snv_ks_scaler_pls3_validation_labels",
+        ):
             yield "kennard_stone", host, "validate", order, "passed"
     for host in ("python", "r", "octave", "node"):
         for target in ("protein", "moisture"):

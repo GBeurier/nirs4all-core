@@ -21,7 +21,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 201 observations,
+`installed-workflow-evidence` artifact includes the 211 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -172,6 +172,19 @@ portable fixture with column standardization and unscaled PLS. Reusing the
 partitioner's scaler for learning would change at least one prediction by
 more than 0.003. The allowed absolute prediction error is 0.00001.
 
+Two cases on those 40 rows put KS between SNV and column standardization.
+Methods splits a NumPy SNV reference. An independent sklearn fit estimates
+the scaler and unscaled PLS on the resulting training rows. Moving the
+scaler into the design changes validation membership. Fitting it on all
+calibration rows changes at least one prediction by more than 0.01.
+Core Python, R, Octave and JS/WASM verify the original non-lexical sample
+IDs in both split partitions. R receives the declared IDs through its IO
+dataset input. The Python SDK verifies its assigned row IDs using the
+same input order. Changing all 12 validation labels preserves the ordered
+split and predictions exactly on each host. Returned targets and RMSE
+match the changed labels. The receipt includes prediction and target
+digests and the measured changes in the controls.
+
 The regression workspace is also queried after removing model and score
 objects from a backup. Each reader checks the selected observation blocks
 and rejects invalid selectors. Masked-target interventions test both tasks.
@@ -189,7 +202,7 @@ no SDK path, compiler path or Methods library at runtime.
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
 The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-201 observations, including the expected refusals. It checks that a missing
+211 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -203,7 +216,7 @@ observation fails even if another result replaces it.
 | Masked classification | The same four fit, six query, 34 replay and 16 explicit retraining cases | 60 |
 | Regression observations | Two targets queried by four readers | 8 |
 | Fit scope | Four hosts check masked labels on two tasks and held-out rows on regression | 12 |
-| Kennard-Stone | Five clients verify three split designs | 15 |
+| Kennard-Stone | Five clients verify four split designs and one validation-label intervention | 25 |
 
 The receipt includes input digests, fit evidence with scopes and masks,
 reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records
