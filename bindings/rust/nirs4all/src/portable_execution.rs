@@ -660,6 +660,19 @@ pub fn run(value: &Value, library: &Path) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
         let x = n4m::MatrixRef::row_major(&matrices.x.values, matrices.x.rows, matrices.x.cols)
             .map_err(|e| e.to_string())?;
+        let count = splitter["distance_prefix_length"].as_u64().unwrap_or(0) as usize;
+        let coordinates =
+            crate::methods::split_coordinates(&context, &admission.recipe[..count], x)
+                .map_err(|e| e.to_string())?;
+        let x = match &coordinates {
+            Some(m) if m.rows != matrices.x.rows => {
+                return Err("KennardStone preprocessing changed the sample count".into());
+            }
+            Some(m) => {
+                n4m::MatrixRef::row_major(&m.data, m.rows, m.cols).map_err(|e| e.to_string())?
+            }
+            None => x,
+        };
         let folds = n4m::roles::run_procedure(
             &context,
             "splitters.kennard_stone",
@@ -1184,6 +1197,38 @@ mod tests {
         assert_eq!(result["recipe"][0]["params"]["scale_x"], false);
         assert!(plan(&json!({"schema_version":1,"definition":[],"dataset":{}})).is_err());
     }
+    #[test]
+    fn split_geometry_has_a_single_calibration_view() {
+        let ks = json!({"class":"n4m.KennardStone"});
+        let scale = json!({"class":"n4m:preprocessing.scaling.standard_scale"});
+        let model = json!({"model":{"class":"n4m.PLS"}});
+        let branch = json!({"branch":{"one":[{"class":"n4m.SNV"}],"two":[{"class":"n4m.MSC"}]}});
+        let merge = json!({"merge":"features"});
+        let inspect = |steps: Value| plan(&json!({"schema_version":1,"definition":steps}));
+        let graph = inspect(json!([scale, ks, branch, merge, model])).unwrap();
+        assert_eq!(graph["splitter"]["distance_prefix_length"], 1);
+        assert!(inspect(json!([scale, branch, merge, ks, model]))
+            .unwrap_err()
+            .contains("must precede branches"));
+        let selector = json!({"class":"selection.spa","params":{"preset":"auswahl_0_9","top_k":2}});
+        assert!(inspect(json!([selector, ks, model]))
+            .unwrap_err()
+            .contains("only X preprocessing"));
+
+        let (mut data, ..) = record(
+            &json!({"X":[[1.,2.],[3.,5.],[4.,6.]],"y":[1.,2.,3.]}),
+            "spectra",
+            false,
+        )
+        .unwrap();
+        data["dataset"]["partitions"]["values"][2] = json!("test");
+        let request = json!({"schema_version":1,"definition":[scale,ks,model],"dataset":data});
+        assert_eq!(
+            run(&request, Path::new("/no/native/library")).unwrap_err(),
+            "portable profile refuses non-train partitions"
+        );
+    }
+
     #[test]
     fn feature_graph_explicit_profile_is_admitted_without_fit_and_stays_strict() {
         let request = json!({

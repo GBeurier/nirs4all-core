@@ -83,28 +83,18 @@ modeParams = modeResult.preprocessing{1}.params;
 assert(modeParams.window_length == 11 && modeParams.polyorder == 3 && modeParams.deriv == 0);
 assert(strcmp(modeParams.mode, 'constant') && modeParams.cval == 7.25);
 
+orders = asCell(readJson(fullfile(fileparts(oraclePath), 'portable_split_order.json')));
+assert(numel(orders) == 3);
+cases = [cases(:); orders(:)];
 for idx = 1:numel(cases)
     expected = cases{idx};
     fixture = fullfile(fixtureRoot, [expected.name '.json']);
     assert(exist(fixture, 'file') == 2);
-    actual = nirs4all.runPortablePipeline(fixture, dataset);
-    % Check the full result for both original documents before applying
-    % the same independent oracle to their common predictions and winner.
+    actual = runFixture(fixture, dataset, expected);
     yamlFixture = fullfile(fixtureRoot, [expected.name '.yaml']);
-    yamlResult = nirs4all.runPortablePipeline(yamlFixture, dataset);
+    yamlResult = runFixture(yamlFixture, dataset, expected);
     assert(isequal(yamlResult, actual), expected.name);
     assert(strcmp(actual.name, expected.name));
-    if ~strcmp(actual.split.kind, 'all')
-        alternate = nirs4all.loadPipelineDefinition(fixture);
-        alternate = alternate.original_root;
-        steps = asCell(alternate.pipeline);
-        steps = steps(:);
-        alternate.pipeline = [steps(2:end-1); steps(1); steps(end)];
-        reordered = nirs4all.runPortablePipeline(alternate, dataset);
-        for field = {'split', 'preprocessing', 'variants', 'selected', 'targets', 'evaluation', 'identities'}
-            assert(isequal(reordered.(field{1}), actual.(field{1})));
-        end
-    end
     assert(~actual.evaluation.independent_test);
     if strcmp(actual.split.kind, 'all')
         assert(strcmp(actual.evaluation.scope, 'training'));
@@ -211,4 +201,16 @@ if isempty(a)
 else
     diff = max(abs(a - e));
 end
+end
+
+function actual = runFixture(fixture, dataset, expected)
+if isfield(expected, 'prefix_length')
+    definition = nirs4all.loadPipelineDefinition(fixture);
+    fixture = definition.original_root;
+    steps = asCell(fixture.pipeline);
+    steps = steps(:);
+    pos = expected.prefix_length + 1;
+    fixture.pipeline = [steps(2:pos); steps(1); steps(pos+1:end)];
+end
+actual = nirs4all.runPortablePipeline(fixture, dataset);
 end

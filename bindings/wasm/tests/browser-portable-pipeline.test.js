@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { parse as parseYaml } from 'yaml';
 
 import { loadPipelineDefinition, runBrowserPortablePipeline } from '../src/index.js';
 import { requireMethodsArtifact } from './methods-artifact.js';
@@ -31,10 +32,19 @@ test('Core WASM executes the paired dense recipes against the full SDK oracle', 
   const { dataset, cases, metadata: { tolerances } } = oracle;
   const ids = Array.from({ length: dataset.rows }, (_, i) => 'position_' + i);
   assert.ok(new Set(cases.map(item => item.name)).size >= 4);
-  for (const expected of cases) {
-    const source = read('fixtures/' + expected.name + '.json');
-    const actual = await runBrowserPortablePipeline(source, dataset, { methods });
-    assert.deepEqual(await runBrowserPortablePipeline(read('fixtures/' + expected.name + '.yaml'), dataset, { methods }), actual);
+  const orders = JSON.parse(read('expected/portable_split_order.json'));
+  assert.equal(orders.length, 3);
+  for (const expected of [...cases, ...orders]) {
+    const run = extension => {
+      const source = read('fixtures/' + expected.name + extension);
+      if (!expected.prefix_length) return runBrowserPortablePipeline(source, dataset, { methods });
+      const definition = parseYaml(source);
+      const steps = definition.pipeline;
+      steps.splice(expected.prefix_length, 0, steps.shift());
+      return runBrowserPortablePipeline(definition, dataset, { methods });
+    };
+    const actual = await run('.json');
+    assert.deepEqual(await run('.yaml'), actual);
     assert.equal(actual.profile, 'portable_linear_regression.v1');
     assert.equal(actual.owner_profile, 'pipeline_steps.v1');
     assert.equal(actual.name, expected.name);

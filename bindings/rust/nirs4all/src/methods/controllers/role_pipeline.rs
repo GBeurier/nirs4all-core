@@ -222,6 +222,41 @@ fn typed_params(context: &Context, step: &Value, info: &MethodInfo) -> Result<Pa
     Ok(params)
 }
 
+/// Compute Kennard-Stone distances from a separate X-only preprocessing chain.
+/// These temporary Methods states never enter a fold or its persisted model.
+pub(crate) fn split_coordinates(
+    context: &Context,
+    steps: &[Value],
+    raw: MatrixRef<'_>,
+) -> Result<Option<n4m::Matrix>> {
+    let mut output: Option<n4m::Matrix> = None;
+    for step in steps {
+        let info = method_info(step)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let x_only = info.roles & n4m::roles::ROLE_TRANSFORMER != 0
+            && info.input(FitInput::Y) != InputRequirement::Required;
+        #[cfg(target_arch = "wasm32")]
+        let x_only = info.roles.contains(&N4mRole::Transformer)
+            && info.inputs.get("y").is_none_or(|usage| usage != "required");
+        if !x_only {
+            return Err(failure(format!(
+                "{}: KennardStone requires an X-only preprocessing prefix",
+                info.method_id
+            )));
+        }
+        let params = typed_params(context, step, &info)?;
+        let mut op =
+            n4m::roles::Estimator::new(context, &info.method_id, Some(&params)).map_err(failure)?;
+        let x = match &output {
+            Some(m) => MatrixRef::row_major(&m.data, m.rows, m.cols).map_err(failure)?,
+            None => raw,
+        };
+        op.fit(context, &FitInputs::new(x)).map_err(failure)?;
+        output = Some(op.transform(context, x).map_err(failure)?);
+    }
+    Ok(output)
+}
+
 /// Base recipe first, then all remaining node parameters on the terminal step.
 /// Same precedence as the existing WASM controller contract, independent of PLS.
 pub fn pipeline_steps_recipe(params: &BTreeMap<String, Value>) -> Result<Vec<Value>> {

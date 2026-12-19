@@ -510,7 +510,20 @@ fn admit(value: &Value, classification_allowed: bool) -> Result<PortableLinearAd
             if size <= 0.0 || size >= 1.0 {
                 return Err(refuse(&path, "test_size must be between zero and one"));
             }
-            splitter = Some(json!({"type":"KennardStone","params":{"test_size":size}}));
+            // The prefix belongs to the design of the split. Its fitted
+            // state never becomes part of the estimator trained on a fold.
+            let mut ks = json!({"type":"KennardStone","params":{"test_size":size}});
+            if !recipe.is_empty() {
+                if recipe.iter().any(|step: &Value| {
+                    !step["methodId"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("preprocessing."))
+                }) {
+                    return Err(refuse(&path, "only X preprocessing may precede KennardStone. Place selection and sample filtering after the splitter"));
+                }
+                ks["distance_prefix_length"] = json!(recipe.len());
+            }
+            splitter = Some(ks);
             continue;
         }
         if matches!(
@@ -1344,7 +1357,7 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
         if let Some(node) = step.get("train_augmentation") {
             keys(&step, &["train_augmentation"], &path)?;
             let path = format!("{path}.train_augmentation");
-            // Kennard-Stone may appear anywhere; it is not a slot.
+            // A preceding Kennard-Stone declaration is not a graph slot.
             if slots.iter().any(|slot| !matches!(slot, Slot::Augment(_))) {
                 return Err(refuse(
                     &path,
@@ -1458,6 +1471,12 @@ pub fn admit_portable_feature_graph(value: &Value) -> Result<PortableLinearAdmis
             fit_inputs = Some((format!("{path}.model.params"), carrier));
         }
         flat.push(value);
+        if class.is_some_and(portable_ks) && (branches_seen || !augmentation_paths.is_empty()) {
+            return Err(refuse(
+                &path,
+                "KennardStone must precede branches and training augmentation",
+            ));
+        }
         paths.push(path);
         if !class.is_some_and(portable_ks) {
             slots.push(Slot::Native(native_count));

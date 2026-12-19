@@ -56,22 +56,24 @@ class ExecutionParityTests(unittest.TestCase):
         tolerances = oracle["metadata"]["tolerances"]
 
         self.assertGreaterEqual(len({case["name"] for case in oracle["cases"]}), 4)
-        for expected in oracle["cases"]:
-            with self.subTest(case=expected["name"]):
+        orders = json.loads(ORACLE_PATH.with_name("portable_split_order.json").read_bytes())
+        self.assertEqual(len(orders), 3)
+        for expected in oracle["cases"] + orders:
+            position = expected.get("prefix_length", 0)
+            with self.subTest(case=expected["name"], split_position=position):
                 fixture = FIXTURE_DIR / f"{expected['name']}.json"
-                actual = n4core.run_portable_pipeline(fixture, dataset)
-                # Exercise both original files. The full result, including the
-                # owner decision, must agree before the shared oracle checks.
-                yaml_result = n4core.run_portable_pipeline(fixture.with_suffix(".yaml"), dataset)
-                self.assertEqual(yaml_result, actual)
+
+                def run(path):
+                    if not position:
+                        return n4core.run_portable_pipeline(path, dataset)
+                    definition = n4core.load_pipeline_definition(path).as_dict()
+                    steps = definition["pipeline"]
+                    steps.insert(position, steps.pop(0))
+                    return n4core.run_portable_pipeline(definition, dataset)
+
+                actual = run(fixture)
+                self.assertEqual(run(fixture.with_suffix(".yaml")), actual)
                 self.assertEqual(actual["name"], expected["name"])
-                definition = n4core.load_pipeline_definition(fixture).as_dict()
-                if actual["split"]["kind"] != "all":
-                    splitter = definition["pipeline"].pop(0)
-                    definition["pipeline"].insert(len(definition["pipeline"]) - 1, splitter)
-                    reordered = n4core.run_portable_pipeline(definition, dataset)
-                    for key in ("split", "preprocessing", "variants", "selected", "targets", "evaluation", "identities"):
-                        self.assertEqual(reordered[key], actual[key], key)
                 self.assertEqual(actual["evaluation"], {
                     "scope": "training" if actual["split"]["kind"] == "all" else "selection_validation",
                     "independent_test": False,

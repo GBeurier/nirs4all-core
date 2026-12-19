@@ -1565,27 +1565,28 @@ mod tests {
         let prediction_tol = tolerances["predictions_abs"].as_f64().unwrap();
 
         assert!(cases.len() >= 4);
-        for expected in cases {
+        let additional: Vec<Value> = serde_json::from_str(include_str!(
+            "../tests/parity/expected/portable_split_order.json"
+        ))
+        .unwrap();
+        assert_eq!(additional.len(), 3);
+        for expected in cases.iter().chain(&additional) {
             let name = expected["name"].as_str().unwrap();
             let fixture =
                 fixture_for_name(name).unwrap_or_else(|| panic!("missing fixture {name}"));
-            let actual =
-                run_portable_pipeline_with_library(fixture, &dataset, &library_path).unwrap();
-            if actual.split.kind != "all" {
-                let mut alternate = load_pipeline_definition_str(fixture).unwrap();
-                let steps = alternate["pipeline"].as_array_mut().unwrap();
+            let reordered;
+            let source = if let Some(position) = expected["prefix_length"].as_u64() {
+                let mut definition = load_pipeline_definition_str(fixture).unwrap();
+                let steps = definition["pipeline"].as_array_mut().unwrap();
                 let splitter = steps.remove(0);
-                steps.insert(steps.len() - 1, splitter);
-                assert_eq!(
-                    run_portable_pipeline_with_library(
-                        &alternate.to_string(),
-                        &dataset,
-                        &library_path
-                    )
-                    .unwrap(),
-                    actual
-                );
-            }
+                steps.insert(position as usize, splitter);
+                reordered = definition.to_string();
+                &reordered
+            } else {
+                fixture
+            };
+            let actual =
+                run_portable_pipeline_with_library(source, &dataset, &library_path).unwrap();
             assert_eq!(
                 actual.evaluation_scope(),
                 if actual.split.kind == "all" {
