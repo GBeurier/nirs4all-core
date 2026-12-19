@@ -146,4 +146,4 @@ predictive registry (105 eligible cases) and classification routes (8 cases),
 2. Verify DAG-ML 0.12 against the declared DMD contract series and publish
    its artifacts independently of Methods.
 3. Refresh Core's registry lock records, reconfirm the parity refs, and
-   rerun the Core 0.9.0 gates. Publication needs maintainer authority.
+   rerun the Core 0.10.0 gates. Publication needs maintainer authority.

@@ -1,6 +1,6 @@
 {
   "name": "nirs4all",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Portable nirs4all aggregate binding for JavaScript and WASM",
   "type": "module",
   "exports": {

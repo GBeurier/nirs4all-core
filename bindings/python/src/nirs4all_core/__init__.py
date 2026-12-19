@@ -1,6 +1,6 @@
 """Python surface for the nirs4all-core aggregate distribution."""
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 from . import methods
 from ._archive import (

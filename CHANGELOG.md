@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0 (2026-12-19)
+
+- Portable regression pipelines now use the preprocessing steps before
+  Kennard–Stone to compute distances. This can change the split, fitted
+  model and scores of existing recipes. Put the splitter first for raw
+  distances. A transform used to design the split is fitted again on
+  the fold's training rows for learning. SPXY also uses aligned calibration
+  targets. Keep independent test samples outside the calibration population.
+- The portable result records splitter parameters and placement. The Rust
+  types `PortableSplitter` and `PortablePipelineResult` have new public
+  fields. Update struct literals when moving to this series.
+- [Native projects](docs/native_workspace.md) can retain an opaque host
+  REFIT alongside its verified experiment and controller requirement.
+  Inspection and backup do not execute the host state. Trusted replay
+  remains a host operation.
+
 ## 0.9.0 (2026-12-18)
 
 - Native classification now identifies selection and training influence

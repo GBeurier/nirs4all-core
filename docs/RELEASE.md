@@ -132,7 +132,7 @@ Python extension require Rust 1.89 or later. Exact versions live in the
 lockfiles and parity refs. The crates and bindings of this repository stay
 in lockstep through `scripts/bump_version.sh`.
 
-Core 0.9.0 locks the published DAG-ML 0.12.0 and IO 0.6.1 crates.
+Core 0.10.0 locks the published DAG-ML 0.12.1 and IO 0.6.1 crates.
 Run `python3.11 scripts/check_upstream_locks.py --published-cargo` without
 local Cargo overrides. The npm lock includes the public DAG tarball.
 The IO record marked `npm-pending` keeps the npm publication job on hold
@@ -144,7 +144,7 @@ Once IO is available on npm, run
 Verify the tarball integrity and source, remove the pending marker and
 run the `--published` check, `npm ci` and the installed package tests.
 Commit the refreshed lock. If the Core tag already exists, dispatch
-`release-npm.yml` at that tag with `expected_version=0.9.0` and
+`release-npm.yml` at that tag with `expected_version=0.10.0` and
 `publish=true`. The workflow resolves the pending record in its own
 checkout before installation and publication.
 
