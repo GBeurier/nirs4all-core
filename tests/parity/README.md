@@ -19,6 +19,15 @@ comparison is preserved verbatim as non-executable `.txt` under
 [`reference/core-js-runner`](reference/core-js-runner/README.md), with source
 provenance and hashes. No production test imports the retired JS runner.
 
+Keep the historical oracle unchanged. `expected/portable_split_order.json`
+uses its 40 spectra and the same tolerances. Move the initial splitter by
+`prefix_length` steps in the named fixture. The extra references were built
+with Methods 1.10.0, SciPy 1.17.1 and sklearn 1.9.1 using
+`python scripts/parity/generate_split_order.py`. NumPy computes row SNV,
+SciPy computes the smooth and the Methods role partitions the declared
+coordinates. sklearn fits each PLS candidate on the resulting train rows.
+The generator also writes the identical Rust crate copy.
+
 Active JS `bindings/wasm/tests/parity.test.js` checks the independent R/Python
 MBPLS and corrected Python n4m GroupSparsePLS held-out vectors directly through
 Methods, preserving `<1e-10`. `native-augmentation.test.js` preserves the 22

@@ -40,6 +40,12 @@ if (action === 'fit') {
     const retrained = await model.retrain(training, { io, runId: `run:retrain:node:from:${producer}` });
     await retrained.export(resolve(`retrained-node-from-${producer}.json`));
   }
+  for (const name of readJson('scope-cases.json')) {
+    const model = await runMultimodal(readJson(`scope-${name}.json`),
+      readFileSync('scope-pipeline.json', 'utf8'), readJson('policies.json'),
+      { io, runId: `run:scope:node:${name}` });
+    await model.export(resolve(`scope-node-${name}.json`));
+  }
 } else {
   throw new Error(`Unknown NIRS4ALL_RAGGED_ACTION: ${JSON.stringify(action)} (expected "fit" or "reopen")`);
 }

@@ -34,6 +34,13 @@ switch getenv('NIRS4ALL_RAGGED_ACTION')
                 'runId', ['run:retrain:octave:from:' host]);
             retrained.export(['retrained-octave-from-' host '.json']);
         end
+        policies = jsondecode(fileread('policies.json'));
+        cases = jsondecode(fileread('scope-cases.json'));
+        for k = 1:numel(cases)
+            model = nirs4all.runMultimodal(fileread(['scope-' cases{k} '.json']), ...
+                fileread('scope-pipeline.json'), policies, 'runId', ['run:scope:octave:' cases{k}]);
+            model.export(['scope-octave-' cases{k} '.json']);
+        end
     otherwise
         error('Expected NIRS4ALL_RAGGED_ACTION fit or reopen');
 end

@@ -4,9 +4,10 @@
 
 After publication, run [Installed Linux workflow parity](../../../.github/workflows/installed-parity.yml)
 from the Core revision that contains the tests to qualify. Supply the five
-exact release versions without tag prefixes. For example, the first planned
-cohort uses Core `0.9.0`, SDK `1.8.0`, R `0.10.0`, DAG-ML `0.12.0` and IO
-`0.6.1`. The workflow also selects Methods 1.10.0, DAG-ML Data 0.3.1 and
+exact release versions without tag prefixes. The expanded tests require
+the corrected Core, SDK and R split-order implementations. To reproduce
+the 166 historical checks for Core 0.9.0, SDK 1.8.0 and R 0.10.0, use
+the workflow at the Core 0.9.0 tag. The workflow also selects Methods 1.10.0, DAG-ML Data 0.3.1 and
 Formats 0.5.0. It has read-only repository access and never publishes.
 
 The runner installs released Python wheels, npm clients and the Core CLI
@@ -20,7 +21,7 @@ from their owners' GitHub releases.
 The [installed runner](installed.sh) checks that an absent Node client fails
 at import, generates U07 and its independent reference, then runs the two
 Make targets below. It rejects skipped pytest cases. The
-`installed-workflow-evidence` artifact includes the 166 observations,
+`installed-workflow-evidence` artifact includes the 201 observations,
 client paths and hashes, package reports and locks, phase timings and JUnit
 reports. A failed run can leave partial diagnostics. Only a successful job
 qualifies this Linux cohort. The Node CPU and Methods WASM cases do not
@@ -160,6 +161,23 @@ absolute and relative tolerances of 2e-7. Core replays both
 archives on the 12 target-free rows against the same RAW references and
 tolerances above. The other RAW clients do not run this grid.
 
+## Split geometry and fitting scope
+
+The installed SDK, Core Python, R, Octave and JS/WASM clients exercise
+Kennard-Stone before and after row SNV on the same 130 calibration spectra.
+The 59 external test spectra stay outside the pool. Ordered identities are
+frozen for both designs. Direct Methods and sklearn calls provide a second
+check on predictions, targets and RMSE. The third case uses the 40-row
+portable fixture with column standardization and unscaled PLS. Reusing the
+partitioner's scaler for learning would change at least one prediction by
+more than 0.003. The allowed absolute prediction error is 0.00001.
+
+The regression workspace is also queried after removing model and score
+objects from a backup. Each reader checks the selected observation blocks
+and rejects invalid selectors. Masked-target interventions test both tasks.
+For regression, perturbing the held-out features and targets must preserve
+the fitted state, validation predictions and candidate ranking.
+
 ## Combined check
 
 With the U07 fixture and environment above, run
@@ -169,9 +187,9 @@ directory and fails on a missing adapter. The Go executable receives
 no SDK path, compiler path or Methods library at runtime.
 
 For a machine-readable receipt, add `WORKFLOW_EVIDENCE=/new/path/report.json`.
-The parent must exist. The runner records only these synthetic cases and
+The parent must exist. The runner records only the named cases and
 never overwrites an existing file. Its index in `qualify.py` requires all
-166 observations, including the expected refusals. It checks that a missing
+201 observations, including the expected refusals. It checks that a missing
 observation fails even if another result replaces it.
 
 | Input | Operations | Required observations |
@@ -183,6 +201,9 @@ observation fails even if another result replaces it.
 | Ragged regression | Core workspace replay of the R run on both cohorts | 2 |
 | Ragged regression | Each of the four hosts explicitly retrains all four exports | 16 |
 | Masked classification | The same four fit, six query, 34 replay and 16 explicit retraining cases | 60 |
+| Regression observations | Two targets queried by four readers | 8 |
+| Fit scope | Four hosts check masked labels on two tasks and held-out rows on regression | 12 |
+| Kennard-Stone | Five clients verify three split designs | 15 |
 
 The receipt includes input digests, fit evidence with scopes and masks,
 reader response digests, exact source outcome references and ordered predictions. `invalid_predictor` records

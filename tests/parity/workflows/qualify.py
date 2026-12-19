@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import TestCase
 
+import kennard_stone
 import raw_u07
 import u07_selection
 import workspace
@@ -32,8 +33,18 @@ def required_cells():
             yield "u07", host, "load", case, "invalid_predictor"
     for host in ("sdk", "core"):
         yield "u07", host, "select", "grid", "passed"
+    for host in ("sdk", "python", "r", "octave", "js"):
+        for order in ("ks_snv_pls10", "snv_ks_pls10", "scaler_ks_pls3"):
+            yield "kennard_stone", host, "validate", order, "passed"
+    for host in ("python", "r", "octave", "node"):
+        for target in ("protein", "moisture"):
+            yield "ragged", host, "query_observations", target, "passed"
     for profile in ("ragged", "classification"):
         yield from multimodal_cells(profile)
+        for host in ("python", "r", "octave", "node"):
+            yield profile, host, "fit_scope", "masked", "passed"
+            if profile == "ragged":
+                yield profile, host, "fit_scope", "heldout", "passed"
 
 
 def multimodal_cells(profile):
@@ -89,10 +100,19 @@ def main():
     files["u07_example"] = (
         Path(os.environ["NIRS4ALL_SDK_SOURCE"]) / u07_selection.EXAMPLE
     )
+    files["sdk_cases"] = (
+        Path(os.environ["NIRS4ALL_SDK_SOURCE"])
+        / "tests/integration/parity/cases_baseline.py"
+    )
     files.update(
         {
             key: Path(os.environ[key])
-            for key in ("NIRS4ALL_CORE_CLI", "N4M_LIBRARY_PATH")
+            for key in (
+                "NIRS4ALL_CORE_CLI",
+                "N4M_LIBRARY_PATH",
+                "NIRS4ALL_RAGGED_NODE",
+                "NIRS4ALL_METHODS_JS",
+            )
         }
     )
     inputs = {
@@ -102,6 +122,7 @@ def main():
     observations = {"ragged": workspace.run(include_go=True), "u07": raw_u07.main()}
     observations["classification"] = workspace.run(include_go=True, classifier=True)
     observations["u07"].extend(u07_selection.run(root, files["u07_example"]))
+    observations["kennard_stone"] = kennard_stone.run()
     require_complete(observations)
     # A missing consumer result must fail even if another replaces it and
     # the number of observations is unchanged.

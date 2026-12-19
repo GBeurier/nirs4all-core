@@ -22,3 +22,11 @@ for (producer in producers) {
   nirs4all_native_multimodal_export(retrained,
                                     sprintf("retrained-r-from-%s.json", producer))
 }
+
+policies <- jsonlite::read_json("policies.json", simplifyVector = FALSE)
+for (name in jsonlite::read_json("scope-cases.json")) {
+  result <- nirs4all_run_multimodal(read_text(sprintf("scope-%s.json", name)),
+                                    read_text("scope-pipeline.json"), policies,
+                                    run_id = paste0("run:scope:r:", name))
+  nirs4all_native_multimodal_export(result, sprintf("scope-r-%s.json", name))
+}

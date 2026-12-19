@@ -94,13 +94,25 @@ operation from archive validation.
 
 ## Static surface parity (no runtime required)
 
-### Retained MATLAB/Octave portable execution contract
+### Portable execution and split order
 
-The retained Core portable runner is MATLAB/Octave-only. Its bounded
-KS/SNV/SG/PLS route accepts one optional splitter anywhere before the final PLS model, including after SNV/SG preprocessing declarations. It
-preserves the relative transform order and applies transforms separately to the
-resulting train and validation rows. Ambiguous steps,
-duplicate splitters and steps after a model are refused before runtime loading.
+The Core owner accepts one optional Kennard-Stone splitter before the final
+model. It computes distances on the input representation at that point.
+For example, `KS → SNV → SG → PLS` uses raw spectra, `SNV → KS → SG → PLS`
+uses normalized spectra and `SNV → SG → KS → PLS` uses smoothed normalized
+spectra. `splitter.distance_prefix_length` records a nonempty prefix in the
+no-fit plan. Moving KS can change calibration IDs, scores and the winner.
+Core 0.9 and earlier always used raw distances on this route.
+
+Only calibration X is available to the temporary preprocessing chain.
+For a learned transformation such as standard scaling, **all calibration
+spectra** influence the design of the partition. No target is used.
+The owner discards that matrix and state. Each model starts again from raw
+rows and fits its full preprocessing chain on fold training rows only.
+Pass only the calibration pool to the dense API. The IO record route refuses
+non-training partitions. A selector, branch or training augmentation cannot
+precede KS. Ambiguous steps, duplicate splitters and steps after a model
+are refused before runtime loading.
 Integer parameters accept finite integral numbers or numeric strings in the
 signed 32-bit range; booleans and lossy conversions are refused. Component
 counts are positive. Inclusive `_range_` sweeps have a positive stride,
@@ -120,8 +132,8 @@ independent test estimate after selection**. MATLAB/Octave returns
 `evaluation = {scope, independent_test: false}`. The former JS comparison and
 other-language reference records remain historical. Existing `testIndices` identifies
 the scored rows for compatibility; its name does not establish independence.
-Predictions, variants and split indices retain their established numerical
-contract. Full Python `nirs4all.run` / DAG-ML validation and independent test
+The original splitter-first fixtures retain their numerical results.
+Full Python `nirs4all.run` / DAG-ML validation and independent test
 paths are separate APIs and are not replaced by this convenience runner.
 
 ### Registered operator surface
@@ -202,11 +214,12 @@ This gate uses Node to exercise the browser modules. It checks ordered
 identities and split indices, all candidate predictions, RMSE and the
 selected candidate against the Python oracle. It exercises no saved model.
 
-The retained MATLAB/Octave portable runner compares four unchanged JSON/YAML
-fixtures against the full Python oracle: SNV + PLS; Savitzky-Golay + PLS;
-Kennard-Stone + SNV + PLS; and Kennard-Stone + SNV + Savitzky-Golay with a
-component sweep. Its `nirs4all.runPortablePipeline()` route, count guard, score
-scope and MEX delegation remain unchanged. Savitzky-Golay defaults to `interp`
+The Rust, Python, Octave and Node/WASM gates compare the four original
+portable recipes with the frozen SDK oracle. The additional
+`portable_split_order.json` reference covers three placements after
+preprocessing, including a split between SNV and Savitzky-Golay. The tests
+check both ordered index arrays, targets, every candidate and selection.
+Savitzky-Golay defaults to `interp`
 and retains explicit `mirror`, `constant`, `nearest`, `wrap`, `interp` and `cval`.
 
 `tests/parity/expected/portable_python_oracle.json` retains its original
